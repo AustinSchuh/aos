@@ -12,9 +12,11 @@
 // different to match what the april tag detection algorithm wants.  The notable
 // changes are:
 //  * 4 way connectivity on the background at the same time as the foreground.
-//  * 0 and 255 are the only colors considered, 127 means "I'm my own blob".
-//  * Blob size is also computed in parallel using atomics to aid blob size
-//    filtering.
+//  * 0 and 255 are the only colors considered.  127 pixels aren't in any
+//    component.
+//  * Blob size is also computed in parallel to aid blob size filtering.
+//  * Each 32x32 pixel tile is labeled in shared memory first, and only the
+//    links between tiles go through global memory.
 //
 
 #include "frc/orin/labeling_allegretti_2019_BKE.h"
@@ -27,12 +29,7 @@
 #include "frc/orin/apriltag_types.h"
 #include "frc/orin/cuda.h"
 
-#define BLOCK_ROWS 16
-#define BLOCK_COLS 16
-
 namespace {
-
-using frc::apriltag::apriltag_size_t;
 
 //         This is a block-based algorithm.
 // Blocks are 2x2 sized, with internal pixels named as:
@@ -47,434 +44,849 @@ using frc::apriltag::apriltag_size_t;
 //                      +-+-+-+
 //                      |S|X|
 //                      +-+-+
+//
+// Each block has up to three nodes: the foreground node, for its 255 pixels,
+// at a's index, the left background node, for a and c when they are 0, at c's
+// index, and the right background node, for b and d when they are 0, at d's
+// index.  The foreground is 8 way connected, so its node links to those of P,
+// Q, R and S.  The background is 4 way connected, so its nodes link to the same
+// node of Q, and to the background node on their left, which for the left node
+// is S's right one.  Every component is labeled with the smallest index of its
+// nodes, so the labels don't depend on the order anything runs in.
+//
+// Labeling takes 3 kernels:
+//  1) TileLabel labels each tile on its own.
+//  2) BorderMerge joins the tiles' components across the tile edges.
+//  3) FinalLabel labels the pixels and adds up the sizes.
+//
+// Most links join nodes which other links already join, and unions are what
+// takes the time, so TileLabel and BorderMerge skip the links they can tell are
+// covered.  Both use the same rules, which come from the square 4 blocks make:
+//
+//       P --- Q
+//       |     |
+//       S --- X
+//
+//  * A side is covered when the other three sides are all links.
+//  * A diagonal is covered when both sides of either path around the square
+//    are links.  R and X are a diagonal of the square to the right, which is
+//    this one mirrored.
+//  * The background has no diagonals, and needs one side less.  When two
+//    neighboring nodes in a row both link up, the 0 pixels above them touch, so
+//    the nodes above are linked too.  The left and right nodes in a block are
+//    neighbors in the same way as those in blocks next to each other.
+//
+// A covering link can be skipped itself, but never in a circle, so its nodes
+// always end up joined.  Links along a row inside a tile are never skipped.
+// Skipping a Q link only depends on those and on Q links further left. Skipping
+// an S link across a tile's left edge only depends on links inside the tiles
+// and on S links further up that edge.  Skipping a diagonal only depends on Q
+// and S links, and nothing depends on a diagonal.
 
-enum class Info : uint8_t {
-  a = 0,
-  b = 1,
-  c = 2,
-  d = 3,
-  P = 4,
-  Q = 5,
-  R = 6,
-  S = 7
-};
+// A tile is kTileBlocks x kTileBlocks blocks, labeled by one thread per block.
+constexpr uint32_t kTileBlocks = 16;
+constexpr uint32_t kTilePixels = 2 * kTileBlocks;
+constexpr uint32_t kTileThreads = kTileBlocks * kTileBlocks;
+// Nodes in a tile are numbered y * kTilePixels + x, which orders them the same
+// way as their image indices.
+constexpr uint32_t kTileNodes = kTilePixels * kTilePixels;
+constexpr uint32_t kLocalBits = 10;
+constexpr uint32_t kLocalMask = kTileNodes - 1;
+static_assert(kTileNodes == 1u << kLocalBits);
 
-// Only use it with unsigned numeric types
-template <typename T>
-__device__ __forceinline__ uint8_t HasBit(const T bitmap, Info pos) {
-  return (bitmap >> static_cast<uint8_t>(pos)) & 1;
+// The node kinds, and their shift into a tile_roots entry.
+constexpr uint32_t kForeground = 0;
+constexpr uint32_t kLeftBackground = 1;
+constexpr uint32_t kRightBackground = 2;
+
+// Returns the index in the whole image, y * step + x, of a node of tile
+// (tile_x, tile_y).  The labels, union-find parents and sizes are all indexed
+// by it.  local is the node's index in its tile, y * kTilePixels + x, and step
+// is how many elements apart those arrays' rows are.
+__device__ __forceinline__ uint32_t ImageNode(uint32_t tile_x, uint32_t tile_y,
+                                              uint32_t local, uint32_t step) {
+  return (tile_y * kTilePixels + local / kTilePixels) * step +
+         tile_x * kTilePixels + local % kTilePixels;
 }
 
-template <typename T>
-__device__ __forceinline__ uint8_t HasBit(const T bitmap, uint8_t pos) {
-  return (bitmap >> pos) & 1;
-}
-
-// Only use it with unsigned numeric types
-__device__ __forceinline__ void SetBit(uint8_t &bitmap, Info pos) {
-  bitmap |= (1 << static_cast<uint8_t>(pos));
-}
-
-// Returns the root index of the UFTree
-__device__ uint32_t Find(const uint32_t *s_buf, uint32_t n) {
-  while (s_buf[n] != n) {
-    n = s_buf[n];
+// Returns the root of n in a union-find forest in shared memory.
+__device__ __forceinline__ uint32_t SharedFind(volatile uint32_t *parent,
+                                               uint32_t n) {
+  uint32_t p = parent[n];
+  while (p != n) {
+    n = p;
+    p = parent[n];
   }
   return n;
 }
 
-// Returns the root index of the UFTree, re-assigning ourselves as we go.
-__device__ uint32_t FindAndCompress(uint32_t *s_buf, uint32_t n) {
-  uint32_t id = n;
-  while (s_buf[n] != n) {
-    n = s_buf[n];
-    s_buf[id] = n;
-  }
-  return n;
-}
-
-// Merges the UFTrees of a and b, linking one root to the other
-__device__ void Union(uint32_t *s_buf, uint32_t a, uint32_t b) {
+// Merges the trees of a and b in shared memory, linking the larger root under
+// the smaller.  When another thread linked the larger one first, this carries
+// on with its old parent, so that link isn't lost.
+__device__ __forceinline__ void SharedUnion(uint32_t *parent, uint32_t a,
+                                            uint32_t b) {
   bool done;
-
   do {
-    a = Find(s_buf, a);
-    b = Find(s_buf, b);
-
+    a = SharedFind(parent, a);
+    b = SharedFind(parent, b);
     if (a < b) {
-      uint32_t old = atomicMin(s_buf + b, a);
+      const uint32_t old = atomicMin(parent + b, a);
       done = (old == b);
       b = old;
     } else if (b < a) {
-      uint32_t old = atomicMin(s_buf + a, b);
+      const uint32_t old = atomicMin(parent + a, b);
       done = (old == a);
       a = old;
     } else {
       done = true;
     }
-
   } while (!done);
 }
 
-// Initializes the labels in an image to hold the masks, info, and UF tree
-// pointers needed for the next steps.
-__global__ void InitLabeling(const GpuImage<uint8_t> img,
-                             GpuImage<uint32_t> labels) {
-  const unsigned row = (blockIdx.y * blockDim.y + threadIdx.y) * 2;
-  const unsigned col = (blockIdx.x * blockDim.x + threadIdx.x) * 2;
-  const uint32_t img_index = row * img.step + col;
-  const uint32_t foreground_labels_index = row * labels.step + col;
-  const uint32_t background_labels_index = (row + 1) * labels.step + col;
-
-  if (row >= labels.rows || col >= labels.cols) {
-    return;
+// Returns the root of n in a union-find forest in global memory.
+__device__ __forceinline__ uint32_t GlobalFind(const uint32_t *forest,
+                                               uint32_t n) {
+  uint32_t p = forest[n];
+  while (p != n) {
+    n = p;
+    p = forest[n];
   }
-
-  uint32_t P_foreground = 0;
-  uint32_t P_background = 0;
-
-  // Bitmask representing two kinds of information
-  // Bits 0, 1, 2, 3 are set if pixel a, b, c, d are foreground, respectively
-  // Bits 4, 5, 6, 7 are set if block P, Q, R, S need to be merged to X in
-  // Merge phase
-  uint8_t info_foreground = 0;
-  uint8_t info_left_background = 0;
-  uint8_t info_right_background = 0;
-
-  uint8_t buffer alignas(int)[4];
-  *(reinterpret_cast<int *>(buffer)) = 0;
-
-  // Read pairs of consecutive values in memory at once
-  // This does not depend on endianness
-  *(reinterpret_cast<uint16_t *>(buffer)) =
-      *(reinterpret_cast<uint16_t *>(img.data + img_index));
-
-  *(reinterpret_cast<uint16_t *>(buffer + 2)) =
-      *(reinterpret_cast<uint16_t *>(img.data + img_index + img.step));
-
-  // P is a bitmask saying where to check.
-  //
-  //                     0  1  2  3
-  //                       +----+
-  //                     4 |a  b| 7
-  //                     8 |c  d| 11
-  //                       +----+
-  //                    12  13 14 15
-  if (buffer[0] == 255u) {
-    P_foreground |= 0x777;
-    SetBit(info_foreground, Info::a);
-  } else if (buffer[0] == 0u) {
-    // This is the background, we are only doing 4 way connectivity, only look
-    // in the 4 directions.
-    P_background |= 0x272;
-    SetBit(info_left_background, Info::a);
-  }
-
-  if (buffer[1] == 255u) {
-    P_foreground |= (0x777 << 1);
-    SetBit(info_foreground, Info::b);
-  } else if (buffer[1] == 0u) {
-    P_background |= (0x272 << 1);
-    SetBit(info_right_background, Info::b);
-  }
-
-  if (buffer[2] == 255u) {
-    P_foreground |= (0x777 << 4);
-    SetBit(info_foreground, Info::c);
-  } else if (buffer[2] == 0u) {
-    P_background |= (0x272 << 4);
-    SetBit(info_left_background, Info::c);
-  }
-
-  if (buffer[3] == 255u) {
-    SetBit(info_foreground, Info::d);
-  } else if (buffer[3] == 0u) {
-    SetBit(info_right_background, Info::d);
-  }
-
-  if (col == 0) {
-    P_foreground &= 0xEEEE;
-    P_background &= 0xEEEE;
-  }
-  if (col + 2 >= img.cols) {
-    P_foreground &= 0x7777;
-    P_background &= 0x7777;
-  }
-
-  if (row == 0) {
-    P_foreground &= 0xFFF0;
-    P_background &= 0xFFF0;
-  }
-  if (row + 2 >= img.rows) {
-    P_foreground &= 0x0FFF;
-    P_background &= 0x0FFF;
-  }
-
-  // P is now ready to be used to find neighbour blocks
-  // P value avoids range errors
-  int father_offset_foreground = 0;
-  int father_offset_left_background = 0;
-  int father_offset_right_background = 0;
-
-  // P square
-  if (HasBit(P_foreground, 0) && img.data[img_index - img.step - 1] == 255u) {
-    father_offset_foreground = -(2 * (labels.step) + 2);
-  }
-
-  // Q square
-  if ((HasBit(P_foreground, 1) && img.data[img_index - img.step] == 255u) ||
-      (HasBit(P_foreground, 2) && img.data[img_index + 1 - img.step] == 255u)) {
-    if (!father_offset_foreground) {
-      father_offset_foreground = -(2 * (labels.step));
-    } else {
-      SetBit(info_foreground, Info::Q);
-    }
-  }
-  if ((HasBit(P_background, 1) && img.data[img_index - img.step] == 0u)) {
-    father_offset_left_background = -2 * labels.step;
-  }
-  if ((HasBit(P_background, 2) && img.data[img_index + 1 - img.step] == 0u)) {
-    father_offset_right_background = -2 * labels.step;
-  }
-
-  // R square
-  if (HasBit(P_foreground, 3) && img.data[img_index + 2 - img.step] == 255u) {
-    if (!father_offset_foreground) {
-      father_offset_foreground = -(2 * (labels.step) - 2);
-    } else {
-      SetBit(info_foreground, Info::R);
-    }
-  }
-
-  // S square
-  if ((HasBit(P_foreground, 4) && img.data[img_index - 1] == 255u) ||
-      (HasBit(P_foreground, 8) && img.data[img_index + img.step - 1] == 255u)) {
-    if (!father_offset_foreground) {
-      father_offset_foreground = -2;
-    } else {
-      SetBit(info_foreground, Info::S);
-    }
-  }
-  if ((HasBit(P_background, 4) && img.data[img_index - 1] == 0u) ||
-      (HasBit(P_background, 8) && img.data[img_index + img.step - 1] == 0u)) {
-    if (!father_offset_left_background) {
-      father_offset_left_background = -1;
-    } else {
-      SetBit(info_left_background, Info::S);
-    }
-  }
-
-  if ((HasBit(info_left_background, Info::a) &&
-       HasBit(info_right_background, Info::b)) ||
-      (HasBit(info_left_background, Info::c) &&
-       HasBit(info_right_background, Info::d))) {
-    if (!father_offset_right_background) {
-      father_offset_right_background = -1;
-    } else {
-      SetBit(info_right_background, Info::S);
-    }
-  }
-
-  // Now, write everything back out to memory.
-  *reinterpret_cast<uint64_t *>(labels.data + foreground_labels_index) =
-      static_cast<uint64_t>(foreground_labels_index +
-                            father_offset_foreground) +
-      (static_cast<uint64_t>(info_foreground) << 32) +
-      (static_cast<uint64_t>(info_left_background) << 40) +
-      (static_cast<uint64_t>(info_right_background) << 48);
-
-  *reinterpret_cast<uint64_t *>(labels.data + background_labels_index) =
-      static_cast<uint64_t>(background_labels_index +
-                            father_offset_left_background) +
-      (static_cast<uint64_t>(background_labels_index +
-                             father_offset_right_background + 1)
-       << 32);
+  return n;
 }
 
-__global__ void Compression(GpuImage<uint32_t> labels) {
-  const unsigned row = (blockIdx.y * blockDim.y + threadIdx.y) * 2;
-  const unsigned col = (blockIdx.x * blockDim.x + threadIdx.x) * 2;
-  const uint32_t foreground_labels_index = row * labels.step + col;
-  const uint32_t background_labels_index = (row + 1) * labels.step + col;
-
-  if (row >= labels.rows || col >= labels.cols) {
-    return;
+// Merges the trees of a and b in global memory, linking the larger root under
+// the smaller, and points a and b straight at the root.
+__device__ void GlobalUnion(uint32_t *forest, uint32_t a, uint32_t b) {
+  const uint32_t a_start = a;
+  const uint32_t b_start = b;
+  bool done;
+  do {
+    // The two walks are independent, so they step together.
+    uint32_t a_next = forest[a];
+    uint32_t b_next = forest[b];
+    while (a_next != a || b_next != b) {
+      if (a_next != a) {
+        a = a_next;
+        a_next = forest[a];
+      }
+      if (b_next != b) {
+        b = b_next;
+        b_next = forest[b];
+      }
+    }
+    if (a < b) {
+      const uint32_t old = atomicMin(forest + b, a);
+      done = (old == b);
+      b = old;
+    } else if (b < a) {
+      const uint32_t old = atomicMin(forest + a, b);
+      done = (old == a);
+      a = old;
+    } else {
+      done = true;
+    }
+  } while (!done);
+  // Pointing a node at an ancestor keeps it in the same tree.  These stores can
+  // overwrite a link a concurrent union just made from the node.  That is only
+  // safe because the node wasn't a root by then, so the union's atomicMin
+  // returned a different old parent, and the loop above carries on to join that
+  // parent with the other tree.  Labels break if it ever stops there instead.
+  const uint32_t root = min(a, b);
+  if (a_start != root && forest[a_start] != root) {
+    forest[a_start] = root;
   }
-
-  FindAndCompress(labels.data, foreground_labels_index);
-  FindAndCompress(labels.data, background_labels_index);
-  FindAndCompress(labels.data, background_labels_index + 1);
-}
-
-__global__ void Merge(GpuImage<uint32_t> labels) {
-  const unsigned row = (blockIdx.y * blockDim.y + threadIdx.y) * 2;
-  const unsigned col = (blockIdx.x * blockDim.x + threadIdx.x) * 2;
-  const uint32_t foreground_labels_index = row * labels.step + col;
-  const uint32_t background_labels_index = (row + 1) * labels.step + col;
-
-  if (row >= labels.rows || col >= labels.cols) {
-    return;
-  }
-
-  const uint32_t info = *(labels.data + foreground_labels_index + 1);
-
-  const uint8_t info_foreground = info & 0xff;
-  const uint8_t info_left_background = (info >> 8) & 0xff;
-  const uint8_t info_right_background = (info >> 16) & 0xff;
-
-  if (HasBit(info_foreground, Info::Q)) {
-    Union(labels.data, foreground_labels_index,
-          foreground_labels_index - 2 * (labels.step));
-  }
-
-  if (HasBit(info_foreground, Info::R)) {
-    Union(labels.data, foreground_labels_index,
-          foreground_labels_index - 2 * (labels.step) + 2);
-  }
-
-  if (HasBit(info_foreground, Info::S)) {
-    Union(labels.data, foreground_labels_index, foreground_labels_index - 2);
-  }
-
-  if (HasBit(info_left_background, Info::S)) {
-    Union(labels.data, background_labels_index, background_labels_index - 1);
-  }
-  if (HasBit(info_right_background, Info::S)) {
-    Union(labels.data, background_labels_index + 1, background_labels_index);
+  if (b_start != root && forest[b_start] != root) {
+    forest[b_start] = root;
   }
 }
 
-__global__ void FinalLabeling(GpuImage<uint32_t> labels,
-                              GpuImage<uint32_t> union_markers_size_device) {
-  const unsigned row = (blockIdx.y * blockDim.y + threadIdx.y) * 2;
-  const unsigned col = (blockIdx.x * blockDim.x + threadIdx.x) * 2;
-  const uint32_t foreground_labels_index = row * labels.step + col;
-  const uint32_t background_labels_index = (row + 1) * labels.step + col;
+// Spreads the low 16 bits of x to the even bits.
+__device__ __forceinline__ uint32_t SpreadBits(uint32_t x) {
+  x = (x | (x << 8)) & 0x00ff00ffu;
+  x = (x | (x << 4)) & 0x0f0f0f0fu;
+  x = (x | (x << 2)) & 0x33333333u;
+  x = (x | (x << 1)) & 0x55555555u;
+  return x;
+}
 
-  if (row >= labels.rows || col >= labels.cols) {
+// Returns the first bit of the run containing bit i, where bit k of left_links
+// is set when k is linked to k - 1.  Bit 0 must be clear.
+__device__ __forceinline__ uint32_t RunStart(uint32_t left_links, uint32_t i) {
+  return 31 - __clz(~left_links & ((2u << i) - 1u));
+}
+
+__device__ __forceinline__ bool Bit(uint32_t mask, uint32_t i) {
+  return (mask >> i) & 1u;
+}
+
+// Returns whether the other three sides of a square of links already join the
+// nodes at the ends of a side.  See the top of the file.
+__device__ __forceinline__ bool SideCovered(bool side1, bool side2,
+                                            bool side3) {
+  return side1 && side2 && side3;
+}
+
+// Returns whether either path of two sides around a square of links already
+// joins the nodes at the ends of a diagonal.
+__device__ __forceinline__ bool DiagonalCovered(bool path1_side1,
+                                                bool path1_side2,
+                                                bool path2_side1,
+                                                bool path2_side2) {
+  return (path1_side1 && path1_side2) || (path2_side1 && path2_side2);
+}
+
+// SideCovered for the background, where the links up from two neighboring nodes
+// mean that the nodes above them are linked.  For a link up, the sides are the
+// link to the neighbor on the left and that neighbor's link up.  For a link
+// between neighbors, they are the two nodes' links up.
+__device__ __forceinline__ bool BackgroundSideCovered(bool side1, bool side2) {
+  return side1 && side2;
+}
+
+// The pixels of a block, and which are foreground (255) and background (0).
+struct BlockPixels {
+  // a and b, and c and d, with the left pixel in the low byte.
+  uint16_t top;
+  uint16_t bottom;
+
+  bool a_fg, b_fg, c_fg, d_fg;
+  bool a_bg, b_bg, c_bg, d_bg;
+
+  // The number of pixels in each of the block's nodes.
+  __device__ __forceinline__ uint32_t ForegroundCount() const {
+    return a_fg + b_fg + c_fg + d_fg;
+  }
+  __device__ __forceinline__ uint32_t LeftBackgroundCount() const {
+    return a_bg + c_bg;
+  }
+  __device__ __forceinline__ uint32_t RightBackgroundCount() const {
+    return b_bg + d_bg;
+  }
+};
+
+// Loads the block with its top left pixel at (col, row).  Pixels off the image
+// are 127, which links to nothing.
+__device__ __forceinline__ BlockPixels LoadBlock(const GpuImage<uint8_t> &image,
+                                                 uint32_t col, uint32_t row,
+                                                 bool in_image) {
+  BlockPixels block;
+  block.top = 0x7f7f;
+  block.bottom = 0x7f7f;
+  if (in_image) {
+    block.top = *reinterpret_cast<const uint16_t *>(image.data +
+                                                    row * image.step + col);
+    block.bottom = *reinterpret_cast<const uint16_t *>(
+        image.data + (row + 1) * image.step + col);
+  }
+  block.a_fg = (block.top & 0xff) == 255u;
+  block.b_fg = (block.top >> 8) == 255u;
+  block.c_fg = (block.bottom & 0xff) == 255u;
+  block.d_fg = (block.bottom >> 8) == 255u;
+  block.a_bg = (block.top & 0xff) == 0u;
+  block.b_bg = (block.top >> 8) == 0u;
+  block.c_bg = (block.bottom & 0xff) == 0u;
+  block.d_bg = (block.bottom >> 8) == 0u;
+  return block;
+}
+
+// The links from a block to the blocks around it in its tile, named for the
+// kind of node and the block they go to.
+struct BlockLinks {
+  bool fg_p, fg_q, fg_r, fg_s;
+  // The left background node's links.  The one to S is to its right node.
+  bool bgl_q, bgl_s;
+  // The right background node's link.
+  bool bgr_q;
+  // The link between the block's own left and right background nodes.
+  bool bg_across;
+};
+
+// Finds the links from the block at (tx, ty) in the tile.
+__device__ __forceinline__ BlockLinks
+FindLinks(const uint8_t (&pixels)[kTilePixels][kTilePixels],
+          const BlockPixels &block, uint32_t tx, uint32_t ty) {
+  const uint32_t lx = 2 * tx;
+  const uint32_t ly = 2 * ty;
+  const bool up = ty > 0;
+  const bool left = tx > 0;
+  const bool right = tx + 1 < kTileBlocks;
+  BlockLinks links;
+  links.fg_p = block.a_fg && up && left && pixels[ly - 1][lx - 1] == 255u;
+  links.fg_q = (block.a_fg || block.b_fg) && up &&
+               (pixels[ly - 1][lx] == 255u || pixels[ly - 1][lx + 1] == 255u);
+  links.fg_r = block.b_fg && up && right && pixels[ly - 1][lx + 2] == 255u;
+  links.fg_s = (block.a_fg || block.c_fg) && left &&
+               (pixels[ly][lx - 1] == 255u || pixels[ly + 1][lx - 1] == 255u);
+  links.bgl_q = block.a_bg && up && pixels[ly - 1][lx] == 0u;
+  links.bgl_s = left && ((block.a_bg && pixels[ly][lx - 1] == 0u) ||
+                         (block.c_bg && pixels[ly + 1][lx - 1] == 0u));
+  links.bgr_q = block.b_bg && up && pixels[ly - 1][lx + 1] == 0u;
+  links.bg_across = (block.a_bg && block.b_bg) || (block.c_bg && block.d_bg);
+  return links;
+}
+
+// Which nodes in a row of a tile's blocks have links.  Foreground bit i is
+// block i's node.  Background bit 2i is block i's left node and 2i + 1 its
+// right node.
+struct RowLinks {
+  // Links to the node to the left.
+  uint32_t fg_left, bg_left;
+  // Links to the same node of the block above, Q.
+  uint32_t fg_up, bg_up;
+};
+
+// Gathers the links of the calling thread's row of blocks.  Every thread in the
+// warp has to call this together.
+__device__ __forceinline__ RowLinks GatherRowLinks(const BlockLinks &links,
+                                                   uint32_t ty) {
+  // Each half warp is one block row.
+  const uint32_t half = 16 * (ty & 1);
+  auto row_ballot = [half](bool value) {
+    return (__ballot_sync(~0u, value) >> half) & 0xffffu;
+  };
+  RowLinks result;
+  result.fg_left = row_ballot(links.fg_s);
+  result.fg_up = row_ballot(links.fg_q);
+  result.bg_left = SpreadBits(row_ballot(links.bgl_s)) |
+                   (SpreadBits(row_ballot(links.bg_across)) << 1);
+  result.bg_up = SpreadBits(row_ballot(links.bgl_q)) |
+                 (SpreadBits(row_ballot(links.bgr_q)) << 1);
+  return result;
+}
+
+// The tile-local index of a node of each kind.
+struct BlockNodes {
+  uint32_t fg, bgl, bgr;
+};
+
+// The links up from a block, in the order their unions are done.
+enum UpLink : uint32_t { kFgQ, kFgP, kFgR, kBglQ, kBgrQ };
+
+// The unions a block has to do for its links up.  This has a field per link
+// because looping over an array of them made TileLabel 25% slower on an Orin.
+struct UpUnions {
+  // Bit k is set when UpLink k still needs its union.
+  uint32_t pending = 0;
+  // The start of the run above which each link goes to.
+  uint32_t fg_q = 0, fg_p = 0, fg_r = 0, bgl_q = 0, bgr_q = 0;
+
+  __device__ __forceinline__ void Add(UpLink link) { pending |= 1u << link; }
+
+  // Removes and returns the next link.
+  __device__ __forceinline__ UpLink Pop() {
+    const uint32_t link = __ffs(pending) - 1;
+    pending &= pending - 1;
+    return static_cast<UpLink>(link);
+  }
+
+  // Returns the run a link goes to.
+  __device__ __forceinline__ uint32_t To(UpLink link) const {
+    return link == kFgQ    ? fg_q
+           : link == kFgP  ? fg_p
+           : link == kFgR  ? fg_r
+           : link == kBglQ ? bgl_q
+                           : bgr_q;
+  }
+};
+
+// Returns the run in the block which a link comes from.
+__device__ __forceinline__ uint32_t From(const BlockNodes &run_starts,
+                                         UpLink link) {
+  return link <= kFgR    ? run_starts.fg
+         : link == kBglQ ? run_starts.bgl
+                         : run_starts.bgr;
+}
+
+// Returns the unions which join the runs with nodes in the block at (tx, ty) to
+// the runs above, without the covered ones.  row is the block's row's links,
+// and the masks above are the links to the left in the row above.  ty can't be
+// 0.
+__device__ __forceinline__ UpUnions ChooseUpUnions(const BlockLinks &links,
+                                                   const RowLinks &row,
+                                                   uint32_t fg_left_above,
+                                                   uint32_t bg_left_above,
+                                                   uint32_t tx, uint32_t ty) {
+  UpUnions unions;
+  const uint32_t lx = 2 * tx;
+  // The first foreground and background nodes of the row above.
+  const uint32_t fg_above = (2 * ty - 2) * kTilePixels;
+  const uint32_t bg_above = fg_above + kTilePixels;
+
+  // The sides of the squares X makes with P, Q and S, and with Q, R and the
+  // block on the right.  There are no links to the left of bit 0, and bit
+  // kTileBlocks is never set.
+  const bool q = links.fg_q;
+  const bool q_left = tx > 0 && Bit(row.fg_up, tx - 1);
+  const bool q_right = Bit(row.fg_up, tx + 1);
+  const bool s = Bit(row.fg_left, tx);
+  const bool s_right = Bit(row.fg_left, tx + 1);
+  const bool s_above = Bit(fg_left_above, tx);
+  const bool s_above_right = Bit(fg_left_above, tx + 1);
+  if (q && !SideCovered(s, q_left, s_above)) {
+    unions.Add(kFgQ);
+    unions.fg_q = fg_above + 2 * RunStart(fg_left_above, tx);
+  }
+  if (links.fg_p && !DiagonalCovered(s, q_left, q, s_above)) {
+    unions.Add(kFgP);
+    unions.fg_p = fg_above + 2 * RunStart(fg_left_above, tx - 1);
+  }
+  if (links.fg_r && !DiagonalCovered(s_right, q_right, q, s_above_right)) {
+    unions.Add(kFgR);
+    unions.fg_r = fg_above + 2 * RunStart(fg_left_above, tx + 1);
+  }
+
+  const bool bgr_q_left = tx > 0 && Bit(row.bg_up, lx - 1);
+  if (links.bgl_q && !BackgroundSideCovered(links.bgl_s, bgr_q_left)) {
+    unions.Add(kBglQ);
+    unions.bgl_q = bg_above + RunStart(bg_left_above, lx);
+  }
+  if (links.bgr_q && !BackgroundSideCovered(links.bg_across, links.bgl_q)) {
+    unions.Add(kBgrQ);
+    unions.bgr_q = bg_above + RunStart(bg_left_above, lx + 1);
+  }
+  return unions;
+}
+
+// Writes the root of each of the block's nodes which starts a run to run_root.
+// The three walks are independent, so they step together.
+__device__ __forceinline__ void FindRunRoots(const uint32_t *parent,
+                                             const BlockNodes &nodes,
+                                             const BlockNodes &run_starts,
+                                             uint32_t *run_root) {
+  const bool fg_starts = run_starts.fg == nodes.fg;
+  const bool bgl_starts = run_starts.bgl == nodes.bgl;
+  const bool bgr_starts = run_starts.bgr == nodes.bgr;
+  uint32_t f = nodes.fg, l = nodes.bgl, r = nodes.bgr;
+  uint32_t f_next = fg_starts ? parent[f] : f;
+  uint32_t l_next = bgl_starts ? parent[l] : l;
+  uint32_t r_next = bgr_starts ? parent[r] : r;
+  while (f_next != f || l_next != l || r_next != r) {
+    if (f_next != f) {
+      f = f_next;
+      f_next = parent[f];
+    }
+    if (l_next != l) {
+      l = l_next;
+      l_next = parent[l];
+    }
+    if (r_next != r) {
+      r = r_next;
+      r_next = parent[r];
+    }
+  }
+  if (fg_starts) {
+    run_root[nodes.fg] = f;
+  }
+  if (bgl_starts) {
+    run_root[nodes.bgl] = l;
+  }
+  if (bgr_starts) {
+    run_root[nodes.bgr] = r;
+  }
+}
+
+// Adds the block's pixels to the sizes of its nodes' tile-local roots.
+__device__ __forceinline__ void CountPixels(const BlockPixels &block,
+                                            const BlockNodes &roots,
+                                            uint32_t *local_size) {
+  const uint32_t fg_count = block.ForegroundCount();
+  const uint32_t bgl_count = block.LeftBackgroundCount();
+  const uint32_t bgr_count = block.RightBackgroundCount();
+  if (fg_count) {
+    atomicAdd(&local_size[roots.fg], fg_count);
+  }
+  if (bgl_count && bgr_count && roots.bgl == roots.bgr) {
+    atomicAdd(&local_size[roots.bgl], bgl_count + bgr_count);
+  } else {
+    if (bgl_count) {
+      atomicAdd(&local_size[roots.bgl], bgl_count);
+    }
+    if (bgr_count) {
+      atomicAdd(&local_size[roots.bgr], bgr_count);
+    }
+  }
+}
+
+// Labels each tile on its own, one thread per block.  Writes each block's three
+// tile-local roots to tile_roots, and for each tile-local root, its own index
+// to forest and its pixel count to sizes.  Zeros the sizes an all 127 block's
+// pixels are labeled with.
+//
+// Nodes linked to their left neighbor form runs along each block row.  A run
+// stands for all its nodes in the union-find, which only has to join the runs
+// to the runs above.  The steps, with a barrier between each, are:
+//  1) Load the tile's pixels.
+//  2) Find the links between the tile's blocks, and the runs they make.
+//  3) Join the runs to the runs above, skipping covered links.
+//  4) Find the root of each run.
+//  5) Count the pixels of each root.
+//  6) Write the roots and their sizes to global memory.
+__global__ void __launch_bounds__(kTileThreads, 6)
+    TileLabel(const GpuImage<uint8_t> image, uint32_t label_step,
+              uint32_t *tile_roots, uint32_t *forest, uint32_t *sizes) {
+  __shared__ uint8_t pixels[kTilePixels][kTilePixels];
+  // The union-find forest.  Only the entries of nodes which start a run are
+  // used.
+  __shared__ uint32_t parent[kTileNodes];
+  // The root of each run start, once the unions are done.  This is separate so
+  // that finding the roots only reads parent.
+  __shared__ uint32_t run_root[kTileNodes];
+  __shared__ uint32_t local_size[kTileNodes];
+  // Each block row's RowLinks::fg_left and bg_left, for the row below.
+  __shared__ uint32_t fg_left_links[kTileBlocks];
+  __shared__ uint32_t bg_left_links[kTileBlocks];
+
+  const uint32_t tx = threadIdx.x;
+  const uint32_t ty = threadIdx.y;
+  const uint32_t bx = blockIdx.x * kTileBlocks + tx;
+  const uint32_t by = blockIdx.y * kTileBlocks + ty;
+  const uint32_t col = 2 * bx;
+  const uint32_t row = 2 * by;
+  const bool in_image = row < image.rows && col < image.cols;
+  const uint32_t lx = 2 * tx;
+  const uint32_t ly = 2 * ty;
+
+  // 1) Load the tile's pixels.
+  const BlockPixels block = LoadBlock(image, col, row, in_image);
+  *reinterpret_cast<uint16_t *>(&pixels[ly][lx]) = block.top;
+  *reinterpret_cast<uint16_t *>(&pixels[ly + 1][lx]) = block.bottom;
+
+  BlockNodes nodes;
+  nodes.fg = ly * kTilePixels + lx;
+  nodes.bgl = nodes.fg + kTilePixels;
+  nodes.bgr = nodes.bgl + 1;
+  local_size[nodes.fg] = 0;
+  local_size[nodes.bgl] = 0;
+  local_size[nodes.bgr] = 0;
+  __syncthreads();
+
+  // 2) Find the links and the runs.  The start of a run is its smallest node.
+  const BlockLinks links = FindLinks(pixels, block, tx, ty);
+  const RowLinks row_links = GatherRowLinks(links, ty);
+  if (tx == 0) {
+    fg_left_links[ty] = row_links.fg_left;
+    bg_left_links[ty] = row_links.bg_left;
+  }
+  BlockNodes run_starts;
+  run_starts.fg = ly * kTilePixels + 2 * RunStart(row_links.fg_left, tx);
+  run_starts.bgl = (ly + 1) * kTilePixels + RunStart(row_links.bg_left, lx);
+  run_starts.bgr = (ly + 1) * kTilePixels + RunStart(row_links.bg_left, lx + 1);
+  if (run_starts.fg == nodes.fg) {
+    parent[nodes.fg] = nodes.fg;
+  }
+  if (run_starts.bgl == nodes.bgl) {
+    parent[nodes.bgl] = nodes.bgl;
+  }
+  if (run_starts.bgr == nodes.bgr) {
+    parent[nodes.bgr] = nodes.bgr;
+  }
+  __syncthreads();
+
+  // 3) Join the runs to the runs above.  One loop for all the kinds keeps the
+  // warp together.
+  if (ty > 0) {
+    UpUnions unions = ChooseUpUnions(links, row_links, fg_left_links[ty - 1],
+                                     bg_left_links[ty - 1], tx, ty);
+    while (unions.pending) {
+      const UpLink link = unions.Pop();
+      SharedUnion(parent, From(run_starts, link), unions.To(link));
+    }
+  }
+  __syncthreads();
+
+  // 4) Find the root of each run.
+  FindRunRoots(parent, nodes, run_starts, run_root);
+  __syncthreads();
+
+  // 5) Count the pixels of each root.
+  BlockNodes node_roots;
+  node_roots.fg = run_root[run_starts.fg];
+  node_roots.bgl = run_root[run_starts.bgl];
+  node_roots.bgr = run_root[run_starts.bgr];
+  CountPixels(block, node_roots, local_size);
+  __syncthreads();
+
+  // 6) Write the roots and their sizes to global memory.
+  if (!in_image) {
     return;
   }
 
-  const uint64_t foreground_buffer =
-      *reinterpret_cast<uint64_t *>(labels.data + foreground_labels_index);
-  const uint32_t foreground_label = (foreground_buffer & (0xFFFFFFFF));
-  const uint8_t foreground_info = (foreground_buffer >> 32) & 0xFF;
-  const uint64_t background_buffer =
-      *reinterpret_cast<uint64_t *>(labels.data + background_labels_index);
-  const uint32_t background_left_label = (background_buffer & (0xFFFFFFFF));
-  const uint32_t background_right_label =
-      ((background_buffer >> 32) & (0xFFFFFFFF));
-  const uint8_t background_left_info = (foreground_buffer >> 40) & 0xFF;
-  const uint8_t background_right_info = (foreground_buffer >> 48) & 0xFF;
+  tile_roots[by * (image.cols / 2) + bx] =
+      node_roots.fg | (node_roots.bgl << (kLocalBits * kLeftBackground)) |
+      (node_roots.bgr << (kLocalBits * kRightBackground));
 
+  const uint32_t fg_count = block.ForegroundCount();
+  const uint32_t bgl_count = block.LeftBackgroundCount();
+  const uint32_t bgr_count = block.RightBackgroundCount();
+  auto write_root = [&](uint32_t local) {
+    const uint32_t node = ImageNode(blockIdx.x, blockIdx.y, local, label_step);
+    forest[node] = node;
+    sizes[node] = local_size[local];
+  };
+  if (fg_count && node_roots.fg == nodes.fg) {
+    write_root(nodes.fg);
+  }
+  if (bgl_count && node_roots.bgl == nodes.bgl) {
+    write_root(nodes.bgl);
+  }
+  if (bgr_count && node_roots.bgr == nodes.bgr) {
+    write_root(nodes.bgr);
+  }
+  if (fg_count + bgl_count + bgr_count == 0) {
+    // FinalLabel labels each pixel of an all 127 block with its own index.
+    *reinterpret_cast<uint64_t *>(sizes + row * label_step + col) = 0;
+    *reinterpret_cast<uint64_t *>(sizes + (row + 1) * label_step + col) = 0;
+  } else if (bx == 0 && by == 0 && fg_count == 0) {
+    // And the 127 pixels of other blocks with 0, which is otherwise only the
+    // top left block's foreground node.
+    sizes[0] = 0;
+  }
+}
+
+// Returns the image index of the tile-local root of block (bx, by)'s node of
+// kind `kind`.
+__device__ __forceinline__ uint32_t LocalRoot(const uint32_t *tile_roots,
+                                              uint32_t block_cols,
+                                              uint32_t label_step, uint32_t bx,
+                                              uint32_t by, uint32_t kind) {
+  const uint32_t local =
+      (tile_roots[by * block_cols + bx] >> (kLocalBits * kind)) & kLocalMask;
+  return ImageNode(bx / kTileBlocks, by / kTileBlocks, local, label_step);
+}
+
+// Joins the tile-local components across tile edges.  One thread per block on
+// a tile's top row or left column.  Each makes the links across the tile edges
+// from its block which TileLabel left out, and the left column's also make the
+// R links into it from the tile on the left.
+//
+// Covered links are skipped, with the rules at the top of the file.  A link
+// along the edge into another tile doesn't count as covering anything.  Where
+// four tiles meet, all four sides of the square cross tile edges, and could
+// otherwise all be skipped because of each other.
+__global__ void BorderMerge(const GpuImage<uint8_t> image, uint32_t label_step,
+                            const uint32_t *tile_roots, uint32_t *forest) {
+  const uint32_t block_cols = image.cols / 2;
+  const uint32_t block_rows = image.rows / 2;
+  const uint32_t tiles_x = (block_cols + kTileBlocks - 1) / kTileBlocks;
+  const uint32_t tiles_y = (block_rows + kTileBlocks - 1) / kTileBlocks;
+  const uint32_t num_horizontal = (tiles_y - 1) * block_cols;
+  const uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
+  uint32_t bx;
+  uint32_t by;
+  if (i < num_horizontal) {
+    by = (i / block_cols + 1) * kTileBlocks;
+    bx = i % block_cols;
+  } else {
+    const uint32_t j = i - num_horizontal;
+    if (j >= (tiles_x - 1) * block_rows) {
+      return;
+    }
+    by = j % block_rows;
+    bx = (j / block_rows + 1) * kTileBlocks;
+    if (by % kTileBlocks == 0 && by > 0) {
+      // The top row thread has this block.
+      return;
+    }
+  }
+  const bool top = by % kTileBlocks == 0 && by > 0;
+  const bool left_edge = bx % kTileBlocks == 0 && bx > 0;
+
+  // The pixels from 2 left of the block to 2 right of it, and 2 above it to
+  // its bottom, all loaded at once.  Pixels off the image are 127, which links
+  // to nothing.
+  const int col = 2 * bx;
+  const int row = 2 * by;
+  uint16_t window[4][3];
+#pragma unroll
+  for (int y = 0; y < 4; ++y) {
+#pragma unroll
+    for (int x = 0; x < 3; ++x) {
+      const int image_x = col - 2 + 2 * x;
+      const int image_y = row - 2 + y;
+      window[y][x] = image_x >= 0 && image_y >= 0 &&
+                             image_x < static_cast<int>(image.cols) &&
+                             image_y < static_cast<int>(image.rows)
+                         ? *reinterpret_cast<const uint16_t *>(
+                               image.data + image_y * image.step + image_x)
+                         : 0x7f7f;
+    }
+  }
+  // The pixel at (col + dx, row + dy).
+  auto pixel = [&](int dx, int dy) -> uint32_t {
+    return (window[dy + 2][(dx + 2) / 2] >> (8 * ((dx + 2) % 2))) & 0xff;
+  };
+  auto fg = [&](int dx, int dy) { return pixel(dx, dy) == 255u; };
+  auto bg = [&](int dx, int dy) { return pixel(dx, dy) == 0u; };
+  // The foreground Q and S links of the block dx blocks right and dy down.
+  auto fg_q = [&](int dx) {
+    return (fg(2 * dx, 0) || fg(2 * dx + 1, 0)) &&
+           (fg(2 * dx, -1) || fg(2 * dx + 1, -1));
+  };
+  auto fg_s = [&](int dx, int dy) {
+    return (fg(2 * dx, 2 * dy) || fg(2 * dx, 2 * dy + 1)) &&
+           (fg(2 * dx - 1, 2 * dy) || fg(2 * dx - 1, 2 * dy + 1));
+  };
+  auto root = [&](uint32_t x, uint32_t y, uint32_t kind) {
+    return LocalRoot(tile_roots, block_cols, label_step, x, y, kind);
+  };
+
+  if (top) {
+    // Whether the links to the blocks on either side are inside a tile.
+    const bool left_inside = bx % kTileBlocks != 0;
+    const bool right_inside = bx % kTileBlocks != kTileBlocks - 1;
+    const bool q = fg_q(0);
+    const bool q_left = left_inside && fg_q(-1);
+    const bool q_right = right_inside && fg_q(1);
+    const bool s = left_inside && fg_s(0, 0);
+    const bool s_right = right_inside && fg_s(1, 0);
+    const bool s_above = left_inside && fg_s(0, -1);
+    const bool s_above_right = right_inside && fg_s(1, -1);
+    if (fg(0, 0) && fg(-1, -1) && !DiagonalCovered(s, q_left, q, s_above)) {
+      GlobalUnion(forest, root(bx, by, kForeground),
+                  root(bx - 1, by - 1, kForeground));
+    }
+    if (q && !SideCovered(s, q_left, s_above)) {
+      GlobalUnion(forest, root(bx, by, kForeground),
+                  root(bx, by - 1, kForeground));
+    }
+    if (fg(1, 0) && fg(2, -1) &&
+        !DiagonalCovered(s_right, q_right, q, s_above_right)) {
+      GlobalUnion(forest, root(bx, by, kForeground),
+                  root(bx + 1, by - 1, kForeground));
+    }
+    const bool bgl_q = bg(0, 0) && bg(0, -1);
+    const bool bgr_q = bg(1, 0) && bg(1, -1);
+    const bool bgl_s =
+        left_inside && ((bg(0, 0) && bg(-1, 0)) || (bg(0, 1) && bg(-1, 1)));
+    const bool bgr_q_left = left_inside && bg(-1, 0) && bg(-1, -1);
+    const bool bg_across = (bg(0, 0) && bg(1, 0)) || (bg(0, 1) && bg(1, 1));
+    if (bgl_q && !BackgroundSideCovered(bgl_s, bgr_q_left)) {
+      GlobalUnion(forest, root(bx, by, kLeftBackground),
+                  root(bx, by - 1, kLeftBackground));
+    }
+    if (bgr_q && !BackgroundSideCovered(bg_across, bgl_q)) {
+      GlobalUnion(forest, root(bx, by, kRightBackground),
+                  root(bx, by - 1, kRightBackground));
+    }
+  }
+
+  if (left_edge) {
+    // Whether the links to the blocks above are inside a tile.
+    const bool up_inside = by % kTileBlocks != 0;
+    const bool s = fg_s(0, 0);
+    const bool q = up_inside && fg_q(0);
+    const bool q_left = up_inside && fg_q(-1);
+    const bool s_above = up_inside && fg_s(0, -1);
+    if (!top && by > 0) {
+      if (fg(0, 0) && fg(-1, -1) && !DiagonalCovered(s, q_left, q, s_above)) {
+        GlobalUnion(forest, root(bx, by, kForeground),
+                    root(bx - 1, by - 1, kForeground));
+      }
+      // The left block's R link, into this tile.
+      if (fg(-1, 0) && fg(0, -1) && !DiagonalCovered(s, q, q_left, s_above)) {
+        GlobalUnion(forest, root(bx - 1, by, kForeground),
+                    root(bx, by - 1, kForeground));
+      }
+    }
+    if (s && !SideCovered(q, s_above, q_left)) {
+      GlobalUnion(forest, root(bx, by, kForeground),
+                  root(bx - 1, by, kForeground));
+    }
+    const bool bgl_s = (bg(0, 0) && bg(-1, 0)) || (bg(0, 1) && bg(-1, 1));
+    const bool bgl_q = up_inside && bg(0, 0) && bg(0, -1);
+    const bool bgr_q_left = up_inside && bg(-1, 0) && bg(-1, -1);
+    if (bgl_s && !BackgroundSideCovered(bgl_q, bgr_q_left)) {
+      GlobalUnion(forest, root(bx, by, kLeftBackground),
+                  root(bx - 1, by, kRightBackground));
+    }
+  }
+}
+
+// Labels every pixel with its component's root, and adds each tile-local
+// component's size into its root's.  One thread per block, a tile per thread
+// block, so only the tile's local roots look up their roots.
+__global__ void __launch_bounds__(kTileThreads)
+    FinalLabel(const GpuImage<uint8_t> image, GpuImage<uint32_t> labels,
+               const uint32_t *tile_roots, const uint32_t *forest,
+               uint32_t *sizes) {
+  __shared__ uint32_t roots[kTileNodes];
+
+  const uint32_t tx = threadIdx.x;
+  const uint32_t ty = threadIdx.y;
+  const uint32_t bx = blockIdx.x * kTileBlocks + tx;
+  const uint32_t by = blockIdx.y * kTileBlocks + ty;
+  const uint32_t col = 2 * bx;
+  const uint32_t row = 2 * by;
+  const bool in_image = row < image.rows && col < image.cols;
+  const uint32_t fg = 2 * ty * kTilePixels + 2 * tx;
+  const uint32_t bgl = fg + kTilePixels;
+  const uint32_t bgr = bgl + 1;
+
+  const BlockPixels block = LoadBlock(image, col, row, in_image);
+  const uint32_t local_roots =
+      in_image ? tile_roots[by * (image.cols / 2) + bx] : 0;
+  const bool has_fg = block.a_fg || block.b_fg || block.c_fg || block.d_fg;
+  const bool has_bgl = block.a_bg || block.c_bg;
+  const bool has_bgr = block.b_bg || block.d_bg;
+  const uint32_t fg_root = local_roots & kLocalMask;
+  const uint32_t bgl_root =
+      (local_roots >> (kLocalBits * kLeftBackground)) & kLocalMask;
+  const uint32_t bgr_root =
+      (local_roots >> (kLocalBits * kRightBackground)) & kLocalMask;
+
+  auto resolve = [&](uint32_t local) {
+    const uint32_t node = ImageNode(blockIdx.x, blockIdx.y, local, labels.step);
+    const uint32_t root = GlobalFind(forest, node);
+    roots[local] = root;
+    if (root != node) {
+      atomicAdd(sizes + root, sizes[node]);
+    }
+  };
+  if (has_fg && fg_root == fg) {
+    resolve(fg);
+  }
+  if (has_bgl && bgl_root == bgl) {
+    resolve(bgl);
+  }
+  if (has_bgr && bgr_root == bgr) {
+    resolve(bgr);
+  }
+  __syncthreads();
+
+  if (!in_image) {
+    return;
+  }
   uint32_t a_label;
   uint32_t b_label;
   uint32_t c_label;
   uint32_t d_label;
-
-  if ((foreground_info & 0xf) == 0u && (background_left_info & 0xf) == 0u &&
-      (background_right_info & 0xf) == 0u) {
-    a_label = foreground_labels_index;
-    b_label = foreground_labels_index + 1;
-    c_label = background_labels_index;
-    d_label = background_labels_index + 1;
-    *reinterpret_cast<uint64_t *>(labels.data + foreground_labels_index) =
-        (static_cast<uint64_t>(b_label) << 32) | a_label;
-    *reinterpret_cast<uint64_t *>(labels.data + background_labels_index) =
-        (static_cast<uint64_t>(d_label) << 32) | (c_label);
-    return;
+  if (!has_fg && !has_bgl && !has_bgr) {
+    a_label = row * labels.step + col;
+    b_label = a_label + 1;
+    c_label = a_label + labels.step;
+    d_label = c_label + 1;
   } else {
-    a_label = (HasBit(foreground_info, Info::a) * foreground_label +
-               HasBit(background_left_info, Info::a) * background_left_label);
-    b_label = HasBit(foreground_info, Info::b) * foreground_label +
-              HasBit(background_right_info, Info::b) * background_right_label;
-    c_label = HasBit(foreground_info, Info::c) * foreground_label +
-              HasBit(background_left_info, Info::c) * background_left_label;
-    d_label = HasBit(foreground_info, Info::d) * foreground_label +
-              HasBit(background_right_info, Info::d) * background_right_label;
-
-    *reinterpret_cast<uint64_t *>(labels.data + foreground_labels_index) =
-        (static_cast<uint64_t>(b_label) << 32) | a_label;
-    *reinterpret_cast<uint64_t *>(labels.data + background_labels_index) =
-        (static_cast<uint64_t>(d_label) << 32) | (c_label);
+    const uint32_t f = has_fg ? roots[fg_root] : 0;
+    const uint32_t l = has_bgl ? roots[bgl_root] : 0;
+    const uint32_t r = has_bgr ? roots[bgr_root] : 0;
+    a_label = block.a_fg ? f : block.a_bg ? l : 0;
+    b_label = block.b_fg ? f : block.b_bg ? r : 0;
+    c_label = block.c_fg ? f : block.c_bg ? l : 0;
+    d_label = block.d_fg ? f : block.d_bg ? r : 0;
   }
-
-  if ((foreground_info & 0xf) != 0u) {
-    // We've got foreground!
-    apriltag_size_t count = 0;
-    if (HasBit(foreground_info, Info::a)) {
-      ++count;
-    }
-    if (HasBit(foreground_info, Info::b)) {
-      ++count;
-    }
-    if (HasBit(foreground_info, Info::c)) {
-      ++count;
-    }
-    if (HasBit(foreground_info, Info::d)) {
-      ++count;
-    }
-
-    atomicAdd(union_markers_size_device.data + foreground_label, count);
-  }
-
-  if ((background_left_info & 0xf) == 0u &&
-      (background_right_info & 0xf) == 0u) {
-    return;
-  }
-
-  if ((background_left_info & 0xf) != 0u &&
-      (background_right_info & 0xf) != 0u &&
-      background_left_label == background_right_label) {
-    // They are all populated and match, go for it.
-    apriltag_size_t count = 0;
-    if (HasBit(background_left_info, Info::a)) {
-      ++count;
-    }
-    if (HasBit(background_right_info, Info::b)) {
-      ++count;
-    }
-    if (HasBit(background_left_info, Info::c)) {
-      ++count;
-    }
-    if (HasBit(background_right_info, Info::d)) {
-      ++count;
-    }
-
-    atomicAdd(union_markers_size_device.data + background_left_label, count);
-    return;
-  }
-
-  if ((background_left_info & 0xf) != 0u) {
-    apriltag_size_t count = 0;
-    if (HasBit(background_left_info, Info::a)) {
-      ++count;
-    }
-    if (HasBit(background_left_info, Info::c)) {
-      ++count;
-    }
-    atomicAdd(union_markers_size_device.data + background_left_label, count);
-  }
-
-  if ((background_right_info & 0xf) != 0u) {
-    apriltag_size_t count = 0;
-    if (HasBit(background_right_info, Info::b)) {
-      ++count;
-    }
-    if (HasBit(background_right_info, Info::d)) {
-      ++count;
-    }
-    atomicAdd(union_markers_size_device.data + background_right_label, count);
-  }
+  *reinterpret_cast<uint64_t *>(labels.data + row * labels.step + col) =
+      (static_cast<uint64_t>(b_label) << 32) | a_label;
+  *reinterpret_cast<uint64_t *>(labels.data + (row + 1) * labels.step + col) =
+      (static_cast<uint64_t>(d_label) << 32) | c_label;
 }
 
 }  // namespace
 
 void LabelImage(const GpuImage<uint8_t> input, GpuImage<uint32_t> output,
                 GpuImage<uint32_t> union_markers_size_device,
-                cudaStream_t stream,
+                uint32_t *tile_roots, uint32_t *forest, cudaStream_t stream,
                 std::span<frc::apriltag::CudaEvent> kernel_events) {
-  ABSL_CHECK(kernel_events.empty() || kernel_events.size() == 5u);
+  ABSL_CHECK(kernel_events.empty() || kernel_events.size() == 3u);
   auto record = [&](size_t index) {
     if (!kernel_events.empty()) {
       CHECK_CUDA(cudaEventRecord(kernel_events[index].get(), stream));
@@ -488,25 +900,32 @@ void LabelImage(const GpuImage<uint8_t> input, GpuImage<uint32_t> output,
   // hard problems...
   ABSL_CHECK_EQ(input.rows % 2, 0u);
   ABSL_CHECK_EQ(input.cols % 2, 0u);
+  ABSL_CHECK_EQ(output.rows, input.rows);
+  ABSL_CHECK_EQ(output.cols, input.cols);
+  // Labels index the sizes.
+  ABSL_CHECK_EQ(union_markers_size_device.step, output.step);
 
-  dim3 grid_size =
-      dim3((((input.cols + 1) / 2) + BLOCK_COLS - 1) / BLOCK_COLS,
-           (((input.rows + 1) / 2) + BLOCK_ROWS - 1) / BLOCK_ROWS, 1);
-  dim3 block_size = dim3(BLOCK_COLS, BLOCK_ROWS, 1);
+  const uint32_t block_cols = input.cols / 2;
+  const uint32_t block_rows = input.rows / 2;
+  const dim3 tiles((block_cols + kTileBlocks - 1) / kTileBlocks,
+                   (block_rows + kTileBlocks - 1) / kTileBlocks, 1);
+  const dim3 tile_threads(kTileBlocks, kTileBlocks, 1);
 
-  InitLabeling<<<grid_size, block_size, 0, stream>>>(input, output);
+  TileLabel<<<tiles, tile_threads, 0, stream>>>(
+      input, output.step, tile_roots, forest, union_markers_size_device.data);
   record(0);
 
-  Compression<<<grid_size, block_size, 0, stream>>>(output);
+  const uint32_t border_blocks =
+      (tiles.y - 1) * block_cols + (tiles.x - 1) * block_rows;
+  if (border_blocks > 0) {
+    constexpr uint32_t kBorderThreads = 128;
+    BorderMerge<<<(border_blocks + kBorderThreads - 1) / kBorderThreads,
+                  kBorderThreads, 0, stream>>>(input, output.step, tile_roots,
+                                               forest);
+  }
   record(1);
 
-  Merge<<<grid_size, block_size, 0, stream>>>(output);
+  FinalLabel<<<tiles, tile_threads, 0, stream>>>(
+      input, output, tile_roots, forest, union_markers_size_device.data);
   record(2);
-
-  Compression<<<grid_size, block_size, 0, stream>>>(output);
-  record(3);
-
-  FinalLabeling<<<grid_size, block_size, 0, stream>>>(
-      output, union_markers_size_device);
-  record(4);
 }
