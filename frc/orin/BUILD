@@ -135,12 +135,14 @@ cuda_library(
     srcs = [
         "apriltag.cc",
         "apriltag_detect.cc",
+        "blob_pairs.cc",
         "labeling_allegretti_2019_BKE.cc",
         "line_fit_filter.cc",
         "points.cc",
     ],
     hdrs = [
         "apriltag.h",
+        "blob_pairs.h",
         "cuda.h",
         "gpu_image.h",
         "labeling_allegretti_2019_BKE.h",

@@ -3,8 +3,6 @@
 
 #include <array>
 #include <bit>
-#include <cub/util_type.cuh>
-#include <cuda/std/tuple>
 
 #include "cuda_runtime.h"
 #include "device_launch_parameters.h"
@@ -127,24 +125,23 @@ __host__ __device__ void FitLine(LineFitMoments moments, double *lineparam01,
 
 // Computes the line fit error, filtered error, and peak at every point.  The
 // GPU reads the number of points from num_points_device, so it only has to be
-// written by the time the kernel runs, and max_points bounds it.
-void FitLines(
-    const LineFitPoint *line_fit_points_device, const int *num_points_device,
-    size_t max_points,
-    const cub::KeyValuePair<long, MinMaxExtents> *selected_extents_device,
-    double *errs_device, double *filtered_errs_device, Peak *peaks_device,
-    CudaStream *stream);
+// written by the time the kernel runs.
+void FitLines(const LineFitPoint *line_fit_points_device,
+              const int *num_points_device,
+              const MinMaxExtents *selected_extents_device, double *errs_device,
+              double *filtered_errs_device, Peak *peaks_device,
+              CudaStream *stream);
 
 // Fits a quad to each of the first num_blobs blobs in selected_extents_device
 // from its best nmaxima peaks, the way aprilrobotics' fit_quad does.  A blob's
 // quad goes in its own slot of fit_quads_device, and fit_quad_valid_device says
 // which slots hold a valid quad.  No blob has more than max_blob_points points.
-void FitQuads(
-    const Peak *peaks_device, const LineFitPoint *line_fit_points_device,
-    const cub::KeyValuePair<long, MinMaxExtents> *selected_extents_device,
-    size_t num_blobs, size_t max_blob_points, int nmaxima,
-    float max_line_fit_mse, double cos_critical_rad, FitQuad *fit_quads_device,
-    bool *fit_quad_valid_device, CudaStream *stream);
+void FitQuads(const Peak *peaks_device,
+              const LineFitPoint *line_fit_points_device,
+              const MinMaxExtents *selected_extents_device, size_t num_blobs,
+              size_t max_blob_points, int nmaxima, float max_line_fit_mse,
+              double cos_critical_rad, FitQuad *fit_quads_device,
+              bool *fit_quad_valid_device, CudaStream *stream);
 
 // Returns a key which orders peaks the way a stable cub radix sort by error
 // does: by error, then by index.  cub compares floats by their bits, with -0.0
