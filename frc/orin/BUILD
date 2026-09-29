@@ -150,6 +150,28 @@ cc_test(
     ],
 )
 
+cc_library(
+    name = "lockless_pool",
+    srcs = ["lockless_pool.cc"],
+    hdrs = ["lockless_pool.h"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//aos/ipc_lib:event",
+        "@com_google_absl//absl/functional:function_ref",
+        "@com_google_absl//absl/log:absl_check",
+    ],
+)
+
+cc_test(
+    name = "lockless_pool_test",
+    srcs = ["lockless_pool_test.cc"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":lockless_pool",
+        "//aos/testing:googletest",
+    ],
+)
+
 cuda_library(
     name = "apriltag",
     srcs = [
@@ -178,6 +200,7 @@ cuda_library(
     visibility = ["//visibility:public"],
     deps = [
         ":cuda",
+        ":lockless_pool",
         ":threshold",
         "//aos/time",
         "//frc/vision:calibration_fbs",
