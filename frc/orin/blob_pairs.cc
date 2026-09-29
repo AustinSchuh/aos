@@ -10,17 +10,17 @@ namespace {
 // How the points between blobs get grouped by blob pair:
 //
 // Fitting quads needs the points between each pair of touching blobs together,
-// in order around the pair.  BlobDiff finds the points in no particular order.
-// A frame has around 200k points but at most kMaxBlobs pairs, so instead of
-// sorting the points by pair, this sorts the pairs, works out where each one's
-// points go, and moves each point straight there.
+// in order around the pair.  LabelImage finds the points in no particular
+// order.  A frame has around 200k points but at most kMaxBlobs pairs, so
+// instead of sorting the points by pair, this sorts the pairs, works out where
+// each one's points go, and moves each point straight there.
 //
 // A point is 64 bits the whole way.  The low 24 are its point_bits(), which say
 // where it is and which way the color changes, and never change.  The high 40
 // say which pair it is from:
 //
 //   Written by             Array                  High 40 bits
-//   BlobDiff               boundary_points        the blobs' labels, rep01()
+//   LabelImage             boundary_points        the blobs' labels, rep01()
 //   BinBlobPairs           boundary_points        the pair's BlobPairTable slot
 //   ScatterSelectedPoints  selected_blobs         the pair's blob index, and
 //                                                 the angle around the pair
@@ -28,7 +28,7 @@ namespace {
 //
 // The steps, and the order the points are in after each:
 //
-//   1. BlobDiff appends each point it finds to boundary_points.  There are no
+//   1. LabelImage appends each point it finds to boundary_points.  There are no
 //      gaps between points, but the pairs are all mixed together.
 //   2. BinBlobPairs sums the points into a hash table with a slot per pair, and
 //      replaces the labels in each point with the pair's slot.  The points
@@ -184,8 +184,8 @@ constexpr int kBinThreads = 256;
 // 32 points at a time, and the first lane with points from each pair sums them
 // up and adds them to the pair's slot.
 //
-// This is its own kernel so BlobDiff keeps few enough registers to hide its
-// loads behind other blocks.
+// This is its own kernel so LabelAndDiff keeps few enough registers to hide
+// its loads behind other blocks.
 __global__ void __launch_bounds__(kBinThreads)
     BinBlobPairsKernel(BlobPairTable *pairs, uint64_t *points) {
   const uint32_t num_points = pairs->num_points;

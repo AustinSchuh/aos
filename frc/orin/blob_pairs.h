@@ -50,7 +50,7 @@ struct BlobPairTable {
   // How many of each blob's selected points have been placed.
   uint32_t cursors[IndexPoint::kMaxBlobs];
 
-  // The number of pairs BinBlobPairs found, and of points BlobDiff found.
+  // The number of pairs BinBlobPairs found, and of points LabelImage found.
   uint32_t num_pairs;
   uint32_t num_points;
   // Nonzero if BinBlobPairs could not fit every pair.
