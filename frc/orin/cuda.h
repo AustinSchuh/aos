@@ -163,12 +163,13 @@ class HostMemory {
   std::span<T> span_;
 };
 
-// Class to manage the lifetime of page locked host memory which kernels write
-// directly through device_ptr(), with no copy on the stream.  The host may only
-// read it once an event recorded after the writing kernel has completed.
+// Class to manage the lifetime of page locked host memory which kernels read
+// and write directly through device_ptr(), with no copy on the stream.  The
+// host may only read what a kernel wrote once an event recorded after that
+// kernel has completed.
 //
 // This isn't managed memory because the Orin has no concurrent managed access,
-// so the host couldn't read managed memory while another stream in the process
+// so the host couldn't touch managed memory while another stream in the process
 // has work in flight.  On x86, each read would also migrate a page back from
 // the GPU.
 template <typename T>
@@ -198,6 +199,11 @@ class MappedHostMemory {
   // after the same wait as host_ptr(): the wait is a call the compiler can't
   // see into, so it doesn't reuse anything read before it.
   std::span<const T> host_span() const { return span_; }
+
+  // Returns the memory for the host to write as ordinary memory.  A kernel
+  // launched after the write sees it, whatever stream it's on; only write while
+  // no GPU work using it is in flight.
+  std::span<T> mutable_host_span() { return span_; }
 
   // Returns the pointer for kernels to use.
   T *device_ptr() { return device_ptr_; }

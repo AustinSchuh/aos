@@ -1,6 +1,7 @@
 #ifndef FRC_ORIN_APRILTAG_H_
 #define FRC_ORIN_APRILTAG_H_
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <optional>
@@ -139,10 +140,18 @@ class GpuDetector {
     gray_image_device_.MemcpyTo(output);
   }
   void CopyDecimatedTo(uint8_t *output) const {
-    decimated_image_device_.MemcpyTo(output);
+    if (use_neon_) {
+      std::ranges::copy(decimated_image_mapped_->host_span(), output);
+    } else {
+      decimated_image_gpu_->MemcpyTo(output);
+    }
   }
   void CopyThresholdedTo(uint8_t *output) const {
-    thresholded_image_device_.MemcpyTo(output);
+    if (use_neon_) {
+      std::ranges::copy(thresholded_image_mapped_->host_span(), output);
+    } else {
+      thresholded_image_gpu_->MemcpyTo(output);
+    }
   }
   void CopyUnionMarkersTo(uint32_t *output) const {
     union_markers_device_.MemcpyTo(output);
@@ -268,25 +277,15 @@ class GpuDetector {
     }
   }
 
+  // Creates a half resolution GPU image wrapped around data.
   template <typename T>
-  GpuImage<T> ToGpuImage(UnifiedMemory<T> &memory) {
-    if (memory.size() == width_ * height_) {
-      return GpuImage<T>{
-          .data = memory.get(),
-          .rows = height_,
-          .cols = width_,
-          .step = width_,
-      };
-    } else if (memory.size() == width_ * height_ / 4) {
-      return GpuImage<T>{
-          .data = memory.get(),
-          .rows = height_ / 2,
-          .cols = width_ / 2,
-          .step = width_ / 2,
-      };
-    } else {
-      ABSL_LOG(FATAL) << "Unknown image shape";
-    }
+  GpuImage<T> ToDecimatedGpuImage(T *data) {
+    return GpuImage<T>{
+        .data = data,
+        .rows = height_ / 2,
+        .cols = width_ / 2,
+        .step = width_ / 2,
+    };
   }
 
   // Size of the image.
@@ -295,6 +294,10 @@ class GpuDetector {
 
   // Detector parameters.
   apriltag_detector_t *tag_detector_;
+
+  // --use_neon when constructed, which picks the threshold and how the
+  // decimated and thresholded images are allocated.
+  const bool use_neon_;
 
   // Stream to operate on.
   CudaStream stream_;
@@ -360,16 +363,24 @@ class GpuDetector {
   GpuMemory<uint8_t> color_image_device_;
   // Full size gray scale image.
   GpuMemory<uint8_t> gray_image_device_;
-  // decimated_image_device_ and thresholded_image_device_ are attached to
-  // stream_.  Every kernel that touches them runs on stream_, including those
-  // in quad_fitting_graph_, which launches there, and the CPU touches them only
-  // while stream_ is idle: the NEON threshold at the start of Detect() and the
-  // Copy*To methods after it returns.
+  // Half resolution, gray, decimated image, and its thresholded twin.  Kernels
+  // use them through decimated_image_device_ and thresholded_image_device_.
   //
-  // Half resolution, gray, decimated image.
-  UnifiedMemory<uint8_t> decimated_image_device_;
-  // Intermediates for thresholding.
-  UnifiedMemory<uint8_t> thresholded_image_device_;
+  // The GPU threshold writes them on the GPU, so without --use_neon they are
+  // ordinary device memory.
+  //
+  // The NEON threshold writes them from the CPU, so with --use_neon they are
+  // mapped host memory.  Kernels on any stream may read that, and the CPU only
+  // has to wait for the ones using it.  Managed memory would need more care on
+  // the Orin, which has no concurrent managed access: the CPU may not touch it
+  // while anything in the process runs on the GPU, unless it's attached to one
+  // stream, and then only that stream may read it.
+  std::optional<GpuMemory<uint8_t>> decimated_image_gpu_;
+  std::optional<GpuMemory<uint8_t>> thresholded_image_gpu_;
+  std::optional<MappedHostMemory<uint8_t>> decimated_image_mapped_;
+  std::optional<MappedHostMemory<uint8_t>> thresholded_image_mapped_;
+  uint8_t *decimated_image_device_ = nullptr;
+  uint8_t *thresholded_image_device_ = nullptr;
 
   // The union markers for each pixel.
   GpuMemory<uint32_t> union_markers_device_;
