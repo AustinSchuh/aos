@@ -480,21 +480,26 @@ void GpuDetector::EnqueueQuadFitting(bool record_stages, bool fork_big_blobs) {
   };
   ListBlobs(blob_quad_fit_args, &stream_);
   MaybeCheckAndSynchronize("ListBlobs");
+  record_stage(after_blob_work_list_, &stream_);
   if (fork_big_blobs) {
     // Each big-blob block needs a whole SM's registers, so after the
     // small-blob quad fits, the few of them would leave most SMs idle.  On a
-    // branch of its own, the big-blob quad fit overlaps the small-blob ones
-    // instead, as long as its blocks are dispatched before the small-blob
-    // blocks fill the SMs.  Its stream's priority sees to that, whatever order
-    // the graph's ready kernels would otherwise go in.  The two write disjoint
+    // branch of its own, the big-blob quad fit overlaps the tiny- and
+    // small-blob ones instead, as long as its blocks are dispatched before
+    // theirs fill the SMs.  Its stream's priority sees to that, whatever order
+    // the graph's ready kernels would otherwise go in.  They write disjoint
     // blobs, and the host reads the quads after the join.
     fork_big_blobs_.Record(&stream_);
     big_blob_stream_.Wait(&fork_big_blobs_);
     FitBigBlobQuads(blob_quad_fit_args, &big_blob_stream_);
+    FitTinyBlobQuads(blob_quad_fit_args, &stream_);
     FitSmallBlobQuads(blob_quad_fit_args, &stream_);
     join_big_blobs_.Record(&big_blob_stream_);
     stream_.Wait(&join_big_blobs_);
   } else {
+    FitTinyBlobQuads(blob_quad_fit_args, &stream_);
+    MaybeCheckAndSynchronize("FitTinyBlobQuads");
+    record_stage(after_tiny_blob_quads_, &stream_);
     FitSmallBlobQuads(blob_quad_fit_args, &stream_);
     MaybeCheckAndSynchronize("FitSmallBlobQuads");
     record_stage(after_small_blob_quads_, &stream_);

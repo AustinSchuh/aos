@@ -275,7 +275,7 @@ class GpuDetector {
   // Enqueues everything from labeling the thresholded image to fitting quads
   // on stream_, recording the stage events if record_stages.  With
   // fork_big_blobs, the big-blob quad fit runs on big_blob_stream_, parallel
-  // to the small-blob quad fits.
+  // to the tiny- and small-blob quad fits.
   void EnqueueQuadFitting(bool record_stages, bool fork_big_blobs);
 
   void UpdateFitQuads();
@@ -362,6 +362,8 @@ class GpuDetector {
   CudaEvent after_rank_pairs_;
   CudaEvent after_pair_extents_;
   CudaEvent after_scatter_;
+  CudaEvent after_blob_work_list_;
+  CudaEvent after_tiny_blob_quads_;
   CudaEvent after_small_blob_quads_;
   CudaEvent after_quad_fit_{cudaEventBlockingSync};
 
@@ -385,7 +387,7 @@ class GpuDetector {
     CudaEvent *end;
   };
   // The stages StageTimesMs() reports, in order.
-  const std::array<Stage, 14> stages_{{
+  const std::array<Stage, 16> stages_{{
       {"Memcpy", &start_, &after_image_memcpy_to_device_},
       {"Threshold", &after_image_memcpy_to_device_, &after_threshold_},
       {"Memcpy Gray", &after_threshold_, &after_memcpy_gray_},
@@ -399,7 +401,9 @@ class GpuDetector {
       {"Rank pairs", &after_bin_pairs_, &after_rank_pairs_},
       {"Pair extents", &after_rank_pairs_, &after_pair_extents_},
       {"Scatter selected", &after_pair_extents_, &after_scatter_},
-      {"Small blob quads", &after_scatter_, &after_small_blob_quads_},
+      {"Blob work list", &after_scatter_, &after_blob_work_list_},
+      {"Tiny blob quads", &after_blob_work_list_, &after_tiny_blob_quads_},
+      {"Small blob quads", &after_tiny_blob_quads_, &after_small_blob_quads_},
       {"Big blob quads", &after_small_blob_quads_, &after_quad_fit_},
   }};
 
