@@ -43,12 +43,7 @@ namespace {
 
 void HostFitLine(LineFitMoments moments, double *lineparam01,
                  double *lineparam23, double *err, double *mse) {
-  int64_t Cxx = moments.Mxx * moments.W - static_cast<int64_t>(moments.Mx) *
-                                              static_cast<int64_t>(moments.Mx);
-  int64_t Cxy = moments.Mxy * moments.W - static_cast<int64_t>(moments.Mx) *
-                                              static_cast<int64_t>(moments.My);
-  int64_t Cyy = moments.Myy * moments.W - static_cast<int64_t>(moments.My) *
-                                              static_cast<int64_t>(moments.My);
+  const auto [Cxx, Cxy, Cyy] = Covariance(moments);
 
   // Pose it as an eigenvalue problem.
   const float hypot_cached = std::hypotf((Cxx - Cyy), 2 * Cxy);

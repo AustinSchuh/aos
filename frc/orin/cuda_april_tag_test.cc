@@ -2368,6 +2368,65 @@ TEST(FilterTest, Matches) {
   }
 }
 
+// Tests that Covariance() is exact for the most extreme moments a segment can
+// have, where the products it subtracts are too big for an int64_t.
+TEST(LineFitMomentsTest, CovarianceAtLimits) {
+  constexpr int64_t kFar = kMaxImageDimension;
+  std::mt19937 random(aos::testing::RandomSeed());
+  bool past_int32 = false;
+  bool past_int64 = false;
+  for (int trial = 0; trial < 200; ++trial) {
+    // The points are at both ends of the image's width and height, or all at
+    // the far end, in different proportions.
+    const uint32_t percent_far_x = trial == 0 ? 100 : random() % 101;
+    const uint32_t percent_far_y = trial == 0 ? 100 : random() % 101;
+    int64_t Mx = 0, My = 0, Mxx = 0, Mxy = 0, Myy = 0, W = 0;
+    for (uint32_t i = 0; i < kMaxBlobPoints; ++i) {
+      const int64_t w = kMaxPointW;
+      const int64_t x = random() % 100 < percent_far_x ? kFar : 0;
+      const int64_t y = random() % 100 < percent_far_y ? kFar : 0;
+      Mx += w * x;
+      My += w * y;
+      Mxx += w * x * x;
+      Mxy += w * x * y;
+      Myy += w * y * y;
+      W += w;
+    }
+    const LineFitMoments moments{
+        .Mx = static_cast<uint32_t>(Mx),
+        .My = static_cast<uint32_t>(My),
+        .W = static_cast<int32_t>(W),
+        .Mxx = Mxx,
+        .Myy = Myy,
+        .Mxy = Mxy,
+        .N = static_cast<int>(kMaxBlobPoints),
+    };
+    ASSERT_EQ(moments.Mx, Mx);
+    ASSERT_EQ(moments.My, My);
+    past_int32 |= Mx > std::numeric_limits<int32_t>::max();
+    past_int64 |=
+        static_cast<__int128>(Mxx) * W > std::numeric_limits<int64_t>::max();
+
+    const auto exact = [&](int64_t Mab, int64_t Ma, int64_t Mb) {
+      return static_cast<__int128>(Mab) * W - static_cast<__int128>(Ma) * Mb;
+    };
+    const __int128 Cxx = exact(Mxx, Mx, Mx);
+    const __int128 Cxy = exact(Mxy, Mx, My);
+    const __int128 Cyy = exact(Myy, My, My);
+    const LineFitCovariance covariance = Covariance(moments);
+    EXPECT_TRUE(covariance.Cxx == Cxx);
+    EXPECT_TRUE(covariance.Cxy == Cxy);
+    EXPECT_TRUE(covariance.Cyy == Cyy);
+    // What the line fits compute from them.
+    EXPECT_TRUE(covariance.Cxx + covariance.Cyy == Cxx + Cyy);
+    EXPECT_TRUE(covariance.Cxx - covariance.Cyy == Cxx - Cyy);
+    EXPECT_TRUE(2 * covariance.Cxy == 2 * Cxy);
+  }
+  // Make sure this covers what it means to.
+  EXPECT_TRUE(past_int32);
+  EXPECT_TRUE(past_int64);
+}
+
 // Tests that Unrank returns the right value for each input.
 TEST(FilterTest, Unrank) {
   const std::array<uint32_t, MaxRankedIndex()> packed = PackedUnrank();

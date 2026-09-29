@@ -60,6 +60,10 @@ GpuDetector::GpuDetector(size_t width, size_t height,
       image_format_(image_format) {
   quad_corners_host_.reserve(kMaxBlobs);
 
+  ABSL_CHECK(width <= kMaxImageDimension && height <= kMaxImageDimension)
+      << ": " << width << "x" << height
+      << " image: width and height must be at most " << kMaxImageDimension
+      << " for the line fit moments to fit";
   ABSL_CHECK_EQ(tag_detector_->quad_decimate, 2);
   ABSL_CHECK(!tag_detector_->qtp.deglitch);
   // The NEON threshold reads one byte per pixel from the host image.
@@ -934,9 +938,8 @@ void GpuDetector::EnqueueQuadFitting(bool record_stages) {
   // points in their list at this stage.
   const apriltag_size_t max_april_tag_perimeter = 2 * (width_ + height_);
   // SortAndScanBigBlobs holds a whole blob in one block.
-  ABSL_CHECK_LE(
-      max_april_tag_perimeter,
-      static_cast<apriltag_size_t>(kBigBlobThreads * kBigBlobPointsPerThread));
+  static_assert(kBigBlobThreads * kBigBlobPointsPerThread == kMaxBlobPoints);
+  ABSL_CHECK_LE(max_april_tag_perimeter, kMaxBlobPoints);
 
   // Find the points between blobs.
   {
