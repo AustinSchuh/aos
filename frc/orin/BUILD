@@ -161,7 +161,7 @@ cc_library(
     name = "lockless_pool",
     srcs = ["lockless_pool.cc"],
     hdrs = ["lockless_pool.h"],
-    target_compatible_with = ["@platforms//os:linux"],
+    visibility = ["//visibility:public"],
     deps = [
         "//aos/ipc_lib:event",
         "@com_google_absl//absl/functional:function_ref",

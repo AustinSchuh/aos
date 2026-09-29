@@ -63,6 +63,29 @@ inline DistCoeffs GetDistCoeffs(
                     .num_params = num_params};
 }
 
+// The rational model's radial factor, which UnDistort divides by and ReDistort
+// multiplies by, is Factor(s) = N(s) / D(s), with s = r^2.  dN and dD are N's
+// and D's derivatives in s.
+class RadialModel {
+ public:
+  explicit RadialModel(const DistCoeffs &distortion_coefficients)
+      : d_(distortion_coefficients) {}
+
+  double Factor(double s) const { return N(s) / D(s); }
+
+  double N(double s) const {
+    return 1 + (d_.k1 * s) + (d_.k2 * s * s) + (d_.k3 * s * s * s);
+  }
+  double D(double s) const {
+    return 1 + (d_.k4 * s) + (d_.k5 * s * s) + (d_.k6 * s * s * s);
+  }
+  double dN(double s) const { return d_.k1 + s * (2 * d_.k2 + s * 3 * d_.k3); }
+  double dD(double s) const { return d_.k4 + s * (2 * d_.k5 + s * 3 * d_.k6); }
+
+ private:
+  const DistCoeffs d_;
+};
+
 // UnDistort gives up once it has taken more than this many steps, and stops
 // after a step which moves both normalized coordinates by at most
 // kUndistortConvergenceEpsilon.
@@ -73,24 +96,15 @@ inline constexpr double kUndistortConvergenceEpsilon = 1e-6;
 // normalized point which distorts to (x0, y0).
 inline void UnDistortStep(const DistCoeffs &distortion_coefficients, double x0,
                           double y0, double *x, double *y) {
-  const double k1 = distortion_coefficients.k1;
-  const double k2 = distortion_coefficients.k2;
   const double p1 = distortion_coefficients.p1;
   const double p2 = distortion_coefficients.p2;
-  const double k3 = distortion_coefficients.k3;
-  const double k4 = distortion_coefficients.k4;
-  const double k5 = distortion_coefficients.k5;
-  const double k6 = distortion_coefficients.k6;
   const double xP = *x;
   const double yP = *y;
 
   double rSq = xP * xP + yP * yP;
 
-  double radial_distortion =
-      (1 + (k1 * rSq) + (k2 * rSq * rSq) + (k3 * rSq * rSq * rSq)) /
-      (1 + (k4 * rSq) + (k5 * rSq * rSq) + (k6 * rSq * rSq * rSq));
-
-  double radial_distortion_inv = 1 / radial_distortion;
+  double radial_distortion_inv =
+      1 / RadialModel(distortion_coefficients).Factor(rSq);
 
   double tangential_dx = 2 * p1 * xP * yP + p2 * (rSq + 2 * xP * xP);
   double tangential_dy = p1 * (rSq + 2 * yP * yP) + 2 * p2 * xP * yP;
@@ -159,14 +173,8 @@ inline bool UnDistort(double *u, double *v, const CameraMatrix &camera_matrix,
 // https://docs.opencv.org/4.0.0/d9/d0c/group__calib3d.html#ga7dfb72c9cf9780a347fbe3d1c47e5d5a
 inline void ReDistort(double *x, double *y, const CameraMatrix &camera_matrix,
                       const DistCoeffs &distortion_coefficients) {
-  double k1 = distortion_coefficients.k1;
-  double k2 = distortion_coefficients.k2;
   double p1 = distortion_coefficients.p1;
   double p2 = distortion_coefficients.p2;
-  double k3 = distortion_coefficients.k3;
-  double k4 = distortion_coefficients.k4;
-  double k5 = distortion_coefficients.k5;
-  double k6 = distortion_coefficients.k6;
 
   double fx = camera_matrix.fx;
   double cx = camera_matrix.cx;
@@ -178,8 +186,7 @@ inline void ReDistort(double *x, double *y, const CameraMatrix &camera_matrix,
 
   double rSq = xP * xP + yP * yP;
 
-  double linCoef = (1 + k1 * rSq + k2 * rSq * rSq + k3 * rSq * rSq * rSq) /
-                   (1 + k4 * rSq + k5 * rSq * rSq + k6 * rSq * rSq * rSq);
+  double linCoef = RadialModel(distortion_coefficients).Factor(rSq);
   double xPP = xP * linCoef + 2 * p1 * xP * yP + p2 * (rSq + 2 * xP * xP);
   double yPP = yP * linCoef + p1 * (rSq + 2 * yP * yP) + 2 * p2 * xP * yP;
 
