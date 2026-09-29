@@ -193,6 +193,11 @@ class GpuDetector {
         std::min<size_t>(NumQuads(), kMaxBlobs));
   }
 
+  // Every entry, including the empty ones past the blob pairs.
+  std::vector<MinMaxExtents> CopyAllSelectedExtents() const {
+    return selected_extents_device_.Copy(kMaxBlobs);
+  }
+
   int NumSelectedPairs() const { return num_selected_blobs_device_.Copy()[0]; }
 
   std::vector<IndexPoint> CopySelectedBlobs() const {

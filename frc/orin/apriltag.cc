@@ -91,6 +91,13 @@ GpuDetector::GpuDetector(size_t width, size_t height,
     CHECK_CUDA(cudaMemsetAsync(blob_pairs + offset, 0xff,
                                sizeof(BlobPairTable::min_xs), stream_.get()));
   }
+  // selected_extents_device_ starts out uninitialized, so the first frame
+  // writes all of it.
+  const uint32_t num_nonempty_selected_extents = kMaxBlobs;
+  CHECK_CUDA(cudaMemcpyAsync(
+      blob_pairs + offsetof(BlobPairTable, num_nonempty_selected_extents),
+      &num_nonempty_selected_extents, sizeof(num_nonempty_selected_extents),
+      cudaMemcpyHostToDevice, stream_.get()));
   CHECK_CUDA(cudaStreamSynchronize(stream_.get()));
 
   for (int i = 0; i < zarray_size(tag_detector_->tag_families); i++) {

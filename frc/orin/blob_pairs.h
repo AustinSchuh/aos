@@ -59,6 +59,9 @@ struct BlobPairTable {
   // BlobPairExtents, which zeros the counts above for the next frame.
   uint32_t frame_num_points;
   uint32_t frame_overflowed;
+  // How many of selected_extents' leading entries may hold a blob.  The rest
+  // are empty, so BlobPairExtents skips them.
+  uint32_t num_nonempty_selected_extents;
 };
 
 // Selects blobs which are big enough, not too big, and have the right color in

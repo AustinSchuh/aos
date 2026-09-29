@@ -347,12 +347,38 @@ __global__ void __launch_bounds__(kRankThreads)
 constexpr int kExtentsThreads = 1024;
 constexpr int kExtentsPerThread = IndexPoint::kMaxBlobs / kExtentsThreads;
 static_assert(kExtentsPerThread * kExtentsThreads == IndexPoint::kMaxBlobs);
+// Each thread zeros its cursors with one uint2 store.
+static_assert(kExtentsPerThread == 2);
+static_assert(offsetof(BlobPairTable, cursors) % sizeof(uint2) == 0);
+
+static_assert(sizeof(MinMaxExtents) % sizeof(uint4) == 0);
+
+// Stores value with one 16 byte store.  Clang copies a uint4 as two 8 byte
+// halves, so this builds a new one from its fields.
+__device__ __forceinline__ void StoreUint4(uint4 value, uint4 *destination) {
+  *destination = make_uint4(value.x, value.y, value.z, value.w);
+}
+
+// Stores kBytes of source to a 16 byte aligned destination as uint4s.  The
+// structs here are only 8 byte aligned, so the compiler stores them 8 bytes at
+// a time.
+template <size_t kBytes>
+__device__ __forceinline__ void StoreAsUint4s(const void *source,
+                                              void *destination) {
+  static_assert(kBytes % sizeof(uint4) == 0);
+  uint4 words[kBytes / sizeof(uint4)];
+  memcpy(words, source, kBytes);
+#pragma unroll
+  for (size_t i = 0; i < kBytes / sizeof(uint4); ++i) {
+    StoreUint4(words[i], reinterpret_cast<uint4 *>(destination) + i);
+  }
+}
 
 // Fills in each blob pair's starting offset in extents, where sorting the
 // points by pair would put it, and writes the extents of the selected blobs,
 // with their offsets once the rest are left out.  selected_extents covers all
-// kMaxBlobs blobs, and those past the last pair have no points.  Then reports
-// on the frame and zeros the table's counts for the next one.
+// kMaxBlobs blobs, and those past the last pair are zero.  Then reports on
+// the frame and zeros the table's counts for the next one.
 __global__ void __launch_bounds__(kExtentsThreads)
     BlobPairExtentsKernel(BlobPairTable *pairs, SelectBlobs select_blobs,
                           MinMaxExtents *extents,
@@ -391,23 +417,31 @@ __global__ void __launch_bounds__(kExtentsThreads)
   unsigned long long total;
   BlockScan(scan_storage).ExclusiveSum(counts, offsets, total);
 
+  // Entries past both this frame's pairs and the last frame's are still
+  // empty.
+  const uint32_t num_selected_extents = std::min<uint32_t>(
+      IndexPoint::kMaxBlobs,
+      std::max(num_pairs, pairs->num_nonempty_selected_extents));
 #pragma unroll
   for (int i = 0; i < kExtentsPerThread; ++i) {
     const uint32_t rank = threadIdx.x * kExtentsPerThread + i;
     if (!overflowed && rank < num_pairs) {
       blob[i].starting_offset = offsets[i] & 0xffffffffu;
-      extents[rank] = blob[i];
+      StoreAsUint4s<sizeof(MinMaxExtents)>(&blob[i], &extents[rank]);
     }
-    MinMaxExtents selected{};
-    selected.min_x = blob[i].min_x;
-    selected.min_y = blob[i].min_y;
-    selected.max_x = blob[i].max_x;
-    selected.max_y = blob[i].max_y;
-    selected.count = counts[i] >> 32;
-    selected.starting_offset = offsets[i] >> 32;
-    selected_extents[rank] = selected;
-    pairs->cursors[rank] = 0;
+    if (rank < num_selected_extents) {
+      // Past the pairs, every field is zero, the same every frame.
+      MinMaxExtents selected{};
+      selected.min_x = blob[i].min_x;
+      selected.min_y = blob[i].min_y;
+      selected.max_x = blob[i].max_x;
+      selected.max_y = blob[i].max_y;
+      selected.count = counts[i] >> 32;
+      selected.starting_offset = rank < num_pairs ? offsets[i] >> 32 : 0;
+      StoreAsUint4s<sizeof(MinMaxExtents)>(&selected, &selected_extents[rank]);
+    }
   }
+  reinterpret_cast<uint2 *>(pairs->cursors)[threadIdx.x] = make_uint2(0, 0);
 
   // RankBlobPairs emptied every slot of a frame which fits.  One which
   // overflows may have taken slots it could not list.
@@ -426,6 +460,7 @@ __global__ void __launch_bounds__(kExtentsThreads)
     *num_boundary_points = num_points;
     pairs->frame_num_points = num_points;
     pairs->frame_overflowed = overflowed;
+    pairs->num_nonempty_selected_extents = overflowed ? 0 : num_pairs;
     pairs->num_pairs = 0;
     pairs->num_points = 0;
     pairs->overflow = 0;
