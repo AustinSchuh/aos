@@ -109,13 +109,27 @@ __device__ __forceinline__ uint32_t ImageNode(uint32_t tile_x, uint32_t tile_y,
          tile_x * kTilePixels + local % kTilePixels;
 }
 
-// Returns the root of n in a union-find forest in shared memory.
-__device__ __forceinline__ uint32_t SharedFind(volatile uint32_t *parent,
-                                               uint32_t n) {
-  uint32_t p = parent[n];
+// Returns the root of n in a union-find forest in shared memory, pointing each
+// node on the way at its grandparent (path splitting).  Other threads' unions
+// run at the same time, so the reads are volatile to see their links, and the
+// shortcuts are atomicMins so a parent only ever decreases.
+//
+// A shortcut can overwrite a link another thread just made.  Say this read that
+// n's parent is p and p's is gp.  A SharedUnion which found n while it was
+// still a root then links it to m, with gp < m < p, and the shortcut replaces m
+// with gp.  No join is lost, but only because that SharedUnion's atomicMin
+// returned p instead of n.  That tells it n already had a parent, so it carries
+// on and joins p to m, and n is still in p's tree through gp.
+__device__ __forceinline__ uint32_t SharedFind(uint32_t *parent, uint32_t n) {
+  const volatile uint32_t *links = parent;
+  uint32_t p = links[n];
   while (p != n) {
+    const uint32_t gp = links[p];
+    if (gp != p) {
+      atomicMin(parent + n, gp);
+    }
     n = p;
-    p = parent[n];
+    p = gp;
   }
   return n;
 }
