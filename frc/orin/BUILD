@@ -57,6 +57,13 @@ cc_library(
     ],
 )
 
+cc_library(
+    name = "distortion",
+    hdrs = ["distortion.h"],
+    visibility = ["//visibility:public"],
+    deps = ["//frc/vision:calibration_fbs"],
+)
+
 cuda_library(
     name = "threshold",
     srcs = [
@@ -200,6 +207,7 @@ cuda_library(
     visibility = ["//visibility:public"],
     deps = [
         ":cuda",
+        ":distortion",
         ":lockless_pool",
         ":threshold",
         "//aos/time",
