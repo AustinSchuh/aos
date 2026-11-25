@@ -753,7 +753,8 @@
         "--user=pi",
         "--proxy=/cameras/ws=ws://127.0.0.1:1190",
         "--sendable-channels=/camera_settings:frc.vision.CameraStreamSettings,/robot_setup:frc.vision.RobotSetup",
-        "--calibration-stops=apriltag_detector0,apriltag_detector1,apriltag_detector2,apriltag_detector3,field_side_exposure_adjuster,image_logger"
+        "--calibration-stops=apriltag_detector0,apriltag_detector1,apriltag_detector2,apriltag_detector3,field_side_exposure_adjuster,image_logger",
+        "--logs-dir=logs"
       ],
       "nodes": ["orin"]
     },

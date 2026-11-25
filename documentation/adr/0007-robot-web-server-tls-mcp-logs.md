@@ -5,6 +5,7 @@
 Accepted.
 
 - **The server is in this repository**, in `aos/network/robot_server`. See "Not built yet" for what is missing.
+- **`/logs`** is `aos/network/robot_server/logs.rs`, with `frc/logs:log_manager` reading inside logs, the log page (`frc/logs/www`, the vision page's Logs tab), and `logs_server`, the same routes on a laptop. See `frc/logs/README.md`.
 - **The certificate scripts are in [meta-tvs](https://github.com/RealtimeRoboticsGroup/meta-tvs)**, which builds the robot's image.
 
 ## Context
@@ -43,7 +44,7 @@ Two things do matter:
 3. **Each robot issues its own server certificate at boot.** So renaming or reflashing a robot doesn't change what laptops trust.
 4. **A robot without the team CA makes its own CA**, limited to its own name and address. Laptops have to trust that one separately.
 5. **Laptops trust the CA with a script that checks its limits first.** It refuses any CA that could vouch for something other than robots.
-6. **One Rust server, `robot_server`, handles all https traffic.** It serves the pages, proxies websockets, and has `/api` and `/mcp`.
+6. **One Rust server, `robot_server`, handles all https traffic.** It serves the pages, proxies websockets, and has `/api`, `/mcp` and `/logs`.
 7. **The server runs tokio on its AOS event loop's thread.** See ADR 0008.
 8. **Pages and assistants can only send on channels that the robot's configuration lists.** This prevents mistakes. It isn't a defense against someone on the robot's network.
 9. **C++ converts between flatbuffers and JSON.** Rust calls it through the C API.
@@ -117,6 +118,7 @@ A browser can't tell an untrusted certificate from a server that it can't reach.
                        |    --proxy     -> other websockets                       |
                        |    /api        read and send messages, as JSON           |
                        |    /mcp        tools for an AI assistant                 |
+                       |    /logs       the robot's logs                          |
                        +----------------------------------------------------------+
 ```
 
@@ -164,6 +166,15 @@ Waits check for new messages every 100 ms. A channel keeps its messages for 2 se
 
 `rmcp`, the official Rust library, implements the protocol. MCP is still changing, and the library keeps up with it. We only write the tools. Like `/api/send`, `/mcp` refuses requests from other websites' pages.
 
+#### Logs
+
+Under `/logs`: list logs with sizes, times, disk usage and the matches in them; download as stored (a file at a time with Range, or a whole log as a tar), or as MCAP through `log_to_mcap`; delete; later, MCP tools that query a log in simulation. Raw downloads are rate-limited so they can't stall the logger. See `frc/logs/README.md` for the routes.
+
+- **Reading inside a log is C++**, `frc/logs:log_manager`, run as a child process: AOS stops the process on a corrupt log, which mustn't be robot_server, and a child can be stopped. It finds the matches (JoystickState), summarizes faults and text errors, and converts to MCAP. It runs at the lowest CPU and idle I/O priority.
+- **Converting on the robot only runs while it's disabled**, read from JoystickState through the same fetchers as `/api`, and stops if the robot is enabled.
+- **Copying elsewhere is a laptop's job.** `logs_server` is the same routes on a laptop, over the logs it has downloaded, with two more: the robot's list, and downloading one the user picked. It converts each as it arrives, so logs can be looked at in Foxglove with the robot off. Laptops download over HTTPS, trusting the team CA.
+- **One page** serves both, asking `/logs/info` which it's on. It opens MCAPs in the Foxglove desktop app (`foxglove://open`), which reads them with Range requests, so `/logs/mcap` answers CORS.
+
 #### Foxglove
 
 `wss://<robot>/foxglove` is proxied to the Foxglove server on the robot. That server doesn't have to change, and Foxglove gets the robot's certificate. Proxying copies each message one more time. That is cheap, because we don't send images to Foxglove.
@@ -172,7 +183,7 @@ Waits check for new messages every 100 ms. A channel keeps its messages for 2 se
 
 - **More MCP tools for reading**, like the configuration, timing reports, and which applications are running.
 - **MCP tools that change the robot**, like sending messages and restarting applications. These will be off unless the robot's configuration turns them on, and will only send on the channels it lists.
-- **`/logs`**, to list, download, copy and delete logs, and download them as MCAP. It must not slow down the logger, so it will use idle I/O priority and limit how fast it downloads.
+- **MCP tools over logs**, to query one in simulation.
 - **`wss://` in `frc/image_streamer`'s pages.**
 - **`web_proxy`'s WebRTC in Rust.** This isn't planned for now.
 

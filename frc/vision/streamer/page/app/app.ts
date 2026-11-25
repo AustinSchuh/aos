@@ -10,12 +10,20 @@ import {RobotSetup} from './robot_setup';
 import {CameraStreams} from './streams';
 
 type Tab =
-  'feeds' | 'focus' | 'calibrate' | 'tune' | 'settings' | 'field' | 'starter';
+  | 'feeds'
+  | 'focus'
+  | 'calibrate'
+  | 'tune'
+  | 'settings'
+  | 'field'
+  | 'starter'
+  | 'logs';
 
 /**
  * The vision page.  It has a tab for each job: the cameras' feeds, their settings, and the steps
- * to focus, tune and calibrate them.  Two more tabs embed pages the robot already serves: the
- * localizer's field map (/field.html) and the starter status (/starter.html).
+ * to focus, tune and calibrate them.  Three more tabs embed pages the robot already serves: the
+ * localizer's field map (/field.html), the starter status (/starter.html) and the robot's logs
+ * (/logs.html).
  */
 @Component({
   selector: 'vision-app',
@@ -98,6 +106,7 @@ export class App implements OnInit, DoCheck {
     calibrate: 'Intrinsics',
     field: 'Field',
     starter: 'Starter',
+    logs: 'Logs',
   };
 
   /** What the running session is doing, and what is lost by quitting it. */
