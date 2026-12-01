@@ -8,6 +8,8 @@ import {
   Capture,
   DICTIONARIES,
   guidance,
+  nextCapture,
+  NextCapture,
   pose,
   sameBoard,
   SavedBoard,
@@ -50,8 +52,8 @@ function fromForm(form: BoardForm): Board {
 
 /**
  * The Calibrate tab: start a session on a camera, collect captures of a ChArUco board while
- * watching the camera's video with the corners drawn in, solve, look the result over, and save
- * it to download and commit.
+ * watching the camera's video, with camera_streamer drawing in calibration_server's corners and
+ * axes, solve, look the result over, and save it to download and commit.
  */
 @Component({
   selector: 'calibrate-panel',
@@ -114,7 +116,15 @@ export class CalibratePanel {
 
   get guidance(): string {
     const status = this.calibration.status;
+    if (this.calibration.justCaptured !== null) {
+      return `Captured #${this.calibration.justCaptured}. Tilt or move the board to a new pose.`;
+    }
     return status ? guidance(status) : '';
+  }
+
+  get next(): NextCapture | null {
+    const status = this.calibration.status;
+    return status ? nextCapture(status) : null;
   }
 
   get cameraChoice(): number | null {

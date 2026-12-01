@@ -14,6 +14,9 @@ const COMMANDS = {
   type: 'frc.vision.calibration.Command',
 };
 
+/** How long a new capture is shown for. */
+const CAPTURED_SHOWN_MS = 1500;
+
 /** How long without a new Status before calibration_server counts as stopped. */
 const ALIVE_MS = 2500;
 
@@ -31,6 +34,8 @@ export class CalibrationSession implements OnDestroy {
   error = '';
   /** A command is on its way. */
   busy = false;
+  /** The capture just taken, by number from 1, for a moment after it's taken; else null. */
+  justCaptured: number | null = null;
 
   private active = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
@@ -39,6 +44,7 @@ export class CalibrationSession implements OnDestroy {
   private fetchedSequence = -1;
   private destroyed = false;
   private polling = false;
+  private flashTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(private readonly zone: NgZone) {
     void this.poll();
@@ -48,6 +54,9 @@ export class CalibrationSession implements OnDestroy {
     this.destroyed = true;
     if (this.timer !== null) {
       clearTimeout(this.timer);
+    }
+    if (this.flashTimer !== null) {
+      clearTimeout(this.flashTimer);
     }
   }
 
@@ -95,7 +104,10 @@ export class CalibrationSession implements OnDestroy {
           this.lastStatusNs = status.monotonic_event_time_ns;
           this.lastChangeMs = Date.now();
         }
-        this.zone.run(() => (this.status = parsed));
+        this.zone.run(() => {
+          this.noticeCapture(this.status, parsed);
+          this.status = parsed;
+        });
         if (
           parsed !== null &&
           this.alive &&
@@ -121,6 +133,32 @@ export class CalibrationSession implements OnDestroy {
         );
       }
     }
+  }
+
+  /**
+   * Shows a new capture for a moment: calibration_server says CAPTURED for a tenth of a second,
+   * less than a poll, so a capture is noticed by the count going up.
+   */
+  private noticeCapture(
+    last: SessionStatus | null,
+    next: SessionStatus | null,
+  ): void {
+    if (
+      last === null ||
+      next === null ||
+      next.sessionId !== last.sessionId ||
+      next.captures <= last.captures
+    ) {
+      return;
+    }
+    this.justCaptured = next.captures;
+    if (this.flashTimer !== null) {
+      clearTimeout(this.flashTimer);
+    }
+    this.flashTimer = setTimeout(
+      () => this.zone.run(() => (this.justCaptured = null)),
+      CAPTURED_SHOWN_MS,
+    );
   }
 
   /** Starts a session on `camera`, stopping the AprilTag detectors. */

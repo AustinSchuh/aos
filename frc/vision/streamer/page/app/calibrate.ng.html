@@ -40,15 +40,88 @@
         Cancel
       </button>
     </div>
+    <p class="how-to">
+      Captures are taken by themselves: tilt or move the board to a new pose,
+      then hold it still.
+    </p>
     <camera-tile
+      [class.captured]="calibration.justCaptured !== null"
       [camera]="status.camera"
       [stream]="stream(status.camera)"
       [stoppedMs]="stoppedMs(status.camera)"
       [line]="status.corners + ' corners'"
     ></camera-tile>
-    <p class="guidance" [class.ok]="status.verdict === 'CAPTURED'">
+    <div class="axes-legend">
+      <span>
+        <span class="swatch corners-posed"></span>
+        corners, board found
+      </span>
+      <span>
+        <span class="swatch corners-unposed"></span>
+        corners only
+      </span>
+      <span>
+        <span class="swatch axis-x"></span>
+        x
+      </span>
+      <span>
+        <span class="swatch axis-y"></span>
+        y
+      </span>
+      <span>
+        <span class="swatch axis-z"></span>
+        out of the board
+      </span>
+      <span>bright: the board now</span>
+      <span>faint: the last capture, to get away from</span>
+    </div>
+    <p
+      class="guidance"
+      [class.ok]="
+        calibration.justCaptured !== null || status.verdict === 'HOLD_STILL'
+      "
+    >
       {{ guidance }}
     </p>
+    <ol class="next-capture" *ngIf="next as n">
+      <li [class.current]="n.step === 'move'" [class.done]="n.step === 'hold'">
+        <span class="step-name">New pose: either will do</span>
+        <span class="meter-row">
+          <span class="meter-label">Tilt</span>
+          <span class="meter">
+            <span
+              class="meter-fill"
+              [style.width.%]="100 * n.turnFraction"
+            ></span>
+          </span>
+          <span class="meter-value">
+            {{ n.turnedDeg | number: '1.0-0' }}° of {{ n.turnDeg | number:
+            '1.0-0' }}°
+          </span>
+        </span>
+        <span class="meter-row">
+          <span class="meter-label">Move</span>
+          <span class="meter">
+            <span
+              class="meter-fill"
+              [style.width.%]="100 * n.moveFraction"
+            ></span>
+          </span>
+          <span class="meter-value">
+            {{ n.movedCm | number: '1.0-0' }} of {{ n.moveCm | number: '1.0-0'
+            }} cm
+          </span>
+        </span>
+      </li>
+      <li [class.current]="n.step === 'hold'">
+        <span class="step-name">Hold still</span>
+      </li>
+    </ol>
+    <div class="row">
+      <span class="captures-label">
+        Session: {{ status.captures }} of {{ status.targetCaptures }} captures
+      </span>
+    </div>
     <div class="progress">
       <div
         class="progress-bar"
@@ -56,12 +129,12 @@
       ></div>
     </div>
     <div class="row">
-      <span>{{ status.captures }} of {{ status.targetCaptures }} captures</span>
       <span class="spacer"></span>
       <button
         type="button"
         (click)="capture()"
         [disabled]="calibration.busy || status.state === 'SOLVING'"
+        title="Capture the next frame the board is found in, without waiting for a new pose"
       >
         Capture now
       </button>

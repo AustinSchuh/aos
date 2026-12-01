@@ -7,6 +7,7 @@ import {
   Capture,
   coverage,
   guidance,
+  nextCapture,
   parseSession,
   parseStatus,
   pose,
@@ -48,12 +49,50 @@ test('a status says what to do', () => {
     guidance({...status, verdict: 'TOO_FEW_CORNERS', corners: 9}),
     /Found 9 corners; need 15/,
   );
-  assert.equal(guidance({...status, verdict: 'HOLD_STILL'}), 'Hold still.');
+  assert.match(guidance({...status, verdict: 'HOLD_STILL'}), /Hold still/);
   assert.match(
-    guidance({...status, verdict: 'MOVE_TO_NEW_POSE', moved: 0.42}),
-    /42%/,
+    guidance({...status, verdict: 'MOVE_TO_NEW_POSE', captures: 3}),
+    /faint axes/,
+  );
+  assert.match(
+    guidance({...status, verdict: 'MOVE_TO_NEW_POSE', captures: 0}),
+    /first capture/,
   );
   assert.equal(parseStatus('nope'), null);
+});
+
+test('the next capture is told in degrees and centimeters', () => {
+  const status = parseStatus({
+    ...STATUS,
+    verdict: 'MOVE_TO_NEW_POSE',
+    captures: 4,
+    moved_rotation_deg: 12,
+    moved_translation_m: 0.09,
+    move_rotation_deg: 30,
+    move_translation_m: 0.3,
+  })!;
+  const next = nextCapture(status)!;
+  assert.equal(next.step, 'move');
+  assert.equal(next.turnedDeg, 12);
+  assert.equal(next.turnDeg, 30);
+  assert.ok(Math.abs(next.movedCm - 9) < 1e-9);
+  assert.ok(Math.abs(next.moveCm - 30) < 1e-9);
+  assert.ok(Math.abs(next.turnFraction - 0.4) < 1e-9);
+  assert.ok(Math.abs(next.moveFraction - 0.3) < 1e-9);
+
+  // Far enough: holding still is what's left, and the meters stay full.
+  const holding = nextCapture({
+    ...status,
+    verdict: 'HOLD_STILL',
+    movedRotationDeg: 45,
+  })!;
+  assert.equal(holding.step, 'hold');
+  assert.equal(holding.turnFraction, 1);
+
+  // Nothing to move away from yet, or not collecting.
+  assert.equal(nextCapture({...status, captures: 0}), null);
+  assert.equal(nextCapture({...status, verdict: 'TOO_FEW_CORNERS'}), null);
+  assert.equal(nextCapture({...status, state: 'SOLVING'}), null);
 });
 
 test('a session parses, solve and all', () => {

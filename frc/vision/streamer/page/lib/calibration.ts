@@ -52,6 +52,12 @@ export interface SessionStatus {
   moved: number;
   /** How much it moved since the last frame, as a fraction of the still limit. */
   motion: number;
+  /** How far it has turned and its centre moved since the last capture. */
+  movedRotationDeg: number;
+  movedTranslationM: number;
+  /** How far either must go for a new pose. */
+  moveRotationDeg: number;
+  moveTranslationM: number;
   captures: number;
   targetCaptures: number;
   error: string;
@@ -176,6 +182,10 @@ export function parseStatus(message: unknown): SessionStatus | null {
     minCorners: num(m['min_corners'], 15),
     moved: num(m['moved']),
     motion: num(m['motion']),
+    movedRotationDeg: num(m['moved_rotation_deg']),
+    movedTranslationM: num(m['moved_translation_m']),
+    moveRotationDeg: num(m['move_rotation_deg'], 30),
+    moveTranslationM: num(m['move_translation_m'], 0.3),
     captures: num(m['captures']),
     targetCaptures: num(m['target_captures'], 70),
     error: str(m['error']),
@@ -340,11 +350,13 @@ export function guidance(status: SessionStatus): string {
     case 'NO_POSE':
       return "Found the corners, but can't tell where the board is. Hold it flatter to the camera.";
     case 'MOVE_TO_NEW_POSE':
-      return `Move or tilt the board to a new pose (${Math.round(Math.min(status.moved, 1) * 100)}% of the way).`;
+      return status.captures === 0
+        ? 'Hold the board still for the first capture.'
+        : 'Tilt or move the board away from the faint axes, the last capture.';
     case 'HOLD_STILL':
-      return 'Hold still.';
+      return 'Far enough. Hold still to capture.';
     case 'CAPTURED':
-      return 'Captured. Move to a new pose.';
+      return 'Captured. Tilt or move the board to a new pose.';
     case 'TARGET_REACHED':
       return `${status.captures} captures: solve, or capture more by hand.`;
     case 'NOT_COLLECTING':
@@ -354,6 +366,42 @@ export function guidance(status: SessionStatus): string {
           ? 'Validating: move the board all around the image, near and far, and tilted.'
           : '';
   }
+}
+
+/**
+ * Where the board is in getting the next capture: first far enough from the last one, by
+ * turning or moving it (either will do), then still.  Null when it isn't working toward one.
+ */
+export interface NextCapture {
+  step: 'move' | 'hold';
+  turnedDeg: number;
+  turnDeg: number;
+  movedCm: number;
+  moveCm: number;
+  /** How far each is toward enough, 0 to 1. */
+  turnFraction: number;
+  moveFraction: number;
+}
+
+export function nextCapture(status: SessionStatus): NextCapture | null {
+  if (
+    status.state !== 'COLLECTING' ||
+    status.captures === 0 ||
+    (status.verdict !== 'MOVE_TO_NEW_POSE' && status.verdict !== 'HOLD_STILL')
+  ) {
+    return null;
+  }
+  const fraction = (done: number, needed: number) =>
+    needed > 0 ? Math.min(Math.max(done / needed, 0), 1) : 0;
+  return {
+    step: status.verdict === 'HOLD_STILL' ? 'hold' : 'move',
+    turnedDeg: status.movedRotationDeg,
+    turnDeg: status.moveRotationDeg,
+    movedCm: status.movedTranslationM * 100,
+    moveCm: status.moveTranslationM * 100,
+    turnFraction: fraction(status.movedRotationDeg, status.moveRotationDeg),
+    moveFraction: fraction(status.movedTranslationM, status.moveTranslationM),
+  };
 }
 
 /** The ArUco dictionaries calibration_server knows, and their sizes. */
