@@ -11,11 +11,14 @@ namespace frc::vision {
 // Decides which frames of a board to keep for an intrinsics calibration: a
 // pose far enough from the last capture to add something, held still enough
 // that motion blur doesn't smear the corners.
+//
+// Poses are of the board's centre, so that tilting the board in place turns
+// it without moving it.
 class CaptureGate {
  public:
   struct Limits {
-    // How far the board must move from the last capture, in rotation or
-    // translation, to be worth capturing again.
+    // How far the board must turn, or its centre move, from the last capture,
+    // to be worth capturing again.
     double move_rotation = std::numbers::pi / 6.0;
     double move_translation = 0.3;
     // How little it may move between consecutive frames to count as still.
@@ -40,7 +43,13 @@ class CaptureGate {
     // How much it moved since the last frame, as a fraction of the still
     // limits: under 1 is still.  0 when it hasn't moved far enough to ask.
     double motion;
+    // How far it has turned, in radians, and its centre moved, in meters,
+    // from the last capture; 0 with none.
+    double rotation = 0.0;
+    double translation = 0.0;
   };
+
+  const Limits &limits() const { return limits_; }
 
   CaptureGate() : CaptureGate(Limits{}) {}
   explicit CaptureGate(const Limits &limits) : limits_(limits) {}

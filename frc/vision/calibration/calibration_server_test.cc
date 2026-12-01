@@ -358,6 +358,11 @@ TEST_F(CalibrationServerTest, CalibratesSavesAndRemembers) {
   EXPECT_EQ(Status().captures(), 12);
   EXPECT_GT(Status().session_sequence(), sequence);
   EXPECT_EQ(Status().verdict(), FrameVerdict::TARGET_REACHED);
+  // How far a new pose is, for the page to say.
+  EXPECT_NEAR(Status().move_rotation_deg(), 30.0, 1e-9);
+  EXPECT_NEAR(Status().move_translation_m(), 0.3, 1e-9);
+  EXPECT_GT(Status().moved_rotation_deg() + Status().moved_translation_m(),
+            0.0);
   ASSERT_TRUE(annotations_fetcher_.Fetch());
   {
     // The corners, then the last capture's axes, faint, then the board's.

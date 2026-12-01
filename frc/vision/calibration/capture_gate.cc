@@ -6,12 +6,13 @@
 namespace frc::vision {
 namespace {
 
-// The rotation angle and translation distance from `from` to `to`.
+// How far the board turned from `from` to `to`, and how far its centre went.
 std::pair<double, double> Distance(const Eigen::Affine3d &from,
                                    const Eigen::Affine3d &to) {
-  const Eigen::Affine3d delta = to * from.inverse();
-  return {std::abs(Eigen::AngleAxisd(delta.rotation()).angle()),
-          delta.translation().norm()};
+  return {
+      std::abs(
+          Eigen::AngleAxisd(to.rotation() * from.rotation().inverse()).angle()),
+      (to.translation() - from.translation()).norm()};
 }
 
 }  // namespace
@@ -28,12 +29,20 @@ CaptureGate::Decision CaptureGate::Judge(
   const double moved = std::max(rotation / limits_.move_rotation,
                                 translation / limits_.move_translation);
   if (moved <= 1.0) {
-    return {.verdict = Verdict::kMoveToNewPose, .moved = moved, .motion = 0.0};
+    return {.verdict = Verdict::kMoveToNewPose,
+            .moved = moved,
+            .motion = 0.0,
+            .rotation = rotation,
+            .translation = translation};
   }
 
   if (!last_frame.has_value()) {
     // Nothing to tell how fast it's moving yet.
-    return {.verdict = Verdict::kHoldStill, .moved = moved, .motion = 1.0};
+    return {.verdict = Verdict::kHoldStill,
+            .moved = moved,
+            .motion = 1.0,
+            .rotation = rotation,
+            .translation = translation};
   }
   const auto [frame_rotation, frame_translation] =
       Distance(*last_frame, H_camera_board);
@@ -44,7 +53,9 @@ CaptureGate::Decision CaptureGate::Judge(
                          ? Verdict::kCapture
                          : Verdict::kHoldStill,
           .moved = moved,
-          .motion = motion};
+          .motion = motion,
+          .rotation = rotation,
+          .translation = translation};
 }
 
 }  // namespace frc::vision

@@ -68,6 +68,13 @@ table Status {
   // Counts the Session messages sent, so a page polling Status fetches the
   // Session only when there's a new one.
   session_sequence:int (id: 11);
+  // How far the board has turned, in degrees, and its centre moved, in
+  // meters, from the last capture; either reaching its limit is a new pose.
+  // 0 with no capture yet.
+  moved_rotation_deg:double (id: 12);
+  moved_translation_m:double (id: 13);
+  move_rotation_deg:double (id: 14);
+  move_translation_m:double (id: 15);
 }
 
 root_type Status;

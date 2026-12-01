@@ -48,6 +48,22 @@ TEST(CaptureGateTest, RotationAloneIsANewPose) {
   EXPECT_EQ(gate.Judge(Pose(0.0, 0.6)).verdict, Verdict::kCapture);
 }
 
+// Tilting the board in place turns it without moving it, and says how far
+// each has gone.
+TEST(CaptureGateTest, SaysHowFarItTurnedAndMoved) {
+  CaptureGate gate;
+  gate.Captured(Pose(0.0));
+  CaptureGate::Decision decision = gate.Judge(Pose(0.0, 0.3));
+  EXPECT_EQ(decision.verdict, Verdict::kMoveToNewPose);
+  EXPECT_NEAR(decision.rotation, 0.3, 1e-9);
+  EXPECT_NEAR(decision.translation, 0.0, 1e-9);
+  EXPECT_NEAR(decision.moved, 0.3 / gate.limits().move_rotation, 1e-9);
+
+  decision = gate.Judge(Pose(0.2, 0.3));
+  EXPECT_NEAR(decision.rotation, 0.3, 1e-9);
+  EXPECT_NEAR(decision.translation, 0.2, 1e-9);
+}
+
 TEST(CaptureGateTest, UndoingEveryCaptureStartsOver) {
   CaptureGate gate;
   gate.Captured(Pose(0.0));

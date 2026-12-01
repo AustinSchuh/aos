@@ -59,12 +59,17 @@ calibration::DistortionModel DistortionModelOf(LensModel model) {
              : calibration::DistortionModel::OPENCV;
 }
 
-Eigen::Affine3d Pose(const cv::Vec3d &rvec, const cv::Vec3d &tvec) {
+// The pose of `board`'s centre, for the capture gate, from its pose (rvec,
+// tvec), board to camera.
+Eigen::Affine3d CentrePose(const cv::Vec3d &rvec, const cv::Vec3d &tvec,
+                           const BoardSpec &board) {
   const Eigen::Vector3d r(rvec[0], rvec[1], rvec[2]);
   const double angle = r.norm();
   return Eigen::Translation3d(tvec[0], tvec[1], tvec[2]) *
          (angle > 0 ? Eigen::AngleAxisd(angle, r / angle)
-                    : Eigen::AngleAxisd::Identity());
+                    : Eigen::AngleAxisd::Identity()) *
+         Eigen::Translation3d(0.5 * board.squares_x * board.square_length,
+                              0.5 * board.squares_y * board.square_length, 0.0);
 }
 
 // The colours of a board's x, y and normal axes, as Foxglove's RGBA.
@@ -601,10 +606,13 @@ void CalibrationServer::LookAtImage(const CameraImage &image) {
     verdict_ = FrameVerdict::NOT_COLLECTING;
     return;
   }
-  const Eigen::Affine3d H_camera_board = Pose(detection.rvec, detection.tvec);
+  const Eigen::Affine3d H_camera_board =
+      CentrePose(detection.rvec, detection.tvec, board_);
   const CaptureGate::Decision decision = gate_.Judge(H_camera_board);
   moved_ = decision.moved;
   motion_ = decision.motion;
+  moved_rotation_ = decision.rotation;
+  moved_translation_ = decision.translation;
   const bool reached = static_cast<int>(captures_.size()) >= target_captures_;
   const bool capture =
       capture_next_ || (state_ == SessionState::COLLECTING && !reached &&
@@ -643,7 +651,8 @@ void CalibrationServer::CapturesChanged() {
   if (captures_.empty()) {
     gate_.set_last_capture(std::nullopt);
   } else {
-    gate_.set_last_capture(Pose(captures_.back().rvec, captures_.back().tvec));
+    gate_.set_last_capture(
+        CentrePose(captures_.back().rvec, captures_.back().tvec, board_));
   }
   if (state_ == SessionState::SOLVED) {
     state_ = SessionState::COLLECTING;
@@ -935,6 +944,10 @@ void CalibrationServer::SendStatus() {
   status.add_min_corners(kMinCharucoCorners);
   status.add_moved(moved_);
   status.add_motion(motion_);
+  status.add_moved_rotation_deg(moved_rotation_ * 180.0 / M_PI);
+  status.add_moved_translation_m(moved_translation_);
+  status.add_move_rotation_deg(gate_.limits().move_rotation * 180.0 / M_PI);
+  status.add_move_translation_m(gate_.limits().move_translation);
   status.add_captures(captures_.size());
   status.add_target_captures(target_captures_);
   status.add_error(error);

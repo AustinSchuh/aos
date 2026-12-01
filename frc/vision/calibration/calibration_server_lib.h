@@ -197,6 +197,10 @@ class CalibrationServer {
   int corners_ = 0;
   double moved_ = 0.0;
   double motion_ = 0.0;
+  // How far it turned, in radians, and moved, in meters, from the last
+  // capture.
+  double moved_rotation_ = 0.0;
+  double moved_translation_ = 0.0;
   aos::monotonic_clock::time_point last_image_time_ =
       aos::monotonic_clock::min_time;
   int64_t last_image_timestamp_ns_ = -1;
