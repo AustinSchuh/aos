@@ -1,6 +1,7 @@
 #include "frc/vision/calibration/calibration_server_lib.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -10,6 +11,7 @@
 #include "absl/log/absl_log.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
+#include "opencv2/calib3d.hpp"
 #include "opencv2/imgcodecs.hpp"
 
 #include "aos/flatbuffer_merge.h"
@@ -65,7 +67,99 @@ Eigen::Affine3d Pose(const cv::Vec3d &rvec, const cv::Vec3d &tvec) {
                     : Eigen::AngleAxisd::Identity());
 }
 
+// The colours of a board's x, y and normal axes, as Foxglove's RGBA.
+const std::array<std::vector<double>, 3> &AxisColors() {
+  static const std::array<std::vector<double>, 3> kColors = {
+      std::vector<double>{1.0, 0.25, 0.25, 1.0},
+      std::vector<double>{0.3, 1.0, 0.3, 1.0},
+      std::vector<double>{0.35, 0.6, 1.0, 1.0},
+  };
+  return kColors;
+}
+
+// 6 pixels wide in the image: the page shows the video at about a third of its
+// size, and camera_streamer draws a line a third of its thickness.
+constexpr double kAxesThickness = 18.0;
+
 }  // namespace
+
+std::optional<std::array<std::array<cv::Point2f, 2>, 3>> BoardAxes(
+    const CameraLens &lens, const BoardSpec &board, const cv::Vec3d &rvec,
+    const cv::Vec3d &tvec) {
+  const double length =
+      0.5 * std::min(board.squares_x, board.squares_y) * board.square_length;
+  const cv::Vec3d centre(0.5 * board.squares_x * board.square_length,
+                         0.5 * board.squares_y * board.square_length, 0.0);
+  cv::Matx33d R;
+  cv::Rodrigues(rvec, R);
+  // The normal out of the face the camera sees, whichever way the board's z
+  // points.
+  const cv::Vec3d centre_camera = R * centre + tvec;
+  const double normal_sign =
+      (R * cv::Vec3d(0.0, 0.0, 1.0)).dot(centre_camera) < 0.0 ? 1.0 : -1.0;
+  std::vector<cv::Point3f> object = {cv::Point3f(centre)};
+  for (const cv::Vec3d &end :
+       {centre + cv::Vec3d(length, 0.0, 0.0),
+        centre + cv::Vec3d(0.0, length, 0.0),
+        centre + cv::Vec3d(0.0, 0.0, normal_sign * length)}) {
+    // Nothing behind the camera projects sensibly.
+    if ((R * end + tvec)[2] < 0.05) {
+      return std::nullopt;
+    }
+    object.push_back(cv::Point3f(end));
+  }
+  if (centre_camera[2] < 0.05) {
+    return std::nullopt;
+  }
+  const std::vector<cv::Point2f> image = lens.Project(object, rvec, tvec);
+  if (image.size() != object.size()) {
+    return std::nullopt;
+  }
+  std::array<std::array<cv::Point2f, 2>, 3> axes;
+  for (size_t i = 0; i < axes.size(); ++i) {
+    axes[i] = {image[0], image[i + 1]};
+  }
+  return axes;
+}
+
+flatbuffers::Offset<foxglove::ImageAnnotations> BuildCalibrationAnnotations(
+    flatbuffers::FlatBufferBuilder *fbb, aos::monotonic_clock::time_point time,
+    const CharucoDetection &detection, const CameraLens &lens,
+    const BoardSpec &board,
+    const std::optional<std::pair<cv::Vec3d, cv::Vec3d>> &reference) {
+  std::vector<flatbuffers::Offset<foxglove::PointsAnnotation>> annotations;
+  // The corners first: their timestamp is the overlay's.  Cyan, not green, so
+  // the y axis doesn't vanish along a row of them.
+  annotations.push_back(BuildPointsAnnotation(
+      fbb, time, detection.corners,
+      detection.pose_valid ? std::vector<double>{0.0, 0.85, 0.9, 1.0}
+                           : std::vector<double>{1.0, 0.8, 0.0, 1.0},
+      6.0, foxglove::PointsAnnotationType::POINTS));
+  const auto add_axes = [&](const cv::Vec3d &rvec, const cv::Vec3d &tvec,
+                            double alpha) {
+    const auto axes = BoardAxes(lens, board, rvec, tvec);
+    if (!axes.has_value()) {
+      return;
+    }
+    for (size_t i = 0; i < axes->size(); ++i) {
+      std::vector<double> color = AxisColors()[i];
+      color[3] = alpha;
+      annotations.push_back(BuildPointsAnnotation(
+          fbb, time, {(*axes)[i][0], (*axes)[i][1]}, color, kAxesThickness,
+          foxglove::PointsAnnotationType::LINE_LIST));
+    }
+  };
+  if (reference.has_value()) {
+    add_axes(reference->first, reference->second, kReferenceAxesAlpha);
+  }
+  if (detection.pose_valid) {
+    add_axes(detection.rvec, detection.tvec, 1.0);
+  }
+  const auto points = fbb->CreateVector(annotations);
+  foxglove::ImageAnnotations::Builder builder(*fbb);
+  builder.add_points(points);
+  return builder.Finish();
+}
 
 CalibrationServer::CalibrationServer(aos::EventLoop *event_loop,
                                      Options options)
@@ -472,15 +566,20 @@ void CalibrationServer::LookAtImage(const CameraImage &image) {
   corners_ = detection.ids.size();
 
   {
+    // While collecting, the capture the next is measured against, to move
+    // away from.
+    std::optional<std::pair<cv::Vec3d, cv::Vec3d>> reference;
+    if ((state_ == SessionState::COLLECTING ||
+         state_ == SessionState::SOLVED) &&
+        !captures_.empty()) {
+      reference.emplace(captures_.back().rvec, captures_.back().tvec);
+    }
     auto builder = annotation_senders_.at(camera_).MakeBuilder();
-    builder.CheckOk(builder.Send(BuildAnnotations(
+    builder.CheckOk(builder.Send(BuildCalibrationAnnotations(
         builder.fbb(),
         aos::monotonic_clock::time_point(
             std::chrono::nanoseconds(image.monotonic_timestamp_ns())),
-        {detection.corners},
-        detection.pose_valid ? std::vector<double>{0.0, 1.0, 0.0, 1.0}
-                             : std::vector<double>{1.0, 0.8, 0.0, 1.0},
-        6.0)));
+        detection, guess_, board_, reference)));
   }
 
   if (state_ == SessionState::VALIDATING) {

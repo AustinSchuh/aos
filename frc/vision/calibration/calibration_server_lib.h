@@ -1,6 +1,7 @@
 #ifndef FRC_VISION_CALIBRATION_CALIBRATION_SERVER_LIB_H_
 #define FRC_VISION_CALIBRATION_CALIBRATION_SERVER_LIB_H_
 
+#include <array>
 #include <filesystem>
 #include <future>
 #include <map>
@@ -27,12 +28,35 @@
 
 namespace frc::vision {
 
+// Where the board's axes land in the image at (rvec, tvec), board to camera:
+// x, y, and its normal out of the face the camera sees, each from the board's
+// centre, half its shorter side long.  nullopt if any of it is behind the
+// camera.
+std::optional<std::array<std::array<cv::Point2f, 2>, 3>> BoardAxes(
+    const CameraLens &lens, const BoardSpec &board, const cv::Vec3d &rvec,
+    const cv::Vec3d &tvec);
+
+// How opaque the axes of the capture a frame is measured against are drawn:
+// a ghost of where the board was.
+inline constexpr double kReferenceAxesAlpha = 0.5;
+
+// What calibration_server draws on a frame, for camera_streamer: the corners
+// found, cyan with a pose and yellow without; the board's axes, if it has a
+// pose, in red, green and blue; and, fainter, the axes of `reference`, the
+// capture (rvec, tvec) the board must move away from for the next.
+flatbuffers::Offset<foxglove::ImageAnnotations> BuildCalibrationAnnotations(
+    flatbuffers::FlatBufferBuilder *fbb, aos::monotonic_clock::time_point time,
+    const CharucoDetection &detection, const CameraLens &lens,
+    const BoardSpec &board,
+    const std::optional<std::pair<cv::Vec3d, cv::Vec3d>> &reference);
+
 // Runs a calibration session from the vision page: takes commands on
 // /calibration Command, finds the board in one camera's /cameraN/gray images,
 // captures the frames worth keeping, solves, and saves.  Reports on
 // /calibration Status at 5 Hz, and sends the whole session on /calibration
-// Session after each change, at most once a second.  Draws the corners it
-// finds on /cameraN/calibration, for camera_streamer to draw into the video.
+// Session after each change, at most once a second.  Sends what it finds on
+// /cameraN/calibration (BuildCalibrationAnnotations), for camera_streamer to
+// draw into the video.
 class CalibrationServer {
  public:
   struct Options {

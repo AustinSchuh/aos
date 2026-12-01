@@ -86,6 +86,54 @@ class BoardRenderer {
   cv::Ptr<cv::aruco::CharucoBoard> board_;
 };
 
+// A board's axes: x to its right, y down it, and its normal toward the
+// camera, whichever way it faces.
+TEST(BoardAxesTest, PointAlongTheBoardAndOutOfItsFace) {
+  const CameraLens lens{.camera_matrix = TrueCameraMatrix().clone(),
+                        .dist_coeffs = cv::Mat::zeros(5, 1, CV_64F),
+                        .kannala_brandt = false};
+  const BoardSpec board;
+  const cv::Vec3d centre(0.5 * board.squares_x * board.square_length,
+                         0.5 * board.squares_y * board.square_length, 0.0);
+
+  // Square on, centred: x goes right and y down from the middle of the image.
+  {
+    const auto axes =
+        BoardAxes(lens, board, cv::Vec3d(0, 0, 0), cv::Vec3d(0, 0, 1) - centre);
+    ASSERT_TRUE(axes.has_value());
+    EXPECT_NEAR((*axes)[0][0].x, 805, 1e-3);
+    EXPECT_NEAR((*axes)[0][0].y, 650, 1e-3);
+    EXPECT_GT((*axes)[0][1].x, 900);
+    EXPECT_NEAR((*axes)[0][1].y, 650, 1e-3);
+    EXPECT_NEAR((*axes)[1][1].x, 805, 1e-3);
+    EXPECT_GT((*axes)[1][1].y, 750);
+    // Straight at the camera: no length in the image.
+    EXPECT_NEAR(cv::norm((*axes)[2][1] - (*axes)[2][0]), 0, 1e-3);
+  }
+
+  // Turned about y: the normal leans the way the face turned, toward the
+  // camera, whether the board's z points at the camera or away from it.
+  for (const double flip : {0.0, M_PI}) {
+    cv::Matx33d turn, back;
+    cv::Rodrigues(cv::Vec3d(0, 0.5, 0), turn);
+    cv::Rodrigues(cv::Vec3d(flip, 0, 0), back);
+    const cv::Matx33d R = turn * back;
+    cv::Vec3d rvec;
+    cv::Rodrigues(R, rvec);
+    const cv::Vec3d tvec = cv::Vec3d(0, 0, 1) - R * centre;
+    const auto axes = BoardAxes(lens, board, rvec, tvec);
+    ASSERT_TRUE(axes.has_value()) << flip;
+    // The face's normal toward the camera is (-sin 0.5, 0, -cos 0.5): left
+    // in the image, by about 100 pixels.
+    EXPECT_LT((*axes)[2][1].x - (*axes)[2][0].x, -50.0) << flip;
+  }
+
+  // Behind the camera: nothing.
+  EXPECT_FALSE(
+      BoardAxes(lens, board, cv::Vec3d(0, 0, 0), cv::Vec3d(0, 0, -1) - centre)
+          .has_value());
+}
+
 class CalibrationServerTest : public ::testing::Test {
  protected:
   CalibrationServerTest()
@@ -311,7 +359,19 @@ TEST_F(CalibrationServerTest, CalibratesSavesAndRemembers) {
   EXPECT_GT(Status().session_sequence(), sequence);
   EXPECT_EQ(Status().verdict(), FrameVerdict::TARGET_REACHED);
   ASSERT_TRUE(annotations_fetcher_.Fetch());
-  EXPECT_GT(annotations_fetcher_->points()->Get(0)->points()->size(), 15u);
+  {
+    // The corners, then the last capture's axes, faint, then the board's.
+    const auto *points = annotations_fetcher_->points();
+    EXPECT_GT(points->Get(0)->points()->size(), 15u);
+    ASSERT_EQ(points->size(), 7u);
+    for (int i = 1; i < 7; ++i) {
+      EXPECT_EQ(points->Get(i)->type(),
+                foxglove::PointsAnnotationType::LINE_LIST);
+      EXPECT_EQ(points->Get(i)->points()->size(), 2u);
+      EXPECT_EQ(points->Get(i)->outline_color()->a(),
+                i < 4 ? kReferenceAxesAlpha : 1.0);
+    }
+  }
   {
     const calibration::Session &session = Session();
     ASSERT_EQ(session.captures()->size(), 12u);
@@ -413,9 +473,8 @@ TEST_F(CalibrationServerTest, CalibratesSavesAndRemembers) {
         session.solve()->saved_path()->string_view();
     EXPECT_TRUE(std::filesystem::exists(saved)) << saved;
     EXPECT_EQ(saved.parent_path(), tmp_ / "calibration");
-    EXPECT_NE(
-        saved.filename().string().find("calibration_orin-0-0_cam-25-01"),
-        std::string::npos)
+    EXPECT_NE(saved.filename().string().find("calibration_orin-0-0_cam-25-01"),
+              std::string::npos)
         << saved;
     EXPECT_EQ(session.solve()->download_path()->string_view(),
               "/calibration/" + saved.filename().string());
