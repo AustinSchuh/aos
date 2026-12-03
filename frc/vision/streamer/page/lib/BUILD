@@ -13,6 +13,7 @@ LIB_SRCS = [
     "intrinsics.ts",
     "rates.ts",
     "signalling.ts",
+    "stamp.ts",
 ]
 
 ts_project(

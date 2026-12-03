@@ -1,5 +1,12 @@
 <header>
   <h1>Vision</h1>
+  <span
+    class="stamp"
+    *ngIf="stamp as s"
+    [title]="s.branch + ' ' + s.commit + (s.modified ? ', modified' : '')"
+  >
+    {{ stampLine }}
+  </span>
   <nav>
     <button
       type="button"
@@ -79,6 +86,20 @@
       <dd>{{ node }}</dd>
     </dl>
     <p class="source">From default_camera_stream_settings in /constants.</p>
+  </section>
+  <section class="card" *ngIf="stamp as s">
+    <h2>Software</h2>
+    <dl>
+      <dt>Branch</dt>
+      <dd>{{ s.branch }}</dd>
+      <dt>Commit</dt>
+      <dd class="commit">{{ s.commit }}</dd>
+      <dt>Files</dt>
+      <dd>{{ s.modified ? 'Modified from the commit' : 'As committed' }}</dd>
+    </dl>
+    <p class="source">
+      From the build of this page; the robot's programs were deployed with it.
+    </p>
   </section>
   <camera-settings-card></camera-settings-card>
   <intrinsics-card

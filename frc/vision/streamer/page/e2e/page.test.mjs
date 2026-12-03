@@ -384,6 +384,22 @@ test("the starter tab shows starter's applications, through web_proxy", async ()
   await screenshot("starter");
 });
 
+test("the page says what it was built from", async () => {
+  // Whatever this build's checkout was: a branch, and a commit or "unknown".
+  const line = await page.waitFor(
+    `document.querySelector('header .stamp')?.textContent.trim() || null`,
+    {what: "the stamp"},
+  );
+  assert.match(line, /^\S+ @ ([0-9a-f]{9}\+?|unknown)$/);
+  await tab("Settings");
+  const commit = await page.waitFor(
+    `document.querySelector('dd.commit')?.textContent.trim() || null`,
+    {what: "the commit"},
+  );
+  assert.match(commit, /^([0-9a-f]{40}|unknown)$/);
+  await screenshot("stamp");
+});
+
 test("settings show the robot's constants until something is set", async () => {
   assert.equal(savedSettings(), null);
   await tab("Settings");

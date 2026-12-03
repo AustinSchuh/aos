@@ -52,6 +52,15 @@ h1 {
   margin: 0;
 }
 
+/* What it was built from, small beside the title. */
+header .stamp {
+  color: var(--muted);
+  font:
+    12px ui-monospace,
+    monospace;
+  white-space: nowrap;
+}
+
 nav {
   display: flex;
   gap: 4px;
@@ -253,6 +262,14 @@ intrinsics-card dd,
 .card dd {
   margin: 0;
   font-variant-numeric: tabular-nums;
+}
+
+/* The whole hash, to copy; it wraps rather than widen the card. */
+.card dd.commit {
+  font:
+    12px ui-monospace,
+    monospace;
+  overflow-wrap: anywhere;
 }
 
 .card .source {

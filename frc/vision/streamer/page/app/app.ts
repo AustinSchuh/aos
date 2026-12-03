@@ -1,7 +1,8 @@
-import {Component, HostListener, OnInit} from '@angular/core';
+import {Component, HostListener, NgZone, OnInit} from '@angular/core';
 
 import {fixedWidth, sizeText, streamSizeText, tileLine} from '../lib/format.js';
 import {sharedMax} from '../lib/distortion.js';
+import {Stamp, parseStamp, stampLine} from '../lib/stamp.js';
 import {CalibrationSession} from './calibration';
 import {NODE, Robot} from './robot';
 import {CameraStreams} from './streams';
@@ -19,6 +20,8 @@ type Tab = 'feeds' | 'calibrate' | 'settings' | 'field' | 'starter';
 export class App implements OnInit {
   tab: Tab = 'feeds';
   readonly node = NODE;
+  /** What the page, and the robot's programs deployed with it, were built from. */
+  stamp: Stamp | null = null;
   private distortionKey = '';
   private distortionMax = 0;
 
@@ -26,10 +29,31 @@ export class App implements OnInit {
     readonly streams: CameraStreams,
     readonly robot: Robot,
     readonly calibration: CalibrationSession,
+    private readonly zone: NgZone,
   ) {}
 
   ngOnInit(): void {
     this.updateWatching();
+    void this.loadStamp();
+  }
+
+  /** stamp.json, beside the page; without it, the page just doesn't say. */
+  private async loadStamp(): Promise<void> {
+    try {
+      const response = await fetch('/vision/stamp.json');
+      if (!response.ok) {
+        return;
+      }
+      const stamp = parseStamp(await response.json());
+      // In the zone, so it shows: see CameraStreams.
+      this.zone.run(() => (this.stamp = stamp));
+    } catch {
+      // Not there, or not JSON: nothing to show.
+    }
+  }
+
+  get stampLine(): string | null {
+    return this.stamp === null ? null : stampLine(this.stamp);
   }
 
   show(tab: Tab): void {

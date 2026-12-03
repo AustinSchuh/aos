@@ -2,6 +2,7 @@ load("@aspect_rules_ts//ts:defs.bzl", "ts_config")
 load("@bazel_lib//lib:copy_to_directory.bzl", "copy_to_directory")
 load("//frc/downloader:downloader.bzl", "aos_downloader_dir")
 load("//tools/build_rules:js.bzl", "ng_application")
+load("//tools/build_rules:stamp.bzl", "stamp_json")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -31,11 +32,23 @@ ng_application(
     ],
 )
 
+# What the page was built from, which it shows.  The page and the robot's
+# programs are deployed together, so it's theirs too.
+stamp_json(
+    name = "stamp",
+)
+
 # The page, as a directory named vision.
 copy_to_directory(
     name = "vision",
-    srcs = [":app"],
-    root_paths = ["frc/vision/streamer/page/prod"],
+    srcs = [
+        ":app",
+        ":stamp",
+    ],
+    root_paths = [
+        "frc/vision/streamer/page/prod",
+        "frc/vision/streamer/page",
+    ],
 )
 
 aos_downloader_dir(
