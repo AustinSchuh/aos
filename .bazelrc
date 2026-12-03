@@ -93,6 +93,9 @@ test --test_output=errors --test_timeout=-1,-1,-1,5500
 build --sandbox_fake_hostname=true
 build --sandbox_fake_username=true
 
+# The git branch and commit built, for stamp_json.
+build --workspace_status_command=tools/workspace_status.sh
+
 startup --host_jvm_args=-Dbazel.DigestFunction=SHA1
 
 common --watchfs
