@@ -314,21 +314,12 @@ absl::Status CalibrationServer::Execute(const calibration::Command &command) {
         return absl::FailedPreconditionError(
             "Need at least 4 captures to solve");
       }
-      std::vector<CharucoCapture> captures;
-      for (const StoredCapture &capture : captures_) {
-        captures.push_back(capture.capture);
-      }
-      solving_captures_ = captures.size();
-      solve_error_.clear();
+      // One already running is of the same captures, or will be followed by
+      // one that is.
       state_ = SessionState::SOLVING;
-      // A second or so: off the event loop's thread, so it keeps reporting.
-      solving_ =
-          std::async(std::launch::async,
-                     [board = cv_board_, captures = std::move(captures),
-                      image_size = image_size_, guess = guess_]() {
-                       return SolveIntrinsics(board, captures, image_size,
-                                              guess, SolveOptions{});
-                     });
+      if (!solving_.has_value()) {
+        StartSolve();
+      }
       return absl::OkStatus();
     }
     case CommandAction::SAVE:
@@ -414,6 +405,9 @@ absl::Status CalibrationServer::Start(const calibration::Command &command) {
   images_download_path_.clear();
   images_exported_ = 0;
   solved_.reset();
+  session_version_ = ++captures_version_;
+  solved_version_ = -1;
+  failed_version_ = -1;
   solve_error_.clear();
   image_size_ = cv::Size();
   last_image_timestamp_ns_ = -1;
@@ -577,6 +571,7 @@ void CalibrationServer::NewTarget() {
 void CalibrationServer::Tick() {
   ++ticks_;
   CollectSolve();
+  MaybeSolve();
   if (state_ != SessionState::IDLE) {
     aos::Fetcher<CameraImage> &fetcher = image_fetchers_.at(camera_);
     if (fetcher.Fetch() &&
@@ -713,6 +708,7 @@ void CalibrationServer::LookAtImage(const CameraImage &image) {
                        .image_file = image_file});
   estimate_->Add(object, detection.corners);
   captures_.back().uncertainty_px = estimate_->MeanUncertainty();
+  ++captures_version_;
   NewTarget();
   verdict_ = FrameVerdict::CAPTURED;
   if (state_ == SessionState::SOLVED) {
@@ -722,11 +718,48 @@ void CalibrationServer::LookAtImage(const CameraImage &image) {
 }
 
 void CalibrationServer::CapturesChanged() {
+  ++captures_version_;
   RebuildEstimate();
   if (state_ == SessionState::SOLVED) {
     state_ = SessionState::COLLECTING;
   }
   session_dirty_ = true;
+}
+
+void CalibrationServer::StartSolve() {
+  std::vector<CharucoCapture> captures;
+  for (const StoredCapture &capture : captures_) {
+    captures.push_back(capture.capture);
+  }
+  solving_captures_ = captures.size();
+  solving_version_ = captures_version_;
+  // From the last answer: a few captures more barely move it, so it
+  // converges in a few steps.
+  CameraLens seed = guess_;
+  if (solved_.has_value()) {
+    seed = CameraLens{
+        .camera_matrix = solved_->solution.camera_matrix.clone(),
+        .dist_coeffs = solved_->solution.dist_coeffs.clone(),
+        .kannala_brandt = solved_->solution.model == LensModel::kKannalaBrandt};
+  }
+  // Off the event loop's thread, so it keeps reporting.
+  solving_ = std::async(std::launch::async,
+                        [board = cv_board_, captures = std::move(captures),
+                         image_size = image_size_, seed = std::move(seed)]() {
+                          return SolveIntrinsics(board, captures, image_size,
+                                                 seed, SolveOptions{});
+                        });
+}
+
+void CalibrationServer::MaybeSolve() {
+  if (solving_.has_value() || captures_.size() < 4 ||
+      (state_ != SessionState::COLLECTING && state_ != SessionState::SOLVING &&
+       state_ != SessionState::SOLVED) ||
+      solved_version_ == captures_version_ ||
+      failed_version_ == captures_version_) {
+    return;
+  }
+  StartSolve();
 }
 
 void CalibrationServer::CollectSolve() {
@@ -737,14 +770,19 @@ void CalibrationServer::CollectSolve() {
   absl::StatusOr<IntrinsicsSolution> solution = solving_->get();
   solving_.reset();
   session_dirty_ = true;
-  if (state_ == SessionState::IDLE) {
+  if (state_ == SessionState::IDLE || solving_version_ < session_version_) {
     return;
   }
   if (!solution.ok()) {
     solve_error_ = solution.status().message();
-    state_ = SessionState::COLLECTING;
+    failed_version_ = solving_version_;
+    if (state_ == SessionState::SOLVING) {
+      state_ = SessionState::COLLECTING;
+    }
     return;
   }
+  solve_error_.clear();
+  solved_version_ = solving_version_;
   aos::FlatbufferDetachedBuffer<calibration::CameraCalibration> calibration =
       IntrinsicsCalibration::BuildCalibration(
           solution->camera_matrix, solution->dist_coeffs,
@@ -760,7 +798,15 @@ void CalibrationServer::CollectSolve() {
                          .validation = validation,
                          .saved_path = "",
                          .download_path = ""});
-  state_ = SessionState::SOLVED;
+  // Asked for, it's done once it's of the captures as they are; in the
+  // background, collecting goes on.
+  if (state_ == SessionState::SOLVING) {
+    if (solved_version_ == captures_version_) {
+      state_ = SessionState::SOLVED;
+    } else {
+      StartSolve();
+    }
+  }
 }
 
 absl::Status CalibrationServer::Save(bool force) {

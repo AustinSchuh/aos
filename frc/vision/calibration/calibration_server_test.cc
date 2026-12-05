@@ -356,6 +356,25 @@ TEST_F(CalibrationServerTest, CalibratesSavesAndRemembers) {
                                   session.uncertainty_grid_y()));
   }
 
+  // Solved in the background, unasked, while still collecting.
+  {
+    const auto start = std::chrono::steady_clock::now();
+    while (std::chrono::steady_clock::now() - start < std::chrono::minutes(1)) {
+      factory_.RunFor(std::chrono::milliseconds(200));
+      session_fetcher_.Fetch();
+      if (session_fetcher_.get() != nullptr && session_fetcher_->has_solve() &&
+          session_fetcher_->solve()->captures() == 12) {
+        break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    const calibration::Session &session = Session();
+    ASSERT_TRUE(session.has_solve());
+    EXPECT_EQ(session.solve()->captures(), 12);
+    EXPECT_LT(session.solve()->reprojection_error(), 0.05);
+    EXPECT_NE(Status().state(), SessionState::SOLVING);
+  }
+
   // The board can't change under the captures.
   Command(CommandAction::SET_BOARD, Args().Board(BoardPresets()[1].spec));
   EXPECT_NE(Status().error()->string_view(), "");

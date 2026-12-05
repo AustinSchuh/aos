@@ -119,6 +119,11 @@ class CalibrationServer {
   void LookAtImage(const CameraImage &image);
   // Picks up a finished solve.
   void CollectSolve();
+  // Starts solving the captures, from the last solve's answer or the guess.
+  void StartSolve();
+  // Solves again in the background whenever the captures have changed, so
+  // there is always a solve of nearly all of them.
+  void MaybeSolve();
   void CapturesChanged();
   // The board's inner corners `ids`, on the board.
   std::vector<cv::Point3f> ObjectPoints(const std::vector<int> &ids) const;
@@ -191,6 +196,15 @@ class CalibrationServer {
   std::optional<Solved> solved_;
   std::optional<std::future<absl::StatusOr<IntrinsicsSolution>>> solving_;
   int solving_captures_ = 0;
+  // Counts changes to the captures, and which the solve running, the last
+  // solve, and the last failed solve were of.
+  int captures_version_ = 0;
+  int solving_version_ = -1;
+  int solved_version_ = -1;
+  int failed_version_ = -1;
+  // captures_version_ when this session started: solves before are another
+  // session's.
+  int session_version_ = 0;
   std::string solve_error_;
 
   // The last frame looked at.
