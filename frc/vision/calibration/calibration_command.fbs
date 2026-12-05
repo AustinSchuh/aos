@@ -51,6 +51,13 @@ enum CommandAction : ubyte {
   SKIP_TARGET = 16,
   // Sets the camera's lens and sensor: lens.
   SET_LENS = 17,
+  // Focusing: sets how the focus targets printed, print_a_mm and print_b_mm
+  // as measured, 150 if true to size.
+  SET_PRINT_SCALE = 18,
+  // Focusing: forgets the best blur seen.
+  RESET_BEST = 19,
+  // Focusing: keeps focus_record for the camera.
+  SAVE_FOCUS = 20,
 }
 
 table Command {
@@ -67,6 +74,11 @@ table Command {
   checks:[ValidationCheck] (id: 9);
   validate_solved:bool (id: 10);
   lens:LensSpec (id: 11);
+  // With START: focus, not calibrate.
+  focus:bool (id: 12);
+  print_a_mm:double (id: 13);
+  print_b_mm:double (id: 14);
+  focus_record:FocusRecord (id: 15);
 }
 
 root_type Command;

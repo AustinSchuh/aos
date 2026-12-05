@@ -561,6 +561,119 @@ TEST_F(CalibrationServerTest, TooCloseToBeInFocus) {
   EXPECT_NE(Status().error()->string_view(), "");
 }
 
+// Focusing: the targets in each frame, their blur and the least seen, the
+// print's measured size, and the focus kept for the camera.
+TEST_F(CalibrationServerTest, Focusing) {
+  // The sheets to print are there from the start.
+  EXPECT_TRUE(
+      std::filesystem::exists(tmp_ / "www/calibration/focus_target_1.svg"));
+  EXPECT_TRUE(
+      std::filesystem::exists(tmp_ / "www/calibration/focus_target_5.svg"));
+
+  {
+    auto builder = command_sender_.MakeBuilder();
+    calibration::Command::Builder command(*builder.fbb());
+    command.add_action(CommandAction::START);
+    command.add_camera(0);
+    command.add_focus(true);
+    builder.CheckOk(builder.Send(command.Finish()));
+    factory_.RunFor(std::chrono::milliseconds(10));
+  }
+  EXPECT_EQ(Status().state(), SessionState::FOCUSING);
+
+  // Sheet 0 squarely in front of the camera, 1.2 m away, blurred some.
+  const auto show = [this](double sigma) {
+    constexpr double kPixelsPerMm = 4.0;
+    cv::Mat paper = RenderFocusTarget(0, kPixelsPerMm);
+    const double m = 1.0 / kPixelsPerMm / 1000.0;
+    const cv::Matx33d K(TrueCameraMatrix());
+    const cv::Vec3d t(-focus_target::kStarXMm / 1000.0,
+                      -focus_target::kStarYMm / 1000.0, 1.2);
+    const cv::Matx33d H = K * cv::Matx33d(1, 0, t[0], 0, 1, t[1], 0, 0, t[2]) *
+                          cv::Matx33d(m, 0, 0, 0, m, 0, 0, 0, 1);
+    cv::Mat image(kHeight, kWidth, CV_8UC1, cv::Scalar(100));
+    cv::Mat mask(paper.size(), CV_8UC1, cv::Scalar(255)), warped, where;
+    cv::warpPerspective(paper, warped, cv::Mat(H), image.size(),
+                        cv::INTER_AREA);
+    cv::warpPerspective(mask, where, cv::Mat(H), image.size(),
+                        cv::INTER_NEAREST);
+    warped.copyTo(image, where);
+    cv::GaussianBlur(image, image_, cv::Size(), sigma);
+    factory_.RunFor(std::chrono::milliseconds(500));
+  };
+  show(2.0);
+  ASSERT_TRUE(Status().has_targets());
+  ASSERT_EQ(Status().targets()->size(), 1u);
+  const double blurred = Status().targets()->Get(0)->blur_px();
+  EXPECT_TRUE(Status().targets()->Get(0)->has_blur());
+  EXPECT_EQ(Status().targets()->Get(0)->sheet(), 0);
+  EXPECT_NEAR(Status().targets()->Get(0)->distance_m(), 1.2, 0.05);
+  show(0.7);
+  const double sharper = Status().targets()->Get(0)->blur_px();
+  EXPECT_LT(sharper, blurred);
+  // Blurred again, the best is still the sharpest seen, until reset.
+  show(2.0);
+  EXPECT_NEAR(Status().targets()->Get(0)->best_blur_px(), sharper, 1e-6);
+  Command(CommandAction::RESET_BEST);
+  factory_.RunFor(std::chrono::milliseconds(500));
+  EXPECT_GT(Status().targets()->Get(0)->best_blur_px(), sharper);
+  // camera_streamer draws the sheet and its blur circle.
+  ASSERT_TRUE(annotations_fetcher_.Fetch());
+  EXPECT_EQ(annotations_fetcher_->points()->size(), 3u);
+
+  // Calibrating's commands are refused while focusing.
+  Command(CommandAction::CAPTURE);
+  EXPECT_NE(Status().error()->string_view(), "");
+
+  // The print's size, and the focus record, are kept.
+  {
+    auto builder = command_sender_.MakeBuilder();
+    calibration::Command::Builder command(*builder.fbb());
+    command.add_action(CommandAction::SET_PRINT_SCALE);
+    command.add_print_a_mm(149.4);
+    command.add_print_b_mm(150.3);
+    builder.CheckOk(builder.Send(command.Finish()));
+    factory_.RunFor(std::chrono::milliseconds(10));
+  }
+  EXPECT_EQ(Status().error()->string_view(), "");
+  {
+    auto builder = command_sender_.MakeBuilder();
+    const auto corners =
+        builder.fbb()->CreateVector(std::vector<double>{1.4, 1.5, 1.4, 1.6});
+    calibration::FocusRecord::Builder record(*builder.fbb());
+    record.add_focus_m(1.65);
+    record.add_blur_limit_px(2.0);
+    record.add_centre_blur_px(1.1);
+    record.add_corner_blur_px(corners);
+    record.add_near_blur_px(1.8);
+    record.add_locked_blur_px(1.2);
+    const auto record_offset = record.Finish();
+    calibration::Command::Builder command(*builder.fbb());
+    command.add_action(CommandAction::SAVE_FOCUS);
+    command.add_focus_record(record_offset);
+    builder.CheckOk(builder.Send(command.Finish()));
+    factory_.RunFor(std::chrono::milliseconds(10));
+  }
+  EXPECT_EQ(Status().error()->string_view(), "");
+  RestartServer();
+  {
+    auto builder = command_sender_.MakeBuilder();
+    calibration::Command::Builder command(*builder.fbb());
+    command.add_action(CommandAction::START);
+    command.add_camera(0);
+    command.add_focus(true);
+    builder.CheckOk(builder.Send(command.Finish()));
+    factory_.RunFor(std::chrono::milliseconds(10));
+  }
+  const calibration::Session &session = Session();
+  EXPECT_NEAR(session.print_across(), 149.4 / 150, 1e-9);
+  EXPECT_NEAR(session.print_down(), 150.3 / 150, 1e-9);
+  ASSERT_TRUE(session.has_focus());
+  EXPECT_NEAR(session.focus()->locked_blur_px(), 1.2, 1e-9);
+  EXPECT_GT(session.focus()->realtime_ns(), 0);
+  EXPECT_EQ(session.focus()->corner_blur_px()->size(), 4u);
+}
+
 TEST_F(CalibrationServerTest, BoardsAndRefusals) {
   Command(CommandAction::START);
   // A board too big for its dictionary.

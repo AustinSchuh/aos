@@ -135,6 +135,11 @@ table Session {
   // across its middle, and corner to corner.
   estimated_fov_h_deg:double (id: 23);
   estimated_fov_d_deg:double (id: 24);
+  // Focusing: how the focus targets printed (A and B measured over 150 mm),
+  // and the camera's last focus record.
+  print_across:double (id: 25);
+  print_down:double (id: 26);
+  focus:FocusRecord (id: 27);
 }
 
 table CameraBoard {
@@ -156,6 +161,15 @@ table BoardStore {
   target_captures:int (id: 2);
   // Each camera's lens.
   lenses:[CameraLensSpec] (id: 3);
+  // How the focus targets printed, and each camera's last focus record.
+  print_across:double (id: 4);
+  print_down:double (id: 5);
+  focus_records:[CameraFocusRecord] (id: 6);
+}
+
+table CameraFocusRecord {
+  camera:int (id: 0);
+  record:FocusRecord (id: 1);
 }
 
 root_type Session;

@@ -20,6 +20,7 @@
 #include "frc/vision/calibration/calibration_session_generated.h"
 #include "frc/vision/calibration/calibration_status_generated.h"
 #include "frc/vision/calibration/charuco_detector.h"
+#include "frc/vision/calibration/focus_target.h"
 #include "frc/vision/calibration/intrinsics_solver.h"
 #include "frc/vision/calibration/lens_estimate.h"
 #include "frc/vision/calibration/validation.h"
@@ -128,6 +129,8 @@ class CalibrationServer {
   // Looks at the newest image, and captures it if it's worth keeping.
   void Tick();
   void LookAtImage(const CameraImage &image);
+  // Focusing: measures the focus targets in `gray`.
+  void LookForFocus(const cv::Mat &gray, aos::monotonic_clock::time_point time);
   // Picks up a finished solve.
   void CollectSolve();
   // Starts solving the captures, from the last solve's answer or the guess.
@@ -181,6 +184,14 @@ class CalibrationServer {
   std::vector<NamedBoard> saved_boards_;
   std::map<int, BoardSpec> last_boards_;
   std::map<int, Optics> lenses_;
+  // How the focus targets printed, and each camera's last focus record.
+  PrintScale print_scale_;
+  std::map<int, aos::FlatbufferDetachedBuffer<calibration::FocusRecord>>
+      focus_records_;
+  // Focusing: the targets in the last frame, and each sheet's least blur
+  // since the last RESET_BEST.
+  std::vector<FocusTargetMeasurement> targets_;
+  std::map<int, double> best_blur_;
   int target_captures_ = kDefaultTargetCaptures;
 
   // The session.

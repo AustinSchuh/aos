@@ -430,7 +430,7 @@
       "name": "/calibration",
       "type": "frc.vision.calibration.Status",
       "source_node": "orin",
-      "max_size": 1024,
+      "max_size": 4096,
       "frequency": 15
     },
     {

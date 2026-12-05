@@ -13,6 +13,48 @@ enum SessionState : ubyte {
   SOLVED = 3,
   // Measuring calibrations on new frames, not capturing.
   VALIDATING = 4,
+  // Measuring focus targets (focus_target.h), to focus the lens.
+  FOCUSING = 5,
+}
+
+// How a camera's lens was focused, as the Focus tab checked it.
+table FocusRecord {
+  // When, realtime nanoseconds.
+  realtime_ns:int64 (id: 0);
+  // Where it was focused, meters (0 for infinity), and the blur allowed.
+  focus_m:double (id: 1);
+  blur_limit_px:double (id: 2);
+  // The blur measured: at the middle, at each corner (top left, top right,
+  // bottom left, bottom right), at the near limit, and at the middle after
+  // locking the lens.
+  centre_blur_px:double (id: 3);
+  corner_blur_px:[double] (id: 4);
+  near_blur_px:double (id: 5);
+  locked_blur_px:double (id: 6);
+}
+
+// One focus target in the last frame: see focus_target.h.
+table FocusTarget {
+  // Which sheet, 0 to 4, and how many of its 2 markers were found.
+  sheet:int (id: 0);
+  markers:int (id: 1);
+  // The star's centre and radius, in pixels.
+  x:double (id: 2);
+  y:double (id: 3);
+  radius_px:double (id: 4);
+  // The blur, in pixels, if it could be measured, and the least since the
+  // last RESET_BEST.
+  blur_px:double (id: 5);
+  has_blur:bool (id: 6);
+  best_blur_px:double (id: 7);
+  // How far the star is along the camera's axis, meters, and how the sheet
+  // faces the camera: its tilt from square, and that as a turn (positive:
+  // its right side farther) and a tip (positive: its bottom farther),
+  // degrees.
+  distance_m:double (id: 8);
+  tilt_deg:double (id: 9);
+  turn_deg:double (id: 10);
+  tip_deg:double (id: 11);
 }
 
 // The checks of a calibration, made on frames it wasn't solved from.
@@ -123,6 +165,8 @@ table Status {
   in_focus_far_m:double (id: 27);
   // How far the board's farthest corner is.
   farthest_m:double (id: 28);
+  // Focusing: the targets in the last frame.
+  targets:[FocusTarget] (id: 29);
 }
 
 root_type Status;

@@ -169,6 +169,12 @@ CalibrationServer::CalibrationServer(aos::EventLoop *event_loop,
     timer_->Schedule(event_loop_->monotonic_now(), options_.period);
   });
   LoadStore();
+  // The focus targets, to print from the Focus tab.
+  for (int sheet = 0; sheet < focus_target::kSheets; ++sheet) {
+    WriteFile(std::filesystem::path(options_.www_folder) /
+                  absl::StrCat("focus_target_", sheet + 1, ".svg"),
+              FocusTargetSvg(sheet));
+  }
 }
 
 CalibrationServer::~CalibrationServer() {
@@ -202,6 +208,27 @@ absl::Status CalibrationServer::Execute(const calibration::Command &command) {
                      ", not this one, ", session_id_));
   }
   const bool solving = state_ == SessionState::SOLVING;
+  const bool focusing = state_ == SessionState::FOCUSING;
+  switch (command.action()) {
+    case CommandAction::SET_LENS:
+    case CommandAction::SET_PRINT_SCALE:
+    case CommandAction::SET_CAMERA_ID:
+    case CommandAction::FINISH:
+    case CommandAction::CANCEL:
+      break;
+    case CommandAction::RESET_BEST:
+    case CommandAction::SAVE_FOCUS:
+      if (!focusing) {
+        return absl::FailedPreconditionError("Not focusing");
+      }
+      break;
+    default:
+      if (focusing) {
+        return absl::FailedPreconditionError(
+            "Focusing, not calibrating: finish to calibrate");
+      }
+      break;
+  }
   if (state_ == SessionState::VALIDATING) {
     switch (command.action()) {
       case CommandAction::SET_BOARD:
@@ -341,6 +368,50 @@ absl::Status CalibrationServer::Execute(const calibration::Command &command) {
         return absl::InvalidArgumentError("No lens given");
       }
       return SetLens(*command.lens());
+    case CommandAction::SET_PRINT_SCALE: {
+      const double a = command.print_a_mm(), b = command.print_b_mm();
+      if (!(a >= 100 && a <= 200 && b >= 100 && b <= 200)) {
+        return absl::InvalidArgumentError(absl::StrCat(
+            "A and B should measure about 150 mm, not ", a, " and ", b));
+      }
+      print_scale_ = PrintScale{.across = a / focus_target::kMarkMm,
+                                .down = b / focus_target::kMarkMm};
+      WriteStore();
+      return absl::OkStatus();
+    }
+    case CommandAction::RESET_BEST:
+      best_blur_.clear();
+      return absl::OkStatus();
+    case CommandAction::SAVE_FOCUS: {
+      if (!command.has_focus_record()) {
+        return absl::InvalidArgumentError("No focus record given");
+      }
+      // As given, stamped with when if it isn't.
+      const calibration::FocusRecord &given = *command.focus_record();
+      flatbuffers::FlatBufferBuilder fbb;
+      const auto corners =
+          given.has_corner_blur_px()
+              ? fbb.CreateVector(given.corner_blur_px()->data(),
+                                 given.corner_blur_px()->size())
+              : fbb.CreateVector(std::vector<double>{});
+      calibration::FocusRecord::Builder copy(fbb);
+      copy.add_realtime_ns(
+          given.realtime_ns() != 0
+              ? given.realtime_ns()
+              : event_loop_->realtime_now().time_since_epoch().count());
+      copy.add_focus_m(given.focus_m());
+      copy.add_blur_limit_px(given.blur_limit_px());
+      copy.add_centre_blur_px(given.centre_blur_px());
+      copy.add_corner_blur_px(corners);
+      copy.add_near_blur_px(given.near_blur_px());
+      copy.add_locked_blur_px(given.locked_blur_px());
+      fbb.Finish(copy.Finish());
+      aos::FlatbufferDetachedBuffer<calibration::FocusRecord> record(
+          fbb.Release());
+      focus_records_.insert_or_assign(camera_, std::move(record));
+      WriteStore();
+      return absl::OkStatus();
+    }
     case CommandAction::SKIP_TARGET:
       if (!target_.has_value()) {
         return absl::FailedPreconditionError("No target to skip");
@@ -459,6 +530,15 @@ absl::Status CalibrationServer::Start(const calibration::Command &command) {
   }
   UpdateGuess();
   WriteStore();
+  if (command.focus()) {
+    state_ = SessionState::FOCUSING;
+    targets_.clear();
+    best_blur_.clear();
+    target_.reset();
+    ABSL_LOG(INFO) << "Focusing camera " << camera_ << ", session "
+                   << session_id_;
+    return absl::OkStatus();
+  }
   ABSL_LOG(INFO) << "Calibrating camera " << camera_ << " ("
                  << (camera_id_.empty() ? "unknown id" : camera_id_)
                  << ") with a " << board_ << ", session " << session_id_;
@@ -662,6 +742,13 @@ void CalibrationServer::LookAtImage(const CameraImage &image) {
   }
   const cv::Mat gray(image.rows(), image.cols(), CV_8UC1,
                      const_cast<uint8_t *>(image.data()->data()));
+  if (state_ == SessionState::FOCUSING) {
+    LookForFocus(gray,
+                 aos::monotonic_clock::time_point(
+                     std::chrono::nanoseconds(image.monotonic_timestamp_ns())));
+    verdict_ = FrameVerdict::NOT_COLLECTING;
+    return;
+  }
   // The lens as now known finds the board's pose best.
   const CharucoDetection detection = DetectCharuco(
       cv_board_, gray, estimate_.has_value() ? estimate_->lens() : guess_);
@@ -787,6 +874,54 @@ void CalibrationServer::LookAtImage(const CameraImage &image) {
     state_ = SessionState::COLLECTING;
   }
   session_dirty_ = true;
+}
+
+void CalibrationServer::LookForFocus(const cv::Mat &gray,
+                                     aos::monotonic_clock::time_point time) {
+  targets_ = MeasureFocusTargets(gray, guess_, print_scale_);
+  for (const FocusTargetMeasurement &target : targets_) {
+    if (target.blur_px.has_value()) {
+      auto [it, added] = best_blur_.emplace(target.sheet, *target.blur_px);
+      if (!added) it->second = std::min(it->second, *target.blur_px);
+    }
+  }
+  // camera_streamer draws each target's outline, and the circle where its
+  // spokes blur together: where the disk's transfer first reaches nothing,
+  // b f = 1.22, with f = (spokes / 2) / (2 pi r).  Green within the blur
+  // allowed.
+  const auto it = lenses_.find(camera_);
+  const double limit = it != lenses_.end() ? it->second.blur_px : 2.0;
+  auto builder = annotation_senders_.at(camera_).MakeBuilder();
+  std::vector<flatbuffers::Offset<foxglove::PointsAnnotation>> annotations;
+  // The first annotation's timestamp is the overlay's, even with no target.
+  annotations.push_back(
+      BuildPointsAnnotation(builder.fbb(), time, {}, {0.0, 0.85, 0.9, 1.0}, 6.0,
+                            foxglove::PointsAnnotationType::POINTS));
+  for (const FocusTargetMeasurement &target : targets_) {
+    annotations.push_back(BuildPointsAnnotation(
+        builder.fbb(), time,
+        std::vector<cv::Point2f>(target.outline.begin(), target.outline.end()),
+        {0.0, 0.85, 0.9, 1.0}, 9.0, foxglove::PointsAnnotationType::LINE_LOOP));
+    if (target.blur_px.has_value()) {
+      const double radius =
+          *target.blur_px * (focus_target::kSpokes / 2) / (2 * M_PI * 1.2197);
+      std::vector<cv::Point2f> circle;
+      for (int i = 0; i < 32; ++i) {
+        const double a = 2 * M_PI * i / 32;
+        circle.emplace_back(target.centre.x + radius * std::cos(a),
+                            target.centre.y + radius * std::sin(a));
+      }
+      annotations.push_back(BuildPointsAnnotation(
+          builder.fbb(), time, circle,
+          *target.blur_px <= limit ? std::vector<double>{0.24, 0.81, 0.43, 1.0}
+                                   : std::vector<double>{1.0, 0.82, 0.4, 1.0},
+          9.0, foxglove::PointsAnnotationType::LINE_LOOP));
+    }
+  }
+  const auto points = builder.fbb()->CreateVector(annotations);
+  foxglove::ImageAnnotations::Builder overlay(*builder.fbb());
+  overlay.add_points(points);
+  builder.CheckOk(builder.Send(overlay.Finish()));
 }
 
 void CalibrationServer::CapturesChanged() {
@@ -1138,6 +1273,33 @@ void CalibrationServer::SendStatus() {
   if (collecting && board_outline_.has_value()) {
     board_outline = pack_outline(*board_outline_);
   }
+  flatbuffers::Offset<
+      flatbuffers::Vector<flatbuffers::Offset<calibration::FocusTarget>>>
+      targets;
+  if (state_ == SessionState::FOCUSING) {
+    std::vector<flatbuffers::Offset<calibration::FocusTarget>> packed;
+    for (const FocusTargetMeasurement &t : targets_) {
+      calibration::FocusTarget::Builder target(*builder.fbb());
+      target.add_sheet(t.sheet);
+      target.add_markers(t.markers);
+      target.add_x(t.centre.x);
+      target.add_y(t.centre.y);
+      target.add_radius_px(t.radius_px);
+      target.add_has_blur(t.blur_px.has_value());
+      if (t.blur_px.has_value()) {
+        target.add_blur_px(*t.blur_px);
+      }
+      if (auto best = best_blur_.find(t.sheet); best != best_blur_.end()) {
+        target.add_best_blur_px(best->second);
+      }
+      target.add_distance_m(t.distance_m);
+      target.add_tilt_deg(t.tilt_deg);
+      target.add_turn_deg(t.turn_deg);
+      target.add_tip_deg(t.tip_deg);
+      packed.push_back(target.Finish());
+    }
+    targets = builder.fbb()->CreateVector(packed);
+  }
   calibration::Status::Builder status(*builder.fbb());
   status.add_session_id(session_id);
   status.add_state(state_);
@@ -1158,6 +1320,9 @@ void CalibrationServer::SendStatus() {
   }
   status.add_still(still_);
   status.add_on_target(on_target_);
+  if (!targets.IsNull()) {
+    status.add_targets(targets);
+  }
   if (const std::optional<FocusRange> focus = Focus(); focus.has_value()) {
     status.add_hyperfocal_m(focus->hyperfocal_m);
     status.add_in_focus_near_m(focus->near_m);
@@ -1316,6 +1481,10 @@ flatbuffers::Offset<calibration::Session> CalibrationServer::PackSession(
   const auto validation = PackValidation(fbb);
   const auto images_download_path = fbb->CreateString(images_download_path_);
   const auto checks = fbb->CreateVector(checks_);
+  flatbuffers::Offset<calibration::FocusRecord> focus_record;
+  if (auto it = focus_records_.find(camera_); it != focus_records_.end()) {
+    focus_record = aos::RecursiveCopyFlatBuffer(&it->second.message(), fbb);
+  }
   flatbuffers::Offset<calibration::LensSpec> lens;
   if (auto it = lenses_.find(camera_); it != lenses_.end()) {
     const auto sensor = fbb->CreateString(it->second.sensor);
@@ -1359,6 +1528,11 @@ flatbuffers::Offset<calibration::Session> CalibrationServer::PackSession(
   session.add_checks(checks);
   if (!lens.IsNull()) {
     session.add_lens(lens);
+  }
+  session.add_print_across(print_scale_.across);
+  session.add_print_down(print_scale_.down);
+  if (!focus_record.IsNull()) {
+    session.add_focus(focus_record);
   }
   if (estimate_.has_value()) {
     session.add_uncertainty_px(estimate_->MeanUncertainty());
@@ -1423,6 +1597,22 @@ void CalibrationServer::LoadStore() {
       };
     }
   }
+  if (store.message().print_across() > 0 && store.message().print_down() > 0) {
+    print_scale_ = PrintScale{.across = store.message().print_across(),
+                              .down = store.message().print_down()};
+  }
+  if (store.message().has_focus_records()) {
+    for (const calibration::CameraFocusRecord *entry :
+         *store.message().focus_records()) {
+      if (!entry->has_record()) continue;
+      flatbuffers::FlatBufferBuilder record;
+      record.Finish(aos::RecursiveCopyFlatBuffer(entry->record(), &record));
+      focus_records_.insert_or_assign(
+          entry->camera(),
+          aos::FlatbufferDetachedBuffer<calibration::FocusRecord>(
+              record.Release()));
+    }
+  }
   if (store.message().target_captures() > 0) {
     target_captures_ = store.message().target_captures();
   }
@@ -1458,9 +1648,15 @@ void CalibrationServer::WriteStore() {
     lenses.push_back(
         calibration::CreateCameraLensSpec(fbb, camera, lens_offset));
   }
+  std::vector<flatbuffers::Offset<calibration::CameraFocusRecord>> records;
+  for (const auto &[camera, record] : focus_records_) {
+    const auto copy = aos::RecursiveCopyFlatBuffer(&record.message(), &fbb);
+    records.push_back(calibration::CreateCameraFocusRecord(fbb, camera, copy));
+  }
   fbb.Finish(calibration::CreateBoardStore(
       fbb, fbb.CreateVector(boards), fbb.CreateVector(last_boards),
-      target_captures_, fbb.CreateVector(lenses)));
+      target_captures_, fbb.CreateVector(lenses), print_scale_.across,
+      print_scale_.down, fbb.CreateVector(records)));
   aos::FlatbufferDetachedBuffer<calibration::BoardStore> store(fbb.Release());
   WriteFile(options_.board_store,
             aos::FlatbufferToJson(store, {.multi_line = true}));
