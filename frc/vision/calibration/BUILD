@@ -72,6 +72,32 @@ cc_test(
 )
 
 cc_library(
+    name = "focus_target",
+    srcs = ["focus_target.cc"],
+    hdrs = ["focus_target.h"],
+    target_compatible_with = ["@platforms//os:linux"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//frc/vision/util:vision_util_lib",
+        "//third_party:opencv",
+        "@com_google_absl//absl/log:absl_check",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/strings:str_format",
+    ],
+)
+
+cc_test(
+    name = "focus_target_test",
+    srcs = ["focus_target_test.cc"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":focus_target",
+        "//aos/testing:googletest",
+        "//third_party:opencv",
+    ],
+)
+
+cc_library(
     name = "lens_estimate",
     srcs = ["lens_estimate.cc"],
     hdrs = ["lens_estimate.h"],
