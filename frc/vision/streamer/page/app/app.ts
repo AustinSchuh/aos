@@ -7,7 +7,7 @@ import {CalibrationSession} from './calibration';
 import {NODE, Robot} from './robot';
 import {CameraStreams} from './streams';
 
-type Tab = 'feeds' | 'calibrate' | 'settings' | 'field' | 'starter';
+type Tab = 'feeds' | 'focus' | 'calibrate' | 'settings' | 'field' | 'starter';
 
 /**
  * The vision page: the cameras' feeds, and their settings and calibrations; and, embedded, the
@@ -71,7 +71,9 @@ export class App implements OnInit {
     this.streams.setWatching(visible);
     this.robot.setPolling(visible && this.tab === 'feeds');
     this.robot.setWatchingSettings(visible && this.tab === 'settings');
-    this.calibration.setActive(visible && this.tab === 'calibrate');
+    this.calibration.setActive(
+      visible && (this.tab === 'calibrate' || this.tab === 'focus'),
+    );
   }
 
   cancelCalibration(): void {

@@ -2,10 +2,16 @@
 // /calibration Status and Session messages as /api/latest gives them, the commands the page
 // sends, and what's drawn from them.
 
+import {
+  FocusRecord,
+  FocusTarget,
+  parseFocusRecord,
+  parseTargets,
+} from './focus.js';
 import {Calibration, parseCalibration} from './intrinsics.js';
 
 export type SessionState =
-  'IDLE' | 'COLLECTING' | 'SOLVING' | 'SOLVED' | 'VALIDATING';
+  'IDLE' | 'COLLECTING' | 'SOLVING' | 'SOLVED' | 'VALIDATING' | 'FOCUSING';
 
 export type ValidationCheck = 'STRAIGHTNESS' | 'RIGIDITY' | 'TWO_TAG';
 
@@ -72,6 +78,8 @@ export interface SessionStatus {
   /** How far the board's nearest and farthest corners are, meters; null without its pose. */
   nearestM: number | null;
   farthestM: number | null;
+  /** Focusing: the focus targets in the last frame. */
+  targets: FocusTarget[];
   captures: number;
   targetCaptures: number;
   error: string;
@@ -169,6 +177,10 @@ export interface Session {
   /** The angle the image spans as estimated, distortion and all: across, and corner to corner. */
   estimatedFovHDeg: number | null;
   estimatedFovDDeg: number | null;
+  /** How the focus targets printed, as measured, and the camera's last focus record. */
+  printAcross: number;
+  printDown: number;
+  focus: FocusRecord | null;
 }
 
 type Json = Record<string, unknown>;
@@ -207,6 +219,7 @@ const STATES: SessionState[] = [
   'SOLVING',
   'SOLVED',
   'VALIDATING',
+  'FOCUSING',
 ];
 
 function state(value: unknown): SessionState {
@@ -240,6 +253,7 @@ export function parseStatus(message: unknown): SessionStatus | null {
     inFocusFarM: optionalNum(m['in_focus_far_m']),
     nearestM: optionalNum(m['nearest_m']),
     farthestM: optionalNum(m['farthest_m']),
+    targets: parseTargets(m['targets']),
     captures: num(m['captures']),
     targetCaptures: num(m['target_captures'], 70),
     error: str(m['error']),
@@ -395,6 +409,9 @@ export function parseSession(message: unknown): Session | null {
     estimatedFocalPx: optionalNum(m['estimated_focal_px']),
     estimatedFovHDeg: optionalNum(m['estimated_fov_h_deg']),
     estimatedFovDDeg: optionalNum(m['estimated_fov_d_deg']),
+    printAcross: num(m['print_across'], 1),
+    printDown: num(m['print_down'], 1),
+    focus: parseFocusRecord(m['focus']),
   };
 }
 
@@ -740,6 +757,10 @@ export interface Command {
   checks?: ValidationCheck[];
   validate_solved?: boolean;
   lens?: Json;
+  focus?: boolean;
+  print_a_mm?: number;
+  print_b_mm?: number;
+  focus_record?: Json;
 }
 
 /** A new session's id. */

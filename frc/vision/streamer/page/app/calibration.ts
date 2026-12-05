@@ -162,16 +162,30 @@ export class CalibrationSession implements OnDestroy {
     );
   }
 
-  /** Starts a session on `camera`, stopping the AprilTag detectors. */
-  start(camera: number, targetCaptures?: number): Promise<boolean> {
+  /**
+   * Starts a session on `camera`, stopping the AprilTag detectors: calibrating, or with `focus`,
+   * focusing.
+   */
+  start(
+    camera: number,
+    options: {targetCaptures?: number; focus?: boolean} = {},
+  ): Promise<boolean> {
     // A new session's Session must be fetched, whatever its sequence.
     this.fetchedSequence = -1;
     return this.send({
       action: 'START',
       session_id: newSessionId(),
       camera,
-      ...(targetCaptures ? {target_captures: targetCaptures} : {}),
+      ...(options.targetCaptures
+        ? {target_captures: options.targetCaptures}
+        : {}),
+      ...(options.focus ? {focus: true} : {}),
     });
+  }
+
+  /** A focusing session is running. */
+  get focusing(): boolean {
+    return this.running && this.status?.state === 'FOCUSING';
   }
 
   /** Sends `command` to the running session. */

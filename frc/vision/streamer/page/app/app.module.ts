@@ -7,7 +7,9 @@ import {CalibratePanel} from './calibrate';
 import {CameraSettingsCard} from './camera_settings_card';
 import {CameraTile} from './camera_tile';
 import {DistortionMap} from './distortion_map';
+import {FocusPanel} from './focus';
 import {IntrinsicsCard} from './intrinsics_card';
+import {LensCard} from './lens_card';
 import {SamplesView} from './samples_view';
 import {ValidationGridView} from './validation_grid';
 
@@ -18,7 +20,9 @@ import {ValidationGridView} from './validation_grid';
     CameraSettingsCard,
     CameraTile,
     DistortionMap,
+    FocusPanel,
     IntrinsicsCard,
+    LensCard,
     SamplesView,
     ValidationGridView,
   ],

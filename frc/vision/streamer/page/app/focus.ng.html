@@ -1,0 +1,496 @@
+<section class="card focus-start" *ngIf="!running">
+  <h2>Focus a camera's lens</h2>
+  <p>
+    Before a lens is glued and calibrated: set where to focus, print a target,
+    turn the lens to the least blur, check it's square and sharp near enough,
+    then lock it and check again. Starting stops AprilTag detection until you
+    finish.
+  </p>
+  <p class="warn" *ngIf="calibration.running">
+    Camera {{ calibration.status?.camera }} is being calibrated: finish on the
+    Calibrate tab first.
+  </p>
+  <div class="row">
+    <label>
+      Camera
+      <select [ngModel]="cameraChoice" (ngModelChange)="camera = +$event">
+        <option *ngFor="let c of cameras" [ngValue]="c">Camera {{ c }}</option>
+      </select>
+    </label>
+    <button
+      type="button"
+      class="primary"
+      (click)="start()"
+      [disabled]="calibration.busy || cameraChoice === null || calibration.running"
+    >
+      Start focusing
+    </button>
+  </div>
+  <p class="warn" *ngIf="calibration.error">{{ calibration.error }}</p>
+</section>
+
+<div class="focus-layout" *ngIf="running && status as status">
+  <ol class="focus-rail">
+    <li *ngFor="let s of steps">
+      <button
+        type="button"
+        [class.on]="step === s.key"
+        [class.done]="done.has(s.key)"
+        (click)="go(s.key)"
+      >
+        {{ s.name }}
+        <small>{{ s.sub }}</small>
+      </button>
+    </li>
+  </ol>
+
+  <section class="card focus-live">
+    <div class="calibrate-head">
+      <h2>Focusing camera {{ status.camera }}</h2>
+      <span class="spacer"></span>
+      <button type="button" (click)="finish()" [disabled]="calibration.busy">
+        Finish
+      </button>
+      <button type="button" (click)="cancel()" [disabled]="calibration.busy">
+        Cancel
+      </button>
+    </div>
+    <camera-tile
+      [class.still]="step === 'focus' && turning.good"
+      [camera]="status.camera"
+      [stream]="stream(status.camera)"
+      [stoppedMs]="stoppedMs(status.camera)"
+      [line]="status.targets.length + ' targets'"
+    ></camera-tile>
+
+    <ng-container *ngIf="step === 'lens'">
+      <p class="guidance">
+        {{ optics.targetM !== null ? 'Put the target ' + (optics.targetM |
+        number: '1.2-2') + ' m from the camera, square to it, in the middle.' :
+        'Enter the lens, then set it.' }}
+      </p>
+      <p class="guidance-why" *ngIf="optics.nearM !== null">
+        Focused there, it's sharp from {{ optics.nearM | number: '1.2-2' }} m to
+        {{ optics.farM !== null ? (optics.farM | number: '1.2-2') + ' m' : '∞'
+        }}, within {{ optics.limitPx }} px of blur.
+      </p>
+      <div class="row">
+        <span class="spacer"></span>
+        <button
+          type="button"
+          class="primary"
+          (click)="next('lens')"
+          [disabled]="optics.hyperfocalM === null"
+        >
+          Next: print and measure
+        </button>
+      </div>
+    </ng-container>
+
+    <ng-container *ngIf="step === 'print'">
+      <p class="guidance">{{ printCheck.words }}</p>
+      <p class="guidance-why">
+        The target's size tells how far away it is: every distance on this tab
+        scales with what you measure. A target printed small looks just like one
+        farther away, so the camera can't check it.
+      </p>
+      <div class="row">
+        <span class="spacer"></span>
+        <button type="button" class="primary" (click)="next('print')">
+          Next: focus
+        </button>
+      </div>
+    </ng-container>
+
+    <ng-container *ngIf="step === 'focus'">
+      <p class="guidance" [class.ok]="turning.good">{{ turning.say }}</p>
+      <p class="guidance-why">{{ turning.why }}</p>
+      <div class="readout">
+        <div>
+          <span class="value" [class.ok]="turning.good">
+            {{ middle?.blurPx !== null && middle?.blurPx !== undefined ?
+            (middle!.blurPx! | number: '1.2-2') + ' px' : '–' }}
+          </span>
+          <span class="label">blur now</span>
+        </div>
+        <div>
+          <span class="value">
+            {{ middle?.bestBlurPx !== null && middle?.bestBlurPx !== undefined ?
+            (middle!.bestBlurPx! | number: '1.2-2') + ' px' : '–' }}
+          </span>
+          <span class="label">best so far</span>
+        </div>
+        <div>
+          <span class="value">{{ optics.limitPx }} px</span>
+          <span class="label">allowed</span>
+        </div>
+        <div *ngIf="middle">
+          <span class="value">{{ middle.distanceM | number: '1.2-2' }} m</span>
+          <span class="label">
+            away; focusing at {{ optics.targetM !== null ? (optics.targetM |
+            number: '1.2-2') + ' m' : '–' }}
+          </span>
+        </div>
+      </div>
+      <div class="row">
+        <button
+          type="button"
+          (click)="resetBest()"
+          [disabled]="calibration.busy"
+        >
+          Start the best again
+        </button>
+        <span class="spacer"></span>
+        <button
+          type="button"
+          class="primary"
+          (click)="recordFocus()"
+          [disabled]="!middle?.blurPx || middle!.blurPx! > optics.limitPx"
+        >
+          Focused: next
+        </button>
+      </div>
+    </ng-container>
+
+    <ng-container *ngIf="step === 'parallel'">
+      <p
+        class="guidance"
+        [class.warn]="sides.tilted"
+        [class.ok]="!sides.tilted && sides.leftRight !== null"
+      >
+        {{ sides.words }}
+      </p>
+      <p class="guidance-why">
+        Targets toward each corner of the picture, on a flat wall square to the
+        camera, as far away as the middle one. Corners are compared with their
+        opposites: a lens is softer toward its edges however it's focused, but a
+        square one is softer on both sides alike.
+      </p>
+      <div class="readout">
+        <div>
+          <span class="value">
+            {{ sides.leftRight !== null ? (100 * sides.leftRight | number:
+            '1.0-0') + '%' : '–' }}
+          </span>
+          <span class="label">left against right</span>
+        </div>
+        <div>
+          <span class="value">
+            {{ sides.topBottom !== null ? (100 * sides.topBottom | number:
+            '1.0-0') + '%' : '–' }}
+          </span>
+          <span class="label">top against bottom</span>
+        </div>
+        <div>
+          <span class="value">25%</span>
+          <span class="label">most for square</span>
+        </div>
+      </div>
+      <div class="row">
+        <span class="spacer"></span>
+        <button
+          type="button"
+          class="primary"
+          (click)="next('parallel')"
+          [disabled]="sides.leftRight === null || sides.topBottom === null"
+        >
+          Next: near limit
+        </button>
+      </div>
+    </ng-container>
+
+    <ng-container *ngIf="step === 'near'">
+      <p class="guidance">
+        Bring a target to {{ optics.nearM !== null ? (optics.nearM | number:
+        '2.2-2') + ' m' : 'the near limit' }}, in the middle.
+      </p>
+      <p class="guidance-why">
+        The nearest the range in focus reaches: it should still be within {{
+        optics.limitPx }} px of blur. The distance comes from the target's
+        markers.
+      </p>
+      <div class="readout" *ngIf="middle as m">
+        <div>
+          <span class="value">{{ m.distanceM | number: '1.2-2' }} m</span>
+          <span class="label">away</span>
+        </div>
+        <div>
+          <span
+            class="value"
+            [class.ok]="m.blurPx !== null && m.blurPx <= optics.limitPx"
+          >
+            {{ m.blurPx !== null ? (m.blurPx | number: '1.2-2') + ' px' : '–' }}
+          </span>
+          <span class="label">blur, against {{ optics.limitPx }} px</span>
+        </div>
+      </div>
+      <div class="row">
+        <span class="spacer"></span>
+        <button
+          type="button"
+          class="primary"
+          (click)="recordNear()"
+          [disabled]="!middle?.blurPx"
+        >
+          Record it: next
+        </button>
+      </div>
+    </ng-container>
+
+    <ng-container *ngIf="step === 'lock'">
+      <p
+        class="guidance"
+        [class.ok]="saved || (lockedBlur !== null && lockedOk)"
+        [class.warn]="lockedBlur !== null && !lockedOk"
+      >
+        {{ saved ? 'Saved. Finish, glue it if you haven\'t, then calibrate.' :
+        lockedBlur === null ? 'Lock the lens: tighten its lock ring, or glue
+        it.' : lockedOk ? 'Still in focus.' : 'Locking moved the focus: loosen
+        it, focus again, and lock it again.' }}
+      </p>
+      <p class="guidance-why">
+        Locking often turns the lens a little. Leave the target in the middle
+        where it was, and measure again.
+      </p>
+      <div class="readout">
+        <div>
+          <span class="value">
+            {{ focusedBlur !== null ? (focusedBlur | number: '1.2-2') + ' px' :
+            '–' }}
+          </span>
+          <span class="label">when focused</span>
+        </div>
+        <div>
+          <span class="value" [class.ok]="lockedOk">
+            {{ lockedBlur !== null ? (lockedBlur | number: '1.2-2') + ' px' :
+            '–' }}
+          </span>
+          <span class="label">after locking</span>
+        </div>
+      </div>
+      <div class="row">
+        <button
+          type="button"
+          (click)="recordLocked()"
+          [disabled]="!middle?.blurPx"
+        >
+          I've locked it: measure
+        </button>
+        <span class="spacer"></span>
+        <button
+          type="button"
+          class="primary"
+          (click)="save()"
+          [disabled]="calibration.busy || !lockedOk || saved"
+        >
+          Save for camera {{ status.camera }}
+        </button>
+      </div>
+    </ng-container>
+    <p class="warn" *ngIf="calibration.error || status.error">
+      {{ calibration.error || status.error }}
+    </p>
+  </section>
+
+  <section class="card focus-side" *ngIf="session as session">
+    <ng-container *ngIf="step === 'lens'">
+      <lens-card [session]="session"></lens-card>
+      <ng-container *ngIf="chart as c">
+        <h3>Blur against distance</h3>
+        <svg
+          class="dof-chart"
+          viewBox="0 0 300 130"
+          role="img"
+          aria-label="Defocus blur against distance, the blur allowed, and the range in focus"
+        >
+          <rect
+            *ngIf="c.band"
+            class="band"
+            [attr.x]="c.band.x"
+            y="10"
+            [attr.width]="c.band.width"
+            height="100"
+          ></rect>
+          <line
+            *ngFor="let t of c.ticks"
+            class="grid"
+            [attr.x1]="t.x"
+            [attr.x2]="t.x"
+            y1="10"
+            y2="110"
+          ></line>
+          <text
+            *ngFor="let t of c.ticks"
+            class="tick"
+            [attr.x]="t.x"
+            y="124"
+            text-anchor="middle"
+          >
+            {{ t.label }}
+          </text>
+          <line
+            class="limit"
+            x1="0"
+            x2="300"
+            [attr.y1]="c.limitY"
+            [attr.y2]="c.limitY"
+          ></line>
+          <path class="curve" [attr.d]="c.curve"></path>
+          <circle
+            *ngIf="c.targetX !== null"
+            class="target"
+            [attr.cx]="c.targetX"
+            cy="110"
+            r="4"
+          ></circle>
+        </svg>
+        <p class="source">
+          The line is the blur at each distance, focused as set; the green band
+          is within the {{ optics.limitPx }} px allowed (dashed). The dot is
+          where to put the target.
+        </p>
+      </ng-container>
+    </ng-container>
+
+    <ng-container *ngIf="step === 'print' && print as p">
+      <h2>The target</h2>
+      <p>
+        Print a sheet at 100% (Actual size), not Fit to page. One will do; the
+        parallel check is quicker with five.
+      </p>
+      <div class="row">
+        <a
+          *ngFor="let n of sheets"
+          [href]="'/calibration/focus_target_' + n + '.svg'"
+          target="_blank"
+        >
+          Sheet {{ n }}
+        </a>
+      </div>
+      <h3>What you measured, between the ticks</h3>
+      <div class="row print-form">
+        <label>
+          A, across, mm
+          <input type="number" step="0.05" [(ngModel)]="printA" />
+        </label>
+        <label>
+          B, down, mm
+          <input type="number" step="0.05" [(ngModel)]="printB" />
+        </label>
+        <button
+          type="button"
+          (click)="setPrint()"
+          [disabled]="calibration.busy"
+        >
+          Set
+        </button>
+      </div>
+      <p class="source">
+        Each should read 150.0 mm. Measure between the fine ticks, not to the
+        black, since ink spreads; across and down both, since printers often
+        scale them differently. A ruler is good to about a third of a percent,
+        calipers to a thirtieth. As kept: {{ session.printAcross * 100 | number:
+        '1.2-2' }}% across, {{ session.printDown * 100 | number: '1.2-2' }}%
+        down.
+      </p>
+    </ng-container>
+
+    <ng-container *ngIf="step === 'focus'">
+      <h3>The last 20 seconds</h3>
+      <svg
+        class="trace-chart"
+        viewBox="0 0 300 80"
+        role="img"
+        aria-label="The middle target's blur over the last 20 seconds, with the best and the limit"
+      >
+        <line
+          class="limit"
+          x1="0"
+          x2="300"
+          [attr.y1]="traceChart.limitY"
+          [attr.y2]="traceChart.limitY"
+        ></line>
+        <line
+          *ngIf="traceChart.bestY !== null"
+          class="best"
+          x1="0"
+          x2="300"
+          [attr.y1]="traceChart.bestY"
+          [attr.y2]="traceChart.bestY"
+        ></line>
+        <polyline class="curve" [attr.points]="traceChart.points"></polyline>
+      </svg>
+      <p class="source">
+        Blur, the best so far (green), and the {{ optics.limitPx }} px allowed
+        (dashed).
+      </p>
+      <h3>How it's measured</h3>
+      <p class="source">
+        calibration_server finds each target by its markers, which give its
+        distance, then the star's centre from where its spoke edges meet. Around
+        rings closing in on that centre it measures the spokes' contrast, and
+        fits the blur of a defocus disk to it: the blur is the disk's diameter.
+        The circle drawn on the star is where the contrast first reaches
+        nothing.
+      </p>
+    </ng-container>
+
+    <ng-container *ngIf="step === 'parallel'">
+      <h3>Each target</h3>
+      <div class="focus-grid">
+        <div
+          *ngFor="let place of ['top left', 'top right', 'middle', 'bottom left', 'bottom right']"
+          [class]="'place ' + place.replace(' ', '-')"
+        >
+          <b>{{ place }}</b>
+          <ng-container *ngFor="let t of targets">
+            <ng-container *ngIf="t.place === place">
+              <span class="blur">
+                {{ t.target.blurPx !== null ? (t.target.blurPx | number:
+                '1.2-2') + ' px' : '–' }}
+              </span>
+              <span class="source">
+                {{ t.target.distanceM | number: '1.2-2' }} m, {{
+                t.target.tiltDeg | number: '1.0-0' }}° from square
+              </span>
+              <span class="set" *ngFor="let s of t.set">{{ s }}</span>
+            </ng-container>
+          </ng-container>
+        </div>
+      </div>
+      <p class="source">
+        On a flat wall, square to the camera, as far away as the focus target:
+        one in the middle, one toward each corner of the picture. Five sheets,
+        or one moved from corner to corner: each corner keeps its last reading.
+      </p>
+    </ng-container>
+
+    <ng-container *ngIf="step === 'near'">
+      <h3>Why</h3>
+      <p class="source">
+        Focus was set at one distance. This checks the range in focus really
+        reaches as near as the numbers say, which is how near the Calibrate tab
+        will let the board come.
+      </p>
+    </ng-container>
+
+    <ng-container *ngIf="step === 'lock'">
+      <h3>What's kept</h3>
+      <p class="source">
+        Where it was focused, the blur allowed, and the blur at the middle, the
+        corners, the near limit, and after locking, with the date, for this
+        camera.
+      </p>
+      <dl *ngIf="session.focus as f">
+        <dt>Last kept</dt>
+        <dd>{{ when(f.realtimeNs) }}</dd>
+        <dt>Focused at</dt>
+        <dd>{{ f.focusM > 0 ? (f.focusM | number: '1.2-2') + ' m' : '∞' }}</dd>
+        <dt>Blur, middle, after locking</dt>
+        <dd>
+          {{ f.lockedBlurPx | number: '1.2-2' }} px of {{ f.blurLimitPx }}
+        </dd>
+      </dl>
+    </ng-container>
+  </section>
+</div>

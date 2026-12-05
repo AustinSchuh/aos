@@ -921,3 +921,193 @@ distortion-map canvas {
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
+
+/* The Focus tab: its steps down the side, the camera and the step's words, and its panel. */
+main.focus {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px;
+}
+
+.focus-layout {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1.3fr) minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+
+@media (max-width: 1100px) {
+  .focus-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.focus-rail {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: step;
+}
+
+.focus-rail li {
+  counter-increment: step;
+}
+
+.focus-rail button {
+  display: grid;
+  gap: 2px;
+  width: 100%;
+  text-align: left;
+  font:
+    500 13px system-ui,
+    sans-serif;
+  color: var(--muted);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 10px;
+  cursor: pointer;
+}
+
+.focus-rail button::before {
+  content: counter(step) ". ";
+}
+
+.focus-rail button small {
+  font-weight: 400;
+}
+
+.focus-rail button.on {
+  color: var(--text);
+  border-color: var(--accent);
+}
+
+.focus-rail button.done {
+  border-color: var(--ok);
+}
+
+.focus-rail button.done small::before {
+  content: "✓ ";
+  color: var(--ok);
+}
+
+main.focus .focus-live camera-tile {
+  border: 4px solid var(--line);
+  border-radius: 10px;
+  transition: border-color 0.3s;
+}
+
+main.focus .focus-live camera-tile.still {
+  border-color: var(--ok);
+}
+
+.guidance.warn {
+  color: var(--warn);
+}
+
+.readout .value.ok {
+  color: var(--ok);
+}
+
+.dof-chart,
+.trace-chart {
+  width: 100%;
+  display: block;
+}
+
+.dof-chart .band {
+  fill: rgb(60 207 110 / 0.18);
+}
+
+.dof-chart .grid {
+  stroke: var(--line);
+  stroke-width: 0.5;
+}
+
+.dof-chart .tick {
+  fill: var(--muted);
+  font:
+    8px ui-monospace,
+    monospace;
+}
+
+.dof-chart .limit,
+.trace-chart .limit {
+  stroke: var(--warn);
+  stroke-width: 1;
+  stroke-dasharray: 4 3;
+}
+
+.trace-chart .best {
+  stroke: var(--ok);
+  stroke-width: 1;
+}
+
+.dof-chart .curve,
+.trace-chart .curve {
+  fill: none;
+  stroke: var(--text);
+  stroke-width: 1.5;
+}
+
+.dof-chart .target {
+  fill: var(--corners-posed);
+}
+
+.focus-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  grid-template-areas:
+    "tl . tr"
+    ". m ."
+    "bl . br";
+  gap: 6px;
+}
+
+.focus-grid .place {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 6px;
+  font-size: 12px;
+  min-width: 0;
+}
+
+.focus-grid .place.top-left {
+  grid-area: tl;
+}
+
+.focus-grid .place.top-right {
+  grid-area: tr;
+}
+
+.focus-grid .place.middle {
+  grid-area: m;
+}
+
+.focus-grid .place.bottom-left {
+  grid-area: bl;
+}
+
+.focus-grid .place.bottom-right {
+  grid-area: br;
+}
+
+.focus-grid .blur {
+  font:
+    600 18px ui-monospace,
+    monospace;
+}
+
+.focus-grid .set {
+  color: var(--warn);
+}
+
+.print-form input[type="number"] {
+  width: 6em;
+}

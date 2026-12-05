@@ -1,0 +1,105 @@
+<section class="card calibrate-lens" *ngIf="lens as lens">
+  <h2>Lens</h2>
+  <p class="source">
+    The lens is sharp only over a range of distances, from where it's focused
+    and how much blur is allowed. Focused at its hyperfocal distance, that's
+    from half of it to infinity, the most distant things carrying the blur
+    allowed: what to do unless there's a reason not to.
+  </p>
+  <div class="row lens-form">
+    <label>
+      Sensor
+      <select [ngModel]="lens.sensor" (ngModelChange)="chooseSensor($event)">
+        <option *ngFor="let s of sensors" [ngValue]="s.name">
+          {{ s.name }} ({{ s.width }}×{{ s.height }}, {{ s.pitchUm }} µm)
+        </option>
+        <option [ngValue]="''">Other</option>
+      </select>
+    </label>
+    <label>
+      Pixel, µm
+      <input type="number" step="0.01" [(ngModel)]="lens.pixelPitchUm" />
+    </label>
+    <label>
+      Focal length, mm
+      <input type="number" step="0.1" [(ngModel)]="lens.focalLengthMm" />
+    </label>
+    <label>
+      f-number
+      <input type="number" step="0.1" [(ngModel)]="lens.fNumber" />
+    </label>
+    <label>
+      Blur allowed, px
+      <input type="number" step="0.5" [(ngModel)]="lens.blurPx" />
+    </label>
+  </div>
+  <div class="row lens-focus">
+    <label>
+      Focused at
+      <select [(ngModel)]="focusChoice">
+        <option value="hyperfocal">
+          The hyperfocal distance{{ hyperfocal !== null ? ', ' + (hyperfocal |
+          number: '1.2-2') + ' m' : '' }} (recommended)
+        </option>
+        <option value="infinity">Infinity</option>
+        <option value="distance">A distance</option>
+      </select>
+    </label>
+    <label *ngIf="focusChoice === 'distance'">
+      m
+      <input type="number" step="0.1" [(ngModel)]="lens.focusM" />
+    </label>
+    <button
+      type="button"
+      (click)="setLens()"
+      [disabled]="calibration.busy || !lensValid"
+    >
+      Set
+    </button>
+  </div>
+  <p class="source" *ngIf="pitchNote">{{ pitchNote }}</p>
+  <p class="source" *ngIf="focusChoice === 'infinity'">
+    To focus at infinity, focus on a target 4 hyperfocal distances away, which
+    leaves infinity a quarter of the blur allowed. A letter sheet is too small
+    there: it needs one about 0.9 m across.
+  </p>
+  <dl *ngIf="optics as o">
+    <dt>In focus</dt>
+    <dd>
+      {{ o.inFocusM !== null ? (o.inFocusM | number: '1.2-2') + ' m to ' +
+      (o.inFocusFarM !== null ? (o.inFocusFarM | number: '1.2-2') + ' m' : '∞')
+      : '–' }}
+    </dd>
+    <dt>Hyperfocal distance</dt>
+    <dd>
+      {{ o.hyperfocalM !== null ? (o.hyperfocalM | number: '1.2-2') + ' m' : '–'
+      }}
+    </dd>
+    <dt *ngIf="session.board">The board at the near limit</dt>
+    <dd *ngIf="session.board">
+      {{ o.fill !== null ? (100 * o.fill | number: '1.0-0') + '% of the width' :
+      '–' }}
+    </dd>
+    <dt>Field of view, as measured</dt>
+    <dd>
+      {{ o.measuredFovDeg !== null ? (o.measuredFovDeg | number: '1.0-0') + '°
+      across, ' + (o.measuredDiagonalDeg | number: '1.0-0') + '° corner to
+      corner' : '–' }}
+      <span class="source" *ngIf="o.pinholeFovDeg !== null">
+        ({{ o.pinholeFovDeg | number: '1.0-0' }}° across without distortion)
+      </span>
+    </dd>
+    <dt>Focal length, as measured</dt>
+    <dd>
+      {{ o.measuredMm !== null ? (o.measuredMm | number: '1.2-2') + ' mm' : '–'
+      }}
+      <span class="source" *ngIf="o.measuredPx !== null">
+        ({{ o.measuredPx | number: '1.0-0' }} px)
+      </span>
+    </dd>
+  </dl>
+  <p class="source">
+    Blur is the circle of confusion, in pixels: more lets things come nearer,
+    and blurs them more.
+  </p>
+</section>

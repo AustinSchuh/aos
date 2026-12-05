@@ -492,6 +492,99 @@ test("the robot's own settings download to check in, or go back to constants.jso
   );
 });
 
+test("focusing: lens, print, the blur and the best, the corners, cancel", async () => {
+  await tab("Focus");
+  await page.waitFor(
+    `[...document.querySelectorAll('.focus-start option')].length === 2`,
+    {what: "the cameras to pick from"},
+  );
+  await page.evaluate(`(() => {
+    const select = document.querySelector('.focus-start select');
+    select.selectedIndex = 1;
+    select.dispatchEvent(new Event('change'));
+  })()`);
+  await page.clickButton("Start focusing");
+  await page.waitFor(
+    `document.querySelector('.focus-live h2')?.textContent.trim() === 'Focusing camera 2'`,
+    {what: "the focus session", timeoutMs: 20000},
+  );
+
+  // The lens: 3 mm at f/1.1 on the OV2311's 3 um pixels, 2 px of blur
+  // allowed, focused at its hyperfocal distance: put the target 1.37 m away.
+  const lensInput = (n) => `.lens-form label:nth-child(${n}) input`;
+  await page.waitFor(`document.querySelector('${lensInput(3)}') !== null`, {
+    what: "the lens card",
+  });
+  await page.setInput(lensInput(3), "3");
+  await page.setInput(lensInput(4), "1.1");
+  await page.evaluate(`document.querySelector('.lens-focus button').click()`);
+  await page.waitFor(
+    `/Put the target 1\\.37 m from the camera/.test(document.querySelector('.focus-live .guidance')?.textContent ?? '')`,
+    {what: "where to put the target"},
+  );
+  await page.waitFor(`document.querySelector('.dof-chart path') !== null`, {
+    what: "the blur against distance",
+  });
+  await screenshot("focus-lens");
+
+  // The print, measured.
+  await page.clickButton("Next: print and measure");
+  await page.setInput(".print-form label:nth-child(1) input", "149.4");
+  await page.setInput(".print-form label:nth-child(2) input", "150.3");
+  await page.waitFor(
+    `/Stretched 0\\.6%/.test(document.querySelector('.focus-live .guidance')?.textContent ?? '')`,
+    {what: "the print's check"},
+  );
+  await page.evaluate(`document.querySelector('.print-form button').click()`);
+  assert.ok(
+    await page.evaluate(
+      `[...document.querySelectorAll('.focus-side a')].some((a) => a.getAttribute('href') === '/calibration/focus_target_1.svg')`,
+    ),
+  );
+  const sheet = await page.evaluate(`(async () => {
+    const response = await fetch('/calibration/focus_target_1.svg');
+    return {status: response.status, text: await response.text()};
+  })()`);
+  assert.equal(sheet.status, 200);
+  assert.match(sheet.text, /Print at 100%/);
+
+  // Focusing: the simulated lens goes in and out of focus; the blur and the
+  // best so far are measured from the middle target.
+  await page.clickButton("Next: focus");
+  await page.waitFor(
+    `(() => {
+      const v = [...document.querySelectorAll('.focus-live .readout .value')].map((e) => e.textContent.trim());
+      return /^[\\d.]+ px$/.test(v[0]) && /^[\\d.]+ px$/.test(v[1]);
+    })()`,
+    {what: "the blur, and the best so far", timeoutMs: 20000},
+  );
+  await page.waitFor(
+    `document.querySelector('.trace-chart polyline')?.getAttribute('points')?.split(' ').length > 15`,
+    {what: "a few seconds of the trace", timeoutMs: 30000},
+  );
+  await screenshot("focusing");
+
+  // The corners, compared side against side.
+  await tab("Focus");
+  await page.evaluate(
+    `[...document.querySelectorAll('.focus-rail button')][3].click()`,
+  );
+  await page.waitFor(
+    `(() => {
+      const v = [...document.querySelectorAll('.focus-live .readout .value')].map((e) => e.textContent.trim());
+      return /^\\d+%$/.test(v[0]) && /^\\d+%$/.test(v[1]);
+    })()`,
+    {what: "the sides compared", timeoutMs: 20000},
+  );
+  await screenshot("focus-parallel");
+
+  await page.clickButton("Cancel");
+  await page.waitFor(`document.querySelector('.focus-start') !== null`, {
+    what: "the session to end",
+    timeoutMs: 20000,
+  });
+});
+
 test("calibrating: start, captures, export, download, cancel", async () => {
   await tab("Calibrate");
   await page.waitFor(
@@ -538,8 +631,8 @@ test("calibrating: start, captures, export, download, cancel", async () => {
   );
 
   // The lens: the sensor is known by the image's size, 1600x1304 an OV2311's
-  // with its own 3 um pixels.  A 3 mm lens at f/8 is in focus from 0.19 m, so
-  // the moving board stays capturable.
+  // with its own 3 um pixels.  A 3 mm lens at f/8, focused at its hyperfocal
+  // distance, is in focus from 0.10 m, so the moving board stays capturable.
   assert.equal(
     await page.waitFor(
       `document.querySelector('.lens-form select')?.selectedOptions[0]?.textContent.trim() || null`,
@@ -550,13 +643,13 @@ test("calibrating: start, captures, export, download, cancel", async () => {
   const lensInput = (n) => `.lens-form label:nth-child(${n}) input`;
   await page.setInput(lensInput(3), "3");
   await page.setInput(lensInput(4), "8");
-  await page.evaluate(`document.querySelector('.lens-form button').click()`);
+  await page.evaluate(`document.querySelector('.lens-focus button').click()`);
   await page.waitFor(
-    `[...document.querySelectorAll('.calibrate-lens dd')].some((d) => /^0\\.19 m to ∞$/.test(d.textContent.trim()))`,
+    `[...document.querySelectorAll('.calibrate-lens dd')].some((d) => /^0\\.10 m to ∞$/.test(d.textContent.trim()))`,
     {what: "the distance in focus"},
   );
   await page.waitFor(
-    `/in focus\\s+0\\.2 m to\\s+∞/.test(document.querySelector('.readout')?.textContent ?? '')`,
+    `/in focus\\s+0\\.1 m to\\s+∞/.test(document.querySelector('.readout')?.textContent ?? '')`,
     {what: "the live distance in focus"},
   );
 
