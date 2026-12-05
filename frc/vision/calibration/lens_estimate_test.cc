@@ -1,0 +1,242 @@
+#include "frc/vision/calibration/lens_estimate.h"
+
+#include <cmath>
+#include <numbers>
+#include <random>
+
+#include "Eigen/Geometry"
+#include "gtest/gtest.h"
+#include "opencv2/calib3d.hpp"
+
+namespace frc::vision::testing {
+namespace {
+
+const cv::Size kSize(1456, 1088);
+
+CameraLens Pinhole(double f) {
+  return CameraLens{.camera_matrix = (cv::Mat_<double>(3, 3) << f, 0, 728, 0, f,
+                                      544, 0, 0, 1),
+                    .dist_coeffs = cv::Mat::zeros(5, 1, CV_64F),
+                    .kannala_brandt = false};
+}
+
+// The test robot's camera, near enough: 74 degrees across, a little barrel.
+CameraLens Truth() {
+  return CameraLens{
+      .camera_matrix =
+          (cv::Mat_<double>(3, 3) << 957.5, 0, 706.7, 0, 957.4, 520.6, 0, 0, 1),
+      .dist_coeffs = (cv::Mat_<double>(4, 1) << 0.508, 0.048, -0.168, 0.208),
+      .kannala_brandt = true};
+}
+
+// The board at `pixel`, `distance` away, turned about the camera's x and y.
+std::pair<cv::Vec3d, cv::Vec3d> PoseAt(const CameraLens &lens,
+                                       const BoardSpec &board,
+                                       cv::Point2d pixel, double distance,
+                                       double ax, double ay) {
+  const std::vector<cv::Point2f> undistorted =
+      lens.Undistort({cv::Point2f(pixel)});
+  const cv::Mat &k = lens.camera_matrix;
+  const Eigen::Vector3d ray =
+      Eigen::Vector3d(
+          (undistorted[0].x - k.at<double>(0, 2)) / k.at<double>(0, 0),
+          (undistorted[0].y - k.at<double>(1, 2)) / k.at<double>(1, 1), 1)
+          .normalized();
+  const Eigen::Matrix3d R = (Eigen::AngleAxisd(ax, Eigen::Vector3d::UnitX()) *
+                             Eigen::AngleAxisd(ay, Eigen::Vector3d::UnitY()))
+                                .toRotationMatrix();
+  const Eigen::Vector3d centre(board.squares_x * board.square_length / 2,
+                               board.squares_y * board.square_length / 2, 0);
+  const Eigen::Vector3d t = distance * ray - R * centre;
+  const Eigen::AngleAxisd aa(R);
+  const Eigen::Vector3d r = aa.angle() * aa.axis();
+  return {cv::Vec3d(r.x(), r.y(), r.z()), cv::Vec3d(t.x(), t.y(), t.z())};
+}
+
+// The corners `lens` sees at the pose, with noise; only those in the image.
+struct Seen {
+  std::vector<cv::Point3f> object;
+  std::vector<cv::Point2f> image;
+};
+Seen See(const CameraLens &lens, const BoardSpec &board,
+         const std::pair<cv::Vec3d, cv::Vec3d> &pose, std::mt19937 *random) {
+  const std::vector<cv::Point3f> corners = BoardCorners(board);
+  const std::vector<cv::Point2f> projected =
+      lens.Project(corners, pose.first, pose.second);
+  std::normal_distribution<float> noise(0, 0.25);
+  Seen seen;
+  for (size_t i = 0; i < corners.size(); ++i) {
+    const cv::Point2f p = projected[i];
+    if (p.x < 5 || p.y < 5 || p.x > kSize.width - 5 || p.y > kSize.height - 5)
+      continue;
+    seen.object.push_back(corners[i]);
+    seen.image.push_back(p + cv::Point2f(noise(*random), noise(*random)));
+  }
+  return seen;
+}
+
+// How far the true rays through a grid land from where `lens` puts them.
+double MeanError(const CameraLens &lens) {
+  const CameraLens truth = Truth();
+  double total = 0;
+  int n = 0;
+  for (int y = 0; y < 18; ++y) {
+    for (int x = 0; x < 24; ++x) {
+      const cv::Point2f pixel((x + 0.5f) * kSize.width / 24,
+                              (y + 0.5f) * kSize.height / 18);
+      const cv::Point2f u = truth.Undistort({pixel})[0];
+      const cv::Mat &k = truth.camera_matrix;
+      const cv::Point3f ray((u.x - k.at<double>(0, 2)) / k.at<double>(0, 0),
+                            (u.y - k.at<double>(1, 2)) / k.at<double>(1, 1), 1);
+      const cv::Point2f p = lens.Project({ray}, cv::Vec3d(), cv::Vec3d())[0];
+      total += cv::norm(p - pixel);
+      ++n;
+    }
+  }
+  return total / n;
+}
+
+TEST(LensEstimateTest, APinholeIsTansSeriesNotZero) {
+  const LensEstimate::Parameters p = KannalaBrandtFit(Pinhole(1000), kSize);
+  EXPECT_NEAR(p[0], 1000, 1e-9);
+  EXPECT_NEAR(p[2], 728, 1e-9);
+  // As a fisheye, it lands where the pinhole does.
+  const CameraLens fisheye{
+      .camera_matrix = Pinhole(1000).camera_matrix,
+      .dist_coeffs = (cv::Mat_<double>(4, 1) << p[4], p[5], p[6], p[7]),
+      .kannala_brandt = true};
+  const std::vector<cv::Point3f> points = {{0.7, 0.5, 1}, {-0.3, 0.2, 1}};
+  const std::vector<cv::Point2f> a = Pinhole(1000).Project(points, {}, {});
+  const std::vector<cv::Point2f> b = fisheye.Project(points, {}, {});
+  for (size_t i = 0; i < a.size(); ++i) {
+    EXPECT_LT(cv::norm(a[i] - b[i]), 0.05) << i;
+  }
+  EXPECT_NEAR(p[4], 1.0 / 3, 0.02);
+}
+
+TEST(LensEstimateTest, FromAGuessItFindsTheLensAndHowWellItKnowsIt) {
+  const BoardSpec board;
+  std::mt19937 random(7);
+  std::uniform_real_distribution<double> u(0, 1);
+  // 60 degrees across: what calibration_server guesses with no calibration.
+  LensEstimate estimate(Pinhole(kSize.width * 0.87), kSize);
+  const double guessed = estimate.MeanUncertainty();
+  EXPECT_GT(guessed, 50);
+  double last = guessed;
+  for (int i = 0; i < 30; ++i) {
+    const auto pose = PoseAt(Truth(), board,
+                             {(0.15 + 0.7 * u(random)) * kSize.width,
+                              (0.15 + 0.7 * u(random)) * kSize.height},
+                             0.7 + u(random), (u(random) - 0.5) * 1.2,
+                             (u(random) - 0.5) * 1.2);
+    const Seen seen = See(Truth(), board, pose, &random);
+    if (seen.object.size() < 15) continue;
+    ASSERT_TRUE(estimate.Add(seen.object, seen.image));
+    // More views, never less known.
+    EXPECT_LE(estimate.MeanUncertainty(), last * 1.0001) << i;
+    last = estimate.MeanUncertainty();
+  }
+  EXPECT_GT(estimate.views(), 20);
+  EXPECT_NEAR(estimate.parameters()[0], 957.5, 957.5 * 0.005);
+  EXPECT_NEAR(estimate.parameters()[1], 957.4, 957.4 * 0.005);
+  // The prediction is the error to expect: the same size, give or take.
+  const double error = MeanError(estimate.lens());
+  EXPECT_LT(error, 0.5);
+  EXPECT_LT(error, 3 * estimate.MeanUncertainty());
+  EXPECT_GT(error, estimate.MeanUncertainty() / 6);
+}
+
+TEST(LensEstimateTest, AViewWhereNoneHaveBeenIsWorthMore) {
+  const BoardSpec board;
+  std::mt19937 random(3);
+  LensEstimate estimate(Pinhole(kSize.width * 0.87), kSize);
+  // Tilted every way, but always in the middle.
+  for (double ax : {-0.5, 0.0, 0.5}) {
+    for (double ay : {-0.5, 0.0, 0.5}) {
+      const Seen seen =
+          See(Truth(), board, PoseAt(Truth(), board, {728, 544}, 1.0, ax, ay),
+              &random);
+      ASSERT_TRUE(estimate.Add(seen.object, seen.image));
+    }
+  }
+  const auto middle = PoseAt(Truth(), board, {728, 544}, 1.0, 0.3, 0.2);
+  const auto corner = PoseAt(Truth(), board, {250, 200}, 1.0, 0.3, 0.2);
+  const std::vector<cv::Point3f> corners = BoardCorners(board);
+  EXPECT_GT(estimate.Gain(corners, corner.first, corner.second),
+            2 * estimate.Gain(corners, middle.first, middle.second));
+
+  // And the corners of the image are where it's least sure.
+  const std::vector<double> map = estimate.UncertaintyMap();
+  const int gx = estimate.options().grid_x, gy = estimate.options().grid_y;
+  EXPECT_GT(map[0], 3 * map[(gy / 2) * gx + gx / 2]);
+
+  // So that's where it asks for the board.
+  std::mt19937 targets(1);
+  const std::optional<BoardTarget> target =
+      NextTarget(estimate, board, {}, 200, &targets);
+  ASSERT_TRUE(target.has_value());
+  cv::Point2f centre(0, 0);
+  for (const cv::Point2f &p : target->outline) centre += p * 0.25f;
+  EXPECT_GT(cv::norm(centre - cv::Point2f(728, 544)), 0.2 * kSize.width);
+  for (const cv::Point2f &p : target->outline) {
+    EXPECT_GT(p.x, 0);
+    EXPECT_GT(p.y, 0);
+    EXPECT_LT(p.x, kSize.width);
+    EXPECT_LT(p.y, kSize.height);
+  }
+
+  // Not near a target skipped.
+  std::mt19937 again(1);
+  const std::optional<BoardTarget> other =
+      NextTarget(estimate, board, {centre}, 200, &again);
+  ASSERT_TRUE(other.has_value());
+  cv::Point2f other_centre(0, 0);
+  for (const cv::Point2f &p : other->outline) other_centre += p * 0.25f;
+  EXPECT_GT(cv::norm(other_centre - centre), 0.15 * kSize.width);
+}
+
+TEST(LensEstimateTest, UndoingAViewUndoesItsPull) {
+  const BoardSpec board;
+  std::mt19937 random(5);
+  LensEstimate estimate(Pinhole(kSize.width * 0.87), kSize);
+  for (const cv::Point2d pixel :
+       {cv::Point2d(400, 300), cv::Point2d(1000, 300), cv::Point2d(400, 800),
+        cv::Point2d(1000, 800), cv::Point2d(728, 544)}) {
+    const Seen seen = See(
+        Truth(), board, PoseAt(Truth(), board, pixel, 1.0, 0.4, -0.3), &random);
+    ASSERT_TRUE(estimate.Add(seen.object, seen.image));
+  }
+  const LensEstimate::Parameters before = estimate.parameters();
+  const double uncertainty = estimate.MeanUncertainty();
+  const Seen extra =
+      See(Truth(), board, PoseAt(Truth(), board, {300, 700}, 0.8, -0.5, 0.4),
+          &random);
+  ASSERT_TRUE(estimate.Add(extra.object, extra.image));
+  EXPECT_LT(estimate.MeanUncertainty(), uncertainty);
+  estimate.RemoveLast();
+  EXPECT_EQ(estimate.views(), 5);
+  EXPECT_NEAR(estimate.MeanUncertainty(), uncertainty, uncertainty * 1e-3);
+  for (int i = 0; i < 8; ++i) {
+    EXPECT_NEAR(estimate.parameters()[i], before[i],
+                1e-4 * (1 + std::abs(before[i])))
+        << i;
+  }
+}
+
+TEST(LensEstimateTest, OverlapOfOutlines) {
+  const std::array<cv::Point2f, 4> a = {cv::Point2f(0, 0), cv::Point2f(10, 0),
+                                        cv::Point2f(10, 10),
+                                        cv::Point2f(0, 10)};
+  const std::array<cv::Point2f, 4> b = {cv::Point2f(5, 0), cv::Point2f(15, 0),
+                                        cv::Point2f(15, 10),
+                                        cv::Point2f(5, 10)};
+  const std::array<cv::Point2f, 4> far = {
+      cv::Point2f(50, 50), cv::Point2f(60, 50), cv::Point2f(60, 60),
+      cv::Point2f(50, 60)};
+  EXPECT_NEAR(IntersectionOverUnion(a, a), 1.0, 1e-6);
+  EXPECT_NEAR(IntersectionOverUnion(a, b), 50.0 / 150.0, 1e-6);
+  EXPECT_NEAR(IntersectionOverUnion(a, far), 0.0, 1e-6);
+}
+
+}  // namespace
+}  // namespace frc::vision::testing

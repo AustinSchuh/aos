@@ -72,6 +72,33 @@ cc_test(
 )
 
 cc_library(
+    name = "lens_estimate",
+    srcs = ["lens_estimate.cc"],
+    hdrs = ["lens_estimate.h"],
+    target_compatible_with = ["@platforms//os:linux"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//frc/vision/util:charuco_board",
+        "//frc/vision/util:vision_util_lib",
+        "//third_party:opencv",
+        "@com_google_absl//absl/log:absl_check",
+        "@eigen",
+    ],
+)
+
+cc_test(
+    name = "lens_estimate_test",
+    srcs = ["lens_estimate_test.cc"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":lens_estimate",
+        "//aos/testing:googletest",
+        "//third_party:opencv",
+        "@eigen",
+    ],
+)
+
+cc_library(
     name = "intrinsics_solver",
     srcs = ["intrinsics_solver.cc"],
     hdrs = ["intrinsics_solver.h"],
