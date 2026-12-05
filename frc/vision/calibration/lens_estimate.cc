@@ -170,6 +170,25 @@ bool LensEstimate::Add(const std::vector<cv::Point3f> &object,
   return true;
 }
 
+void LensEstimate::Reset(
+    const std::vector<
+        std::pair<std::vector<cv::Point3f>, std::vector<cv::Point2f>>> &views,
+    const CameraLens &seed) {
+  views_.clear();
+  parameters_ = KannalaBrandtFit(seed, image_size_);
+  for (const auto &[object, image] : views) {
+    const std::optional<std::pair<cv::Vec3d, cv::Vec3d>> pose =
+        Pose(object, image);
+    if (!pose.has_value()) continue;
+    views_.push_back(
+        View{.object = ToDouble(object),
+             .image = std::vector<cv::Point2d>(image.begin(), image.end()),
+             .rvec = pose->first,
+             .tvec = pose->second});
+  }
+  Solve();
+}
+
 void LensEstimate::RemoveLast() {
   if (views_.empty()) return;
   views_.pop_back();

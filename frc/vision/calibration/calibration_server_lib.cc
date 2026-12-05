@@ -59,106 +59,83 @@ calibration::DistortionModel DistortionModelOf(LensModel model) {
              : calibration::DistortionModel::OPENCV;
 }
 
-// The pose of `board`'s centre, for the capture gate, from its pose (rvec,
-// tvec), board to camera.
-Eigen::Affine3d CentrePose(const cv::Vec3d &rvec, const cv::Vec3d &tvec,
-                           const BoardSpec &board) {
-  const Eigen::Vector3d r(rvec[0], rvec[1], rvec[2]);
-  const double angle = r.norm();
-  return Eigen::Translation3d(tvec[0], tvec[1], tvec[2]) *
-         (angle > 0 ? Eigen::AngleAxisd(angle, r / angle)
-                    : Eigen::AngleAxisd::Identity()) *
-         Eigen::Translation3d(0.5 * board.squares_x * board.square_length,
-                              0.5 * board.squares_y * board.square_length, 0.0);
-}
+// The outline's line, a third of which camera_streamer draws: 6 pixels wide in
+// the image, as the page shows the video at about a third of its size.
+constexpr double kOutlineThickness = 18.0;
 
-// The colours of a board's x, y and normal axes, as Foxglove's RGBA.
-const std::array<std::vector<double>, 3> &AxisColors() {
-  static const std::array<std::vector<double>, 3> kColors = {
-      std::vector<double>{1.0, 0.25, 0.25, 1.0},
-      std::vector<double>{0.3, 1.0, 0.3, 1.0},
-      std::vector<double>{0.35, 0.6, 1.0, 1.0},
-  };
-  return kColors;
-}
+// The capture gate.  A frame is still when its corners moved less than this
+// many pixels since the frame before, and new when they moved more than this
+// from the last capture.
+constexpr double kStillPixels = 1.5;
+constexpr double kNewPixels = 30.0;
+// The least a still, new frame must shrink the mean uncertainty by to be
+// captured.  Low: more captures cost only time.
+constexpr double kMinGain = 0.005;
+// How much of the target the board must cover to be on it.
+constexpr double kOnTarget = 0.8;
+// The candidate poses a target is the best of.
+constexpr int kTargetCandidates = 100;
 
-// 6 pixels wide in the image: the page shows the video at about a third of its
-// size, and camera_streamer draws a line a third of its thickness.
-constexpr double kAxesThickness = 18.0;
+// The mean distance the corners two frames both found moved, in pixels;
+// infinity if they share fewer than half of `b`'s.
+double MeanMotion(const std::vector<int> &a_ids,
+                  const std::vector<cv::Point2f> &a_corners,
+                  const std::vector<int> &b_ids,
+                  const std::vector<cv::Point2f> &b_corners) {
+  std::map<int, cv::Point2f> a;
+  for (size_t i = 0; i < a_ids.size(); ++i) a.emplace(a_ids[i], a_corners[i]);
+  double total = 0.0;
+  size_t shared = 0;
+  for (size_t i = 0; i < b_ids.size(); ++i) {
+    const auto it = a.find(b_ids[i]);
+    if (it == a.end()) continue;
+    total += cv::norm(it->second - b_corners[i]);
+    ++shared;
+  }
+  if (shared == 0 || 2 * shared < b_ids.size()) {
+    return std::numeric_limits<double>::infinity();
+  }
+  return total / shared;
+}
 
 }  // namespace
 
-std::optional<std::array<std::array<cv::Point2f, 2>, 3>> BoardAxes(
-    const CameraLens &lens, const BoardSpec &board, const cv::Vec3d &rvec,
-    const cv::Vec3d &tvec) {
-  const double length =
-      0.5 * std::min(board.squares_x, board.squares_y) * board.square_length;
-  const cv::Vec3d centre(0.5 * board.squares_x * board.square_length,
-                         0.5 * board.squares_y * board.square_length, 0.0);
-  cv::Matx33d R;
-  cv::Rodrigues(rvec, R);
-  // The normal out of the face the camera sees, whichever way the board's z
-  // points.
-  const cv::Vec3d centre_camera = R * centre + tvec;
-  const double normal_sign =
-      (R * cv::Vec3d(0.0, 0.0, 1.0)).dot(centre_camera) < 0.0 ? 1.0 : -1.0;
-  std::vector<cv::Point3f> object = {cv::Point3f(centre)};
-  for (const cv::Vec3d &end :
-       {centre + cv::Vec3d(length, 0.0, 0.0),
-        centre + cv::Vec3d(0.0, length, 0.0),
-        centre + cv::Vec3d(0.0, 0.0, normal_sign * length)}) {
-    // Nothing behind the camera projects sensibly.
-    if ((R * end + tvec)[2] < 0.05) {
-      return std::nullopt;
-    }
-    object.push_back(cv::Point3f(end));
-  }
-  if (centre_camera[2] < 0.05) {
-    return std::nullopt;
-  }
-  const std::vector<cv::Point2f> image = lens.Project(object, rvec, tvec);
-  if (image.size() != object.size()) {
-    return std::nullopt;
-  }
-  std::array<std::array<cv::Point2f, 2>, 3> axes;
-  for (size_t i = 0; i < axes.size(); ++i) {
-    axes[i] = {image[0], image[i + 1]};
-  }
-  return axes;
-}
-
 flatbuffers::Offset<foxglove::ImageAnnotations> BuildCalibrationAnnotations(
     flatbuffers::FlatBufferBuilder *fbb, aos::monotonic_clock::time_point time,
-    const CharucoDetection &detection, const CameraLens &lens,
-    const BoardSpec &board,
-    const std::optional<std::pair<cv::Vec3d, cv::Vec3d>> &reference) {
+    const CharucoDetection &detection,
+    const std::optional<std::array<cv::Point2f, 4>> &target, bool on_target) {
   std::vector<flatbuffers::Offset<foxglove::PointsAnnotation>> annotations;
-  // The corners first: their timestamp is the overlay's.  Cyan, not green, so
-  // the y axis doesn't vanish along a row of them.
+  // The corners first: their timestamp is the overlay's.
   annotations.push_back(BuildPointsAnnotation(
       fbb, time, detection.corners,
       detection.pose_valid ? std::vector<double>{0.0, 0.85, 0.9, 1.0}
                            : std::vector<double>{1.0, 0.8, 0.0, 1.0},
       6.0, foxglove::PointsAnnotationType::POINTS));
-  const auto add_axes = [&](const cv::Vec3d &rvec, const cv::Vec3d &tvec,
-                            double alpha) {
-    const auto axes = BoardAxes(lens, board, rvec, tvec);
-    if (!axes.has_value()) {
-      return;
-    }
-    for (size_t i = 0; i < axes->size(); ++i) {
-      std::vector<double> color = AxisColors()[i];
-      color[3] = alpha;
+  if (target.has_value()) {
+    const std::vector<double> yellow = {1.0, 0.82, 0.4, 1.0};
+    if (on_target) {
       annotations.push_back(BuildPointsAnnotation(
-          fbb, time, {(*axes)[i][0], (*axes)[i][1]}, color, kAxesThickness,
-          foxglove::PointsAnnotationType::LINE_LIST));
+          fbb, time, std::vector<cv::Point2f>(target->begin(), target->end()),
+          yellow, kOutlineThickness,
+          foxglove::PointsAnnotationType::LINE_LOOP));
+    } else {
+      // Dashed: 24 pixels on, 16 off, along each side.
+      std::vector<cv::Point2f> dashes;
+      for (size_t i = 0; i < target->size(); ++i) {
+        const cv::Point2f from = (*target)[i];
+        const cv::Point2f to = (*target)[(i + 1) % target->size()];
+        const double length = cv::norm(to - from);
+        for (double d = 0; d < length; d += 40.0) {
+          dashes.push_back(from + (to - from) * static_cast<float>(d / length));
+          dashes.push_back(from + (to - from) *
+                                      static_cast<float>(
+                                          std::min(d + 24.0, length) / length));
+        }
+      }
+      annotations.push_back(
+          BuildPointsAnnotation(fbb, time, dashes, yellow, kOutlineThickness,
+                                foxglove::PointsAnnotationType::LINE_LIST));
     }
-  };
-  if (reference.has_value()) {
-    add_axes(reference->first, reference->second, kReferenceAxesAlpha);
-  }
-  if (detection.pose_valid) {
-    add_axes(detection.rvec, detection.tvec, 1.0);
   }
   const auto points = fbb->CreateVector(annotations);
   foxglove::ImageAnnotations::Builder builder(*fbb);
@@ -368,6 +345,24 @@ absl::Status CalibrationServer::Execute(const calibration::Command &command) {
       return Validate(command);
     case CommandAction::EXPORT_IMAGES:
       return ExportImages();
+    case CommandAction::SKIP_TARGET:
+      if (!target_.has_value()) {
+        return absl::FailedPreconditionError("No target to skip");
+      }
+      {
+        cv::Point2f centre(0, 0);
+        for (const cv::Point2f &corner : target_->outline) {
+          centre += corner * 0.25f;
+        }
+        skipped_.push_back(centre);
+      }
+      NewTarget();
+      if (!target_.has_value()) {
+        // Every place has been skipped: start over.
+        skipped_.clear();
+        NewTarget();
+      }
+      return absl::OkStatus();
     case CommandAction::STOP_VALIDATING:
       if (state_ == SessionState::VALIDATING) {
         state_ = solved_.has_value() &&
@@ -407,7 +402,11 @@ absl::Status CalibrationServer::Start(const calibration::Command &command) {
                 event_loop_->realtime_now().time_since_epoch().count());
   camera_ = command.camera();
   captures_.clear();
-  gate_.set_last_capture(std::nullopt);
+  estimate_.reset();
+  target_.reset();
+  skipped_.clear();
+  last_ids_.clear();
+  last_corners_.clear();
   capture_next_ = false;
   checks_.clear();
   validations_.clear();
@@ -478,6 +477,7 @@ absl::Status CalibrationServer::UseBoard(const BoardSpec &board) {
   board_ = board;
   cv_board_ = MakeCharucoBoard(board_);
   last_boards_[camera_] = board_;
+  NewTarget();
 
   // A picture of it to print, at its size.
   cv::Mat image;
@@ -528,6 +528,50 @@ void CalibrationServer::UpdateGuess() {
                         .dist_coeffs = cv::Mat::zeros(5, 1, CV_64F),
                         .kannala_brandt = false};
   }
+  RebuildEstimate();
+}
+
+std::vector<cv::Point3f> CalibrationServer::ObjectPoints(
+    const std::vector<int> &ids) const {
+#if CV_VERSION_MINOR >= 9
+  const std::vector<cv::Point3f> &corners = cv_board_->getChessboardCorners();
+#else
+  const std::vector<cv::Point3f> &corners = cv_board_->chessboardCorners;
+#endif
+  std::vector<cv::Point3f> object;
+  for (int id : ids) {
+    object.push_back(corners[id]);
+  }
+  return object;
+}
+
+void CalibrationServer::RebuildEstimate() {
+  if (image_size_.width <= 0 || guess_.camera_matrix.empty()) {
+    estimate_.reset();
+    target_.reset();
+    return;
+  }
+  // Seeded with what's known, if anything: it converges faster.
+  const CameraLens seed = estimate_.has_value() ? estimate_->lens() : guess_;
+  estimate_.emplace(guess_, image_size_);
+  std::vector<std::pair<std::vector<cv::Point3f>, std::vector<cv::Point2f>>>
+      views;
+  for (const StoredCapture &capture : captures_) {
+    views.emplace_back(ObjectPoints(capture.capture.ids),
+                       capture.capture.corners);
+  }
+  estimate_->Reset(views, seed);
+  NewTarget();
+}
+
+void CalibrationServer::NewTarget() {
+  if (!estimate_.has_value() || state_ == SessionState::IDLE) {
+    target_.reset();
+    return;
+  }
+  target_ =
+      NextTarget(*estimate_, board_, skipped_, kTargetCandidates, &random_);
+  on_target_ = 0.0;
 }
 
 void CalibrationServer::Tick() {
@@ -567,24 +611,51 @@ void CalibrationServer::LookAtImage(const CameraImage &image) {
   }
   const cv::Mat gray(image.rows(), image.cols(), CV_8UC1,
                      const_cast<uint8_t *>(image.data()->data()));
-  const CharucoDetection detection = DetectCharuco(cv_board_, gray, guess_);
+  // The lens as now known finds the board's pose best.
+  const CharucoDetection detection = DetectCharuco(
+      cv_board_, gray, estimate_.has_value() ? estimate_->lens() : guess_);
   corners_ = detection.ids.size();
 
-  {
-    // While collecting, the capture the next is measured against, to move
-    // away from.
-    std::optional<std::pair<cv::Vec3d, cv::Vec3d>> reference;
-    if ((state_ == SessionState::COLLECTING ||
-         state_ == SessionState::SOLVED) &&
-        !captures_.empty()) {
-      reference.emplace(captures_.back().rvec, captures_.back().tvec);
+  // How far the corners moved since the frame before: still, or not.  No lens
+  // needed.
+  motion_px_ =
+      MeanMotion(last_ids_, last_corners_, detection.ids, detection.corners);
+  still_ = motion_px_ < kStillPixels;
+  last_ids_ = detection.ids;
+  last_corners_ = detection.corners;
+
+  // What capturing it would tell, and where it is against the target.
+  view_gain_ = std::numeric_limits<double>::quiet_NaN();
+  board_outline_.reset();
+  on_target_ = 0.0;
+  std::vector<cv::Point3f> object;
+  if (estimate_.has_value() && detection.pose_valid &&
+      corners_ >= kMinCharucoCorners) {
+    object = ObjectPoints(detection.ids);
+    view_gain_ = estimate_->Gain(object, detection.rvec, detection.tvec);
+    const std::array<cv::Point3f, 4> outline = BoardOutline(board_);
+    const std::vector<cv::Point2f> drawn = estimate_->lens().Project(
+        std::vector<cv::Point3f>(outline.begin(), outline.end()),
+        detection.rvec, detection.tvec);
+    board_outline_ = {drawn[0], drawn[1], drawn[2], drawn[3]};
+    if (target_.has_value()) {
+      on_target_ = IntersectionOverUnion(*board_outline_, target_->outline);
     }
+  }
+
+  {
+    const bool collecting =
+        state_ == SessionState::COLLECTING || state_ == SessionState::SOLVED;
     auto builder = annotation_senders_.at(camera_).MakeBuilder();
     builder.CheckOk(builder.Send(BuildCalibrationAnnotations(
         builder.fbb(),
         aos::monotonic_clock::time_point(
             std::chrono::nanoseconds(image.monotonic_timestamp_ns())),
-        detection, guess_, board_, reference)));
+        detection,
+        collecting && target_.has_value()
+            ? std::optional<std::array<cv::Point2f, 4>>(target_->outline)
+            : std::nullopt,
+        on_target_ >= kOnTarget)));
   }
 
   if (state_ == SessionState::VALIDATING) {
@@ -598,7 +669,7 @@ void CalibrationServer::LookAtImage(const CameraImage &image) {
     verdict_ = FrameVerdict::TOO_FEW_CORNERS;
     return;
   }
-  if (!detection.pose_valid) {
+  if (!detection.pose_valid || object.empty()) {
     verdict_ = FrameVerdict::NO_POSE;
     return;
   }
@@ -606,26 +677,23 @@ void CalibrationServer::LookAtImage(const CameraImage &image) {
     verdict_ = FrameVerdict::NOT_COLLECTING;
     return;
   }
-  const Eigen::Affine3d H_camera_board =
-      CentrePose(detection.rvec, detection.tvec, board_);
-  const CaptureGate::Decision decision = gate_.Judge(H_camera_board);
-  moved_ = decision.moved;
-  motion_ = decision.motion;
-  moved_rotation_ = decision.rotation;
-  moved_translation_ = decision.translation;
+  // New: far enough from the last capture that it isn't the same frame
+  // again.
+  const bool fresh =
+      captures_.empty() ||
+      MeanMotion(captures_.back().capture.ids, captures_.back().capture.corners,
+                 detection.ids, detection.corners) > kNewPixels;
   const bool reached = static_cast<int>(captures_.size()) >= target_captures_;
   const bool capture =
       capture_next_ || (state_ == SessionState::COLLECTING && !reached &&
-                        decision.verdict == CaptureGate::Verdict::kCapture);
+                        still_ && fresh && view_gain_ >= kMinGain);
   if (!capture) {
-    verdict_ = reached ? FrameVerdict::TARGET_REACHED
-               : decision.verdict == CaptureGate::Verdict::kHoldStill
-                   ? FrameVerdict::HOLD_STILL
-                   : FrameVerdict::MOVE_TO_NEW_POSE;
+    verdict_ = reached   ? FrameVerdict::TARGET_REACHED
+               : !still_ ? FrameVerdict::HOLD_STILL
+                         : FrameVerdict::MOVE_TO_NEW_POSE;
     return;
   }
   capture_next_ = false;
-  gate_.Captured(H_camera_board);
   // The image, for calibrating again offline: calibrate_images.
   std::string image_file;
   std::vector<uchar> png;
@@ -643,17 +711,18 @@ void CalibrationServer::LookAtImage(const CameraImage &image) {
                        .rvec = detection.rvec,
                        .tvec = detection.tvec,
                        .image_file = image_file});
+  estimate_->Add(object, detection.corners);
+  captures_.back().uncertainty_px = estimate_->MeanUncertainty();
+  NewTarget();
   verdict_ = FrameVerdict::CAPTURED;
-  CapturesChanged();
+  if (state_ == SessionState::SOLVED) {
+    state_ = SessionState::COLLECTING;
+  }
+  session_dirty_ = true;
 }
 
 void CalibrationServer::CapturesChanged() {
-  if (captures_.empty()) {
-    gate_.set_last_capture(std::nullopt);
-  } else {
-    gate_.set_last_capture(
-        CentrePose(captures_.back().rvec, captures_.back().tvec, board_));
-  }
+  RebuildEstimate();
   if (state_ == SessionState::SOLVED) {
     state_ = SessionState::COLLECTING;
   }
@@ -934,6 +1003,23 @@ void CalibrationServer::SendStatus() {
   const auto session_id = builder.fbb()->CreateString(session_id_);
   const auto error =
       builder.fbb()->CreateString(!error_.empty() ? error_ : solve_error_);
+  const auto pack_outline = [&](const std::array<cv::Point2f, 4> &outline) {
+    std::vector<float> xy;
+    for (const cv::Point2f &p : outline) {
+      xy.push_back(p.x);
+      xy.push_back(p.y);
+    }
+    return builder.fbb()->CreateVector(xy);
+  };
+  const bool collecting =
+      state_ == SessionState::COLLECTING || state_ == SessionState::SOLVED;
+  flatbuffers::Offset<flatbuffers::Vector<float>> target_outline, board_outline;
+  if (collecting && target_.has_value()) {
+    target_outline = pack_outline(target_->outline);
+  }
+  if (collecting && board_outline_.has_value()) {
+    board_outline = pack_outline(*board_outline_);
+  }
   calibration::Status::Builder status(*builder.fbb());
   status.add_session_id(session_id);
   status.add_state(state_);
@@ -942,12 +1028,24 @@ void CalibrationServer::SendStatus() {
                                                   : verdict_);
   status.add_corners(corners_);
   status.add_min_corners(kMinCharucoCorners);
-  status.add_moved(moved_);
-  status.add_motion(motion_);
-  status.add_moved_rotation_deg(moved_rotation_ * 180.0 / M_PI);
-  status.add_moved_translation_m(moved_translation_);
-  status.add_move_rotation_deg(gate_.limits().move_rotation * 180.0 / M_PI);
-  status.add_move_translation_m(gate_.limits().move_translation);
+  if (estimate_.has_value()) {
+    status.add_uncertainty_px(estimate_->MeanUncertainty());
+  }
+  if (std::isfinite(view_gain_)) {
+    status.add_view_gain(view_gain_);
+  }
+  status.add_min_gain(kMinGain);
+  if (std::isfinite(motion_px_)) {
+    status.add_motion_px(motion_px_);
+  }
+  status.add_still(still_);
+  status.add_on_target(on_target_);
+  if (!target_outline.IsNull()) {
+    status.add_target_outline(target_outline);
+  }
+  if (!board_outline.IsNull()) {
+    status.add_board_outline(board_outline);
+  }
   status.add_captures(captures_.size());
   status.add_target_captures(target_captures_);
   status.add_error(error);
@@ -1026,7 +1124,8 @@ flatbuffers::Offset<calibration::Session> CalibrationServer::PackSession(
     const auto tvec = fbb->CreateVector(
         std::vector<double>{stored.tvec[0], stored.tvec[1], stored.tvec[2]});
     captures.push_back(calibration::CreateCapture(
-        *fbb, stored.monotonic_timestamp_ns, points_offset, rvec, tvec));
+        *fbb, stored.monotonic_timestamp_ns, points_offset, rvec, tvec,
+        stored.uncertainty_px));
   }
   const auto captures_offset = fbb->CreateVector(captures);
 
@@ -1088,6 +1187,12 @@ flatbuffers::Offset<calibration::Session> CalibrationServer::PackSession(
   const auto validation = PackValidation(fbb);
   const auto images_download_path = fbb->CreateString(images_download_path_);
   const auto checks = fbb->CreateVector(checks_);
+  flatbuffers::Offset<flatbuffers::Vector<float>> uncertainty_map;
+  if (estimate_.has_value()) {
+    const std::vector<double> map = estimate_->UncertaintyMap();
+    uncertainty_map =
+        fbb->CreateVector(std::vector<float>(map.begin(), map.end()));
+  }
 
   calibration::Session::Builder session(*fbb);
   session.add_session_id(session_id);
@@ -1111,6 +1216,12 @@ flatbuffers::Offset<calibration::Session> CalibrationServer::PackSession(
   session.add_images_download_path(images_download_path);
   session.add_images_exported(images_exported_);
   session.add_checks(checks);
+  if (estimate_.has_value()) {
+    session.add_uncertainty_px(estimate_->MeanUncertainty());
+    session.add_uncertainty_map(uncertainty_map);
+    session.add_uncertainty_grid_x(estimate_->options().grid_x);
+    session.add_uncertainty_grid_y(estimate_->options().grid_y);
+  }
   return session.Finish();
 }
 

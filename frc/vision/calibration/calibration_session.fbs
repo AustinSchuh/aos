@@ -27,10 +27,12 @@ table Capture {
   // When the image was taken.
   monotonic_timestamp_ns:int64 (id: 0);
   corners:[Corner] (id: 1);
-  // The board's pose, board to camera, from the starting calibration:
-  // angle-axis rotation and translation in meters.
+  // The board's pose, board to camera, by the lens as known when it was
+  // captured: angle-axis rotation and translation in meters.
   rvec:[double] (id: 2);
   tvec:[double] (id: 3);
+  // The mean uncertainty once it was captured, in pixels; see Status.
+  uncertainty_px:double (id: 4);
 }
 
 table CaptureResiduals {
@@ -118,6 +120,13 @@ table Session {
   // captures' images it holds.
   images_download_path:string (id: 15);
   images_exported:int (id: 16);
+  // How far off a ray through each part of the image may be if solved now,
+  // in pixels: a grid of uncertainty_grid_x by uncertainty_grid_y cells over
+  // the image, row by row, and its mean.  See LensEstimate.
+  uncertainty_map:[float] (id: 17);
+  uncertainty_grid_x:int (id: 18);
+  uncertainty_grid_y:int (id: 19);
+  uncertainty_px:double (id: 20);
 }
 
 table CameraBoard {

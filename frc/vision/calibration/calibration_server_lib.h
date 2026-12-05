@@ -6,6 +6,7 @@
 #include <future>
 #include <map>
 #include <optional>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -18,9 +19,9 @@
 #include "frc/vision/calibration/calibration_command_generated.h"
 #include "frc/vision/calibration/calibration_session_generated.h"
 #include "frc/vision/calibration/calibration_status_generated.h"
-#include "frc/vision/calibration/capture_gate.h"
 #include "frc/vision/calibration/charuco_detector.h"
 #include "frc/vision/calibration/intrinsics_solver.h"
+#include "frc/vision/calibration/lens_estimate.h"
 #include "frc/vision/calibration/validation.h"
 #include "frc/vision/camera_constants_generated.h"
 #include "frc/vision/util/charuco_board.h"
@@ -28,27 +29,14 @@
 
 namespace frc::vision {
 
-// Where the board's axes land in the image at (rvec, tvec), board to camera:
-// x, y, and its normal out of the face the camera sees, each from the board's
-// centre, half its shorter side long.  nullopt if any of it is behind the
-// camera.
-std::optional<std::array<std::array<cv::Point2f, 2>, 3>> BoardAxes(
-    const CameraLens &lens, const BoardSpec &board, const cv::Vec3d &rvec,
-    const cv::Vec3d &tvec);
-
-// How opaque the axes of the capture a frame is measured against are drawn:
-// a ghost of where the board was.
-inline constexpr double kReferenceAxesAlpha = 0.5;
-
 // What calibration_server draws on a frame, for camera_streamer: the corners
-// found, cyan with a pose and yellow without; the board's axes, if it has a
-// pose, in red, green and blue; and, fainter, the axes of `reference`, the
-// capture (rvec, tvec) the board must move away from for the next.
+// found, cyan with a pose and yellow without, and the board's outline at
+// `target`, the pose to ask for next, if any: dashed, or solid once the board
+// covers it.
 flatbuffers::Offset<foxglove::ImageAnnotations> BuildCalibrationAnnotations(
     flatbuffers::FlatBufferBuilder *fbb, aos::monotonic_clock::time_point time,
-    const CharucoDetection &detection, const CameraLens &lens,
-    const BoardSpec &board,
-    const std::optional<std::pair<cv::Vec3d, cv::Vec3d>> &reference);
+    const CharucoDetection &detection,
+    const std::optional<std::array<cv::Point2f, 4>> &target, bool on_target);
 
 // Runs a calibration session from the vision page: takes commands on
 // /calibration Command, finds the board in one camera's /cameraN/gray images,
@@ -94,6 +82,8 @@ class CalibrationServer {
     // Its image, as a PNG in the session's folder; empty if it couldn't be
     // written.
     std::string image_file;
+    // The mean uncertainty with it, in pixels.
+    double uncertainty_px = 0.0;
   };
 
   // One calibration's checks, over the frames looked at while validating.
@@ -130,6 +120,12 @@ class CalibrationServer {
   // Picks up a finished solve.
   void CollectSolve();
   void CapturesChanged();
+  // The board's inner corners `ids`, on the board.
+  std::vector<cv::Point3f> ObjectPoints(const std::vector<int> &ids) const;
+  // The lens estimate from the guess and every capture.
+  void RebuildEstimate();
+  // Picks the pose to ask for next.
+  void NewTarget();
 
   absl::Status Validate(const calibration::Command &command);
   void Measure(const cv::Mat &gray, const CharucoDetection &detection);
@@ -185,7 +181,12 @@ class CalibrationServer {
   int next_image_ = 0;
   std::string images_download_path_;
   int images_exported_ = 0;
-  CaptureGate gate_;
+  // What's known of the lens, once the image's size is: see LensEstimate.
+  std::optional<LensEstimate> estimate_;
+  // The pose to ask for next, and the centres of targets skipped.
+  std::optional<BoardTarget> target_;
+  std::vector<cv::Point2f> skipped_;
+  std::mt19937 random_{1};
   bool capture_next_ = false;
   std::optional<Solved> solved_;
   std::optional<std::future<absl::StatusOr<IntrinsicsSolution>>> solving_;
@@ -195,12 +196,20 @@ class CalibrationServer {
   // The last frame looked at.
   calibration::FrameVerdict verdict_ = calibration::FrameVerdict::NO_IMAGE;
   int corners_ = 0;
-  double moved_ = 0.0;
-  double motion_ = 0.0;
-  // How far it turned, in radians, and moved, in meters, from the last
-  // capture.
-  double moved_rotation_ = 0.0;
-  double moved_translation_ = 0.0;
+  // Its corners, to measure the next frame's motion against.
+  std::vector<int> last_ids_;
+  std::vector<cv::Point2f> last_corners_;
+  // How far its corners moved from the frame before, in pixels, and whether
+  // that's still.
+  double motion_px_ = 0.0;
+  bool still_ = false;
+  // How much capturing it would shrink the mean uncertainty, 0 to 1; NaN
+  // without a pose.
+  double view_gain_ = 0.0;
+  // The board's outline in it, and how much of the target's it covers
+  // (intersection over union).
+  std::optional<std::array<cv::Point2f, 4>> board_outline_;
+  double on_target_ = 0.0;
   aos::monotonic_clock::time_point last_image_time_ =
       aos::monotonic_clock::min_time;
   int64_t last_image_timestamp_ns_ = -1;

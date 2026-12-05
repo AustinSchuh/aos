@@ -29,7 +29,7 @@
     {
       "name": "/calibration",
       "type": "frc.vision.calibration.Status",
-      "max_size": 512,
+      "max_size": 1024,
       "frequency": 15
     },
     {

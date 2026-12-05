@@ -47,6 +47,8 @@ enum CommandAction : ubyte {
   // calibrate_images command that calibrates from them, for robot_server to
   // serve: Session's images_download_path.
   EXPORT_IMAGES = 15,
+  // Asks for another pose than the target: one somewhere else.
+  SKIP_TARGET = 16,
 }
 
 table Command {

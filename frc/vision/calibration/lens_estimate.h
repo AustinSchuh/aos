@@ -77,6 +77,12 @@ class LensEstimate {
   // nothing added, if it has no pose.
   bool Add(const std::vector<cv::Point3f> &object,
            const std::vector<cv::Point2f> &image);
+  // Replaces every view with `views`, each a board's points and where they
+  // are seen, solving once, from `seed`'s intrinsics.  Those without a pose
+  // are left out.
+  void Reset(const std::vector<std::pair<std::vector<cv::Point3f>,
+                                         std::vector<cv::Point2f>>> &views,
+             const CameraLens &seed);
   // Takes back the last view added, if any.
   void RemoveLast();
   // Takes back every view.

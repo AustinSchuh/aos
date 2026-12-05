@@ -35,9 +35,10 @@ enum FrameVerdict : ubyte {
   TOO_FEW_CORNERS = 1,
   // Corners found, but no pose from them.
   NO_POSE = 2,
-  // Too close to the last capture.
+  // Still, but it would add too little: the same as the last capture, or
+  // where the lens is already known.
   MOVE_TO_NEW_POSE = 3,
-  // Far enough from the last capture, but moving.
+  // Moving.
   HOLD_STILL = 4,
   // Captured.
   CAPTURED = 5,
@@ -56,11 +57,9 @@ table Status {
   // Corners found in the last frame, and how many a capture needs.
   corners:int (id: 4);
   min_corners:int (id: 5);
-  // How far the board has moved from the last capture, as a fraction of
-  // what's needed, and how much since the last frame, as a fraction of the
-  // still limit.
-  moved:double (id: 6);
-  motion:double (id: 7);
+  // Today's capture gate's measures of motion, no longer sent.
+  moved:double (id: 6, deprecated);
+  motion:double (id: 7, deprecated);
   captures:int (id: 8);
   target_captures:int (id: 9);
   // The last command's error, if it failed.
@@ -68,13 +67,29 @@ table Status {
   // Counts the Session messages sent, so a page polling Status fetches the
   // Session only when there's a new one.
   session_sequence:int (id: 11);
-  // How far the board has turned, in degrees, and its centre moved, in
-  // meters, from the last capture; either reaching its limit is a new pose.
-  // 0 with no capture yet.
-  moved_rotation_deg:double (id: 12);
-  moved_translation_m:double (id: 13);
-  move_rotation_deg:double (id: 14);
-  move_translation_m:double (id: 15);
+  // How far the board turned and moved from the last capture, for the gate
+  // before LensEstimate's; no longer sent.
+  moved_rotation_deg:double (id: 12, deprecated);
+  moved_translation_m:double (id: 13, deprecated);
+  move_rotation_deg:double (id: 14, deprecated);
+  move_translation_m:double (id: 15, deprecated);
+  // How far off a ray through the image may be if solved now, in pixels: the
+  // mean over the image.  See LensEstimate.  Absent before the first image.
+  uncertainty_px:double (id: 16);
+  // How much capturing the last frame would shrink that, 0 to 1, and the
+  // least a capture must.  Absent without the board's pose.
+  view_gain:double (id: 17);
+  min_gain:double (id: 18);
+  // How far the board's corners moved since the frame before, in pixels, and
+  // whether that's still.
+  motion_px:double (id: 19);
+  still:bool (id: 20);
+  // Where to put the board next, and where it is: their outlines in the
+  // image, x and y of each corner around from the board's origin; and how
+  // much of the target the board covers, 0 to 1 (intersection over union).
+  target_outline:[float] (id: 21);
+  board_outline:[float] (id: 22);
+  on_target:double (id: 23);
 }
 
 root_type Status;
