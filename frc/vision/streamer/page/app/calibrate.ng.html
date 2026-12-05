@@ -105,6 +105,22 @@
         </span>
         <span class="label">this view would cut it by</span>
       </div>
+      <div *ngIf="status.inFocusNearM !== null">
+        <span
+          class="value"
+          [class.too-close]="
+            status.verdict === 'TOO_CLOSE' || status.verdict === 'TOO_FAR'
+          "
+        >
+          {{ status.nearestM !== null ? (status.nearestM | number: '1.1-1') + '
+          m' : '–' }}
+        </span>
+        <span class="label">
+          nearest; in focus {{ status.inFocusNearM | number: '1.1-1' }} m to {{
+          status.inFocusFarM !== null ? (status.inFocusFarM | number: '1.1-1') +
+          ' m' : '∞' }}
+        </span>
+      </div>
     </div>
     <div
       class="scale"
@@ -377,6 +393,99 @@
       </label>
       <button type="button" (click)="setTarget()">Set</button>
     </div>
+  </section>
+
+  <section class="card calibrate-lens" *ngIf="session && lens as lens">
+    <h2>Lens</h2>
+    <p class="source">
+      The lens is sharp only over a range of distances, from where it's focused
+      and how much blur is allowed, so captures and targets stay in it. Focused
+      at infinity, that's from the hyperfocal distance out; focused at the
+      hyperfocal distance, from half of it, with the most distant things
+      carrying the blur allowed.
+    </p>
+    <div class="row lens-form">
+      <label>
+        Sensor
+        <select [ngModel]="lens.sensor" (ngModelChange)="chooseSensor($event)">
+          <option *ngFor="let s of sensors" [ngValue]="s.name">
+            {{ s.name }} ({{ s.width }}×{{ s.height }}, {{ s.pitchUm }} µm)
+          </option>
+          <option [ngValue]="''">Other</option>
+        </select>
+      </label>
+      <label>
+        Pixel, µm
+        <input type="number" step="0.01" [(ngModel)]="lens.pixelPitchUm" />
+      </label>
+      <label>
+        Focal length, mm
+        <input type="number" step="0.1" [(ngModel)]="lens.focalLengthMm" />
+      </label>
+      <label>
+        f-number
+        <input type="number" step="0.1" [(ngModel)]="lens.fNumber" />
+      </label>
+      <label>
+        Blur allowed, px
+        <input type="number" step="0.5" [(ngModel)]="lens.blurPx" />
+      </label>
+      <label>
+        Focused at, m (0 for ∞)
+        <input type="number" step="0.1" [(ngModel)]="lens.focusM" />
+      </label>
+      <button
+        type="button"
+        (click)="setLens()"
+        [disabled]="calibration.busy || !lensValid"
+      >
+        Set
+      </button>
+    </div>
+    <p class="source" *ngIf="pitchNote">{{ pitchNote }}</p>
+    <dl *ngIf="optics as o">
+      <dt>In focus</dt>
+      <dd>
+        {{ o.inFocusM !== null ? (o.inFocusM | number: '1.2-2') + ' m to ' +
+        (o.inFocusFarM !== null ? (o.inFocusFarM | number: '1.2-2') + ' m' :
+        '∞') : '–' }}
+      </dd>
+      <dt>Hyperfocal distance</dt>
+      <dd>
+        {{ o.hyperfocalM !== null ? (o.hyperfocalM | number: '1.2-2') + ' m' :
+        '–' }}
+        <span class="source" *ngIf="o.hyperfocalM !== null">
+          (focused there, sharp from {{ o.hyperfocalM / 2 | number: '1.2-2' }} m
+          to ∞)
+        </span>
+      </dd>
+      <dt>The board there</dt>
+      <dd>
+        {{ o.fill !== null ? (100 * o.fill | number: '1.0-0') + '% of the width'
+        : '–' }}
+      </dd>
+      <dt>Field of view, as measured</dt>
+      <dd>
+        {{ o.measuredFovDeg !== null ? (o.measuredFovDeg | number: '1.0-0') + '°
+        across, ' + (o.measuredDiagonalDeg | number: '1.0-0') + '° corner to
+        corner' : '–' }}
+        <span class="source" *ngIf="o.pinholeFovDeg !== null">
+          ({{ o.pinholeFovDeg | number: '1.0-0' }}° across without distortion)
+        </span>
+      </dd>
+      <dt>Focal length, as measured</dt>
+      <dd>
+        {{ o.measuredMm !== null ? (o.measuredMm | number: '1.2-2') + ' mm' :
+        '–' }}
+        <span class="source" *ngIf="o.measuredPx !== null">
+          ({{ o.measuredPx | number: '1.0-0' }} px)
+        </span>
+      </dd>
+    </dl>
+    <p class="source">
+      Blur is the circle of confusion, in pixels: more lets the board come
+      nearer, and blurs its corners more.
+    </p>
   </section>
 
   <section class="card calibrate-solve" *ngIf="session?.solve as solve">

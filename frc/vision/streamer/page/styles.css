@@ -592,6 +592,14 @@ main.calibrate .calibrate-live camera-tile.captured {
   color: var(--ok);
 }
 
+.readout .value.too-close {
+  color: var(--bad);
+}
+
+.lens-form input[type="number"] {
+  width: 6em;
+}
+
 .readout .gain.useless {
   color: var(--muted);
 }

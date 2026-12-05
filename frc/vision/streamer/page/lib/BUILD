@@ -11,6 +11,7 @@ LIB_SRCS = [
     "format.ts",
     "distortion.ts",
     "intrinsics.ts",
+    "optics.ts",
     "rates.ts",
     "signalling.ts",
     "stamp.ts",

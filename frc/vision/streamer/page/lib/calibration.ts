@@ -38,7 +38,9 @@ export type FrameVerdict =
   | 'HOLD_STILL'
   | 'CAPTURED'
   | 'NOT_COLLECTING'
-  | 'TARGET_REACHED';
+  | 'TARGET_REACHED'
+  | 'TOO_CLOSE'
+  | 'TOO_FAR';
 
 /** calibration_server's live summary, at 5 Hz. */
 export interface SessionStatus {
@@ -62,6 +64,14 @@ export interface SessionStatus {
   boardOutline: number[] | null;
   /** How much of the target the board covers, 0 to 1. */
   onTarget: number;
+  /** The lens's hyperfocal distance, and the range in focus, meters; null without the lens. */
+  hyperfocalM: number | null;
+  inFocusNearM: number | null;
+  /** Null if infinite. */
+  inFocusFarM: number | null;
+  /** How far the board's nearest and farthest corners are, meters; null without its pose. */
+  nearestM: number | null;
+  farthestM: number | null;
   captures: number;
   targetCaptures: number;
   error: string;
@@ -98,6 +108,17 @@ export interface Capture {
   tvec: number[];
   /** The mean uncertainty once it was captured, in pixels. */
   uncertaintyPx: number;
+}
+
+/** A camera's lens and sensor, as entered: see calibration_status.fbs's LensSpec. */
+export interface LensSpec {
+  fNumber: number;
+  focalLengthMm: number;
+  sensor: string;
+  pixelPitchUm: number;
+  blurPx: number;
+  /** Where the lens is focused, meters; 0 for infinity. */
+  focusM: number;
 }
 
 export interface Solve {
@@ -142,6 +163,12 @@ export interface Session {
   uncertaintyMap: number[];
   gridX: number;
   gridY: number;
+  /** The camera's lens, as entered, and the focal length in pixels as estimated. */
+  lens: LensSpec | null;
+  estimatedFocalPx: number | null;
+  /** The angle the image spans as estimated, distortion and all: across, and corner to corner. */
+  estimatedFovHDeg: number | null;
+  estimatedFovDDeg: number | null;
 }
 
 type Json = Record<string, unknown>;
@@ -208,6 +235,11 @@ export function parseStatus(message: unknown): SessionStatus | null {
     targetOutline: outline(m['target_outline']),
     boardOutline: outline(m['board_outline']),
     onTarget: num(m['on_target']),
+    hyperfocalM: optionalNum(m['hyperfocal_m']),
+    inFocusNearM: optionalNum(m['in_focus_near_m']),
+    inFocusFarM: optionalNum(m['in_focus_far_m']),
+    nearestM: optionalNum(m['nearest_m']),
+    farthestM: optionalNum(m['farthest_m']),
     captures: num(m['captures']),
     targetCaptures: num(m['target_captures'], 70),
     error: str(m['error']),
@@ -262,6 +294,33 @@ function parseSolve(value: unknown): Solve | null {
     downloadPath: str(s['download_path']),
     captures: num(s['captures']),
     error: str(s['error']),
+  };
+}
+
+function parseLens(value: unknown): LensSpec | null {
+  const l = object(value);
+  if (l === null) {
+    return null;
+  }
+  return {
+    fNumber: num(l['f_number']),
+    focalLengthMm: num(l['focal_length_mm']),
+    sensor: str(l['sensor']),
+    pixelPitchUm: num(l['pixel_pitch_um']),
+    blurPx: num(l['blur_px'], 2),
+    focusM: num(l['focus_m']),
+  };
+}
+
+/** A lens as calibration_status.fbs's LensSpec, as JSON. */
+export function lensJson(lens: LensSpec): Json {
+  return {
+    f_number: lens.fNumber,
+    focal_length_mm: lens.focalLengthMm,
+    sensor: lens.sensor,
+    pixel_pitch_um: lens.pixelPitchUm,
+    blur_px: lens.blurPx,
+    focus_m: lens.focusM,
   };
 }
 
@@ -332,6 +391,10 @@ export function parseSession(message: unknown): Session | null {
     uncertaintyMap: list(m['uncertainty_map']).map((v) => num(v)),
     gridX: num(m['uncertainty_grid_x']),
     gridY: num(m['uncertainty_grid_y']),
+    lens: parseLens(m['lens']),
+    estimatedFocalPx: optionalNum(m['estimated_focal_px']),
+    estimatedFovHDeg: optionalNum(m['estimated_fov_h_deg']),
+    estimatedFovDDeg: optionalNum(m['estimated_fov_d_deg']),
   };
 }
 
@@ -487,6 +550,22 @@ export function guidance(
     }
     case 'CAPTURED':
       return {say: 'Captured.', why: 'On to the next outline.'};
+    case 'TOO_CLOSE':
+      return {
+        say: 'Too close to be in focus: move the board back.',
+        why:
+          status.inFocusNearM !== null
+            ? `It's sharp from ${status.inFocusNearM.toFixed(2)} m; the board's nearest corner is ${status.nearestM?.toFixed(2) ?? '?'} m.`
+            : '',
+      };
+    case 'TOO_FAR':
+      return {
+        say: 'Too far to be in focus: bring the board nearer.',
+        why:
+          status.inFocusFarM !== null
+            ? `It's sharp to ${status.inFocusFarM.toFixed(2)} m; the board's farthest corner is ${status.farthestM?.toFixed(2) ?? '?'} m.`
+            : '',
+      };
     case 'TARGET_REACHED':
       return {
         say: `${status.captures} captures: the most this session takes.`,
@@ -660,6 +739,7 @@ export interface Command {
   camera_id?: string;
   checks?: ValidationCheck[];
   validate_solved?: boolean;
+  lens?: Json;
 }
 
 /** A new session's id. */

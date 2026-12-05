@@ -537,6 +537,29 @@ test("calibrating: start, captures, export, download, cancel", async () => {
     {what: "a target to skip"},
   );
 
+  // The lens: the sensor is known by the image's size, 1600x1304 an OV2311's
+  // with its own 3 um pixels.  A 3 mm lens at f/8 is in focus from 0.19 m, so
+  // the moving board stays capturable.
+  assert.equal(
+    await page.waitFor(
+      `document.querySelector('.lens-form select')?.selectedOptions[0]?.textContent.trim() || null`,
+      {what: "the sensor"},
+    ),
+    "OV2311 (1600×1300, 3 µm)",
+  );
+  const lensInput = (n) => `.lens-form label:nth-child(${n}) input`;
+  await page.setInput(lensInput(3), "3");
+  await page.setInput(lensInput(4), "8");
+  await page.evaluate(`document.querySelector('.lens-form button').click()`);
+  await page.waitFor(
+    `[...document.querySelectorAll('.calibrate-lens dd')].some((d) => /^0\\.19 m to ∞$/.test(d.textContent.trim()))`,
+    {what: "the distance in focus"},
+  );
+  await page.waitFor(
+    `/in focus\\s+0\\.2 m to\\s+∞/.test(document.querySelector('.readout')?.textContent ?? '')`,
+    {what: "the live distance in focus"},
+  );
+
   await page.clickButton("Export the images");
   const href = await page.waitFor(
     `(() => {
