@@ -17,7 +17,8 @@
 // and in place of the hardware:
 //   - cameras: each of --cameras shows a ChArUco board (the calibration
 //     server's default board), moving to a new pose every --pose_seconds, on
-//     /cameraN/gray;
+//     /cameraN/gray; while calibration_server is focusing, five focus targets
+//     on a wall instead, going in and out of focus;
 //   - starter: answers StarterRpc for calibration_server by running it, and
 //     for the other applications by saying so; sends starter's Status.
 //
@@ -54,7 +55,9 @@
 #include "aos/starter/starter_rpc_generated.h"
 #include "frc/constants/constants_sender_lib.h"
 #include "frc/vision/calibration/calibration_server_lib.h"
+#include "frc/vision/calibration/calibration_status_generated.h"
 #include "frc/vision/calibration/charuco_rendering.h"
+#include "frc/vision/calibration/focus_target.h"
 #include "frc/vision/camera_constants_generated.h"
 #include "frc/vision/camera_constants_list_generated.h"
 #include "frc/vision/field_side_exposure_adjuster_lib.h"
@@ -130,12 +133,51 @@ std::vector<cv::Mat> RenderPoses(int count) {
   return images;
 }
 
-// The cameras: each sends the board, at the current pose, ten times a second.
+// Five focus targets on a wall 1.2 m away, one in the middle and one toward
+// each corner, as the Focus tab asks for them, blurred by a lens being turned
+// through focus: a gaussian of each of `sigmas`.
+std::vector<cv::Mat> RenderFocusTargets(const std::vector<double> &sigmas) {
+  const cv::Matx33d K(1000, 0, 800, 0, 1000, 652, 0, 0, 1);
+  constexpr double kPixelsPerMm = 4.0;
+  cv::Mat wall(kHeight, kWidth, CV_8UC1, cv::Scalar(110));
+  const std::array<cv::Point2d, 5> places = {
+      cv::Point2d(0, 0), cv::Point2d(-0.55, -0.4), cv::Point2d(0.55, -0.4),
+      cv::Point2d(-0.55, 0.4), cv::Point2d(0.55, 0.4)};
+  for (int sheet = 0; sheet < 5; ++sheet) {
+    const cv::Mat paper = RenderFocusTarget(sheet, kPixelsPerMm);
+    const double m = 1.0 / kPixelsPerMm / 1000.0;
+    const cv::Vec3d t(places[sheet].x - focus_target::kStarXMm / 1000.0,
+                      places[sheet].y - focus_target::kStarYMm / 1000.0, 1.2);
+    const cv::Matx33d H = K * cv::Matx33d(1, 0, t[0], 0, 1, t[1], 0, 0, t[2]) *
+                          cv::Matx33d(m, 0, 0, 0, m, 0, 0, 0, 1);
+    cv::Mat mask(paper.size(), CV_8UC1, cv::Scalar(255)), warped, where;
+    cv::warpPerspective(paper, warped, cv::Mat(H), wall.size(), cv::INTER_AREA);
+    cv::warpPerspective(mask, where, cv::Mat(H), wall.size(),
+                        cv::INTER_NEAREST);
+    warped.copyTo(wall, where);
+  }
+  std::vector<cv::Mat> images;
+  for (double sigma : sigmas) {
+    cv::Mat blurred;
+    cv::GaussianBlur(wall, blurred, cv::Size(), sigma);
+    images.push_back(blurred);
+  }
+  return images;
+}
+
+// The cameras: each sends the board, at the current pose, ten times a second;
+// or, while calibration_server is focusing, the focus targets, going in and
+// out of focus.
 class FakeCameras {
  public:
   FakeCameras(aos::EventLoop *event_loop, std::vector<int> cameras,
               std::chrono::milliseconds pose_period)
-      : event_loop_(event_loop), poses_(RenderPoses(16)) {
+      : event_loop_(event_loop),
+        poses_(RenderPoses(16)),
+        focus_(RenderFocusTargets(
+            {3.0, 2.4, 1.8, 1.2, 0.8, 0.6, 0.8, 1.2, 1.8, 2.4})),
+        status_fetcher_(
+            event_loop->MakeFetcher<calibration::Status>("/calibration")) {
     for (int camera : cameras) {
       senders_.push_back(event_loop->MakeSender<CameraImage>(
           absl::StrCat("/camera", camera, "/gray")));
@@ -152,7 +194,14 @@ class FakeCameras {
 
  private:
   void Send() {
-    const cv::Mat &image = poses_[pose_];
+    status_fetcher_.Fetch();
+    const bool focusing =
+        status_fetcher_.get() != nullptr &&
+        status_fetcher_->state() == calibration::SessionState::FOCUSING;
+    // Turning through focus about every three seconds.
+    const cv::Mat &image =
+        focusing ? focus_[(frame_ / 3) % focus_.size()] : poses_[pose_];
+    ++frame_;
     for (aos::Sender<CameraImage> &sender : senders_) {
       auto builder = sender.MakeBuilder();
       const auto data = builder.fbb()->CreateVector(image.data, image.total());
@@ -169,8 +218,11 @@ class FakeCameras {
 
   aos::EventLoop *const event_loop_;
   const std::vector<cv::Mat> poses_;
+  const std::vector<cv::Mat> focus_;
+  aos::Fetcher<calibration::Status> status_fetcher_;
   std::vector<aos::Sender<CameraImage>> senders_;
   size_t pose_ = 0;
+  size_t frame_ = 0;
 };
 
 // Starter, for the applications this simulation has: runs calibration_server
