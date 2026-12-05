@@ -93,10 +93,11 @@ export class CalibrationSession implements OnDestroy {
       this.timer = null;
     }
     try {
+      // Its only vectors are the 8 numbers of each outline.
       const status = await latest(
         '/calibration',
         'frc.vision.calibration.Status',
-        0,
+        8,
       );
       if (status !== null) {
         const parsed = parseStatus(status.message);

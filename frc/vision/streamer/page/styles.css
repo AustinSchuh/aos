@@ -9,11 +9,10 @@
   --ok: #3ccf6e;
   --bad: #e25c5c;
   --warn: #f0b429;
-  --axis-x: #ff4040;
-  --axis-y: #4dff4d;
-  --axis-z: #5999ff;
   --corners-posed: #00d9e6;
   --corners-unposed: #ffcc00;
+  --target: #ffd166;
+  --moving: #f08a3c;
   color-scheme: dark;
 }
 
@@ -474,13 +473,26 @@ main.calibrate label {
   color: var(--muted);
 }
 
+/* What to do, big enough to read from where the board is held, a step or two from a laptop. */
 .guidance {
-  font-size: 16px;
-  margin: 4px 0;
+  font-size: 22px;
+  line-height: 1.3;
+  font-weight: 600;
+  margin: 4px 0 0;
+  text-wrap: balance;
+}
+
+.guidance.hold {
+  color: var(--target);
 }
 
 .guidance.ok {
   color: var(--ok);
+}
+
+.guidance-why {
+  color: var(--muted);
+  margin: 0 0 6px;
 }
 
 .how-to {
@@ -489,151 +501,194 @@ main.calibrate label {
   max-width: 70ch;
 }
 
-/* What the axes calibration_server draws into the video are, in its colours. */
-.axes-legend {
+/* What calibration_server draws into the video, in its colours, and whether the board is still. */
+.overlay-legend {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 4px 14px;
   font-size: 12px;
   color: var(--muted);
   margin-bottom: 4px;
 }
 
-.axes-legend > span {
+.overlay-legend > span {
   display: inline-flex;
   align-items: center;
   gap: 5px;
 }
 
-.axes-legend .swatch {
-  width: 14px;
-  height: 3px;
-  border-radius: 2px;
+.overlay-legend .line {
+  width: 16px;
+  border-top: 3px solid var(--corners-posed);
 }
 
-.swatch.corners-posed {
-  background: var(--corners-posed);
+.overlay-legend .line.target {
+  border-top: 3px dashed var(--target);
 }
 
-.swatch.corners-unposed {
-  background: var(--corners-unposed);
-}
-
-.swatch.axis-x {
-  background: var(--axis-x);
-}
-
-.swatch.axis-y {
-  background: var(--axis-y);
-}
-
-.swatch.axis-z {
-  background: var(--axis-z);
-}
-
-/* Flashes green as a capture is taken, and fades. */
-main.calibrate .calibrate-live camera-tile {
-  border: 2px solid transparent;
-  border-radius: 8px;
-  transition: border-color 0.4s;
-}
-
-main.calibrate .calibrate-live camera-tile.captured {
-  border-color: var(--ok);
-  transition: none;
-}
-
-/* The next capture's two steps: a new pose, by turning or moving, then still. */
-.next-capture {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  list-style: none;
-  counter-reset: step;
-  margin: 4px 0 8px;
-  padding: 0;
-}
-
-.next-capture li {
-  counter-increment: step;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-  padding: 6px 10px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  opacity: 0.55;
-}
-
-.next-capture li:first-child {
-  flex: 1 1 260px;
-}
-
-.next-capture li.current {
-  opacity: 1;
-  border-color: var(--accent);
-}
-
-.next-capture li.done {
-  opacity: 1;
-  border-color: var(--ok);
-}
-
-.step-name {
+.motion {
+  margin-left: auto;
+  padding: 2px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--moving);
+  color: var(--moving);
   font-weight: 600;
-}
-
-.step-name::before {
-  content: counter(step) ". ";
-}
-
-.meter-row {
-  display: grid;
-  grid-template-columns: 3em 1fr 7em;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
-  color: var(--muted);
-}
-
-.meter {
-  height: 6px;
-  border-radius: 3px;
-  background: var(--line);
-  overflow: hidden;
-}
-
-.meter-fill {
-  display: block;
-  height: 100%;
-  background: var(--accent);
-}
-
-.next-capture li.done .meter-fill {
-  background: var(--ok);
-}
-
-.meter-value {
   font-variant-numeric: tabular-nums;
 }
 
-.captures-label {
+.motion.still {
+  border-color: var(--ok);
+  color: var(--ok);
+}
+
+/* The video's border says whether the board is moving or still, and flashes on a capture. */
+main.calibrate .calibrate-live camera-tile {
+  border: 4px solid var(--line);
+  border-radius: 10px;
+  transition: border-color 0.3s;
+}
+
+main.calibrate .calibrate-live camera-tile.moving {
+  border-color: var(--moving);
+}
+
+main.calibrate .calibrate-live camera-tile.still {
+  border-color: var(--ok);
+}
+
+main.calibrate .calibrate-live camera-tile.captured {
+  border-color: var(--text);
+  transition: none;
+}
+
+/* Captures and uncertainty, side by side, and what this frame would cut. */
+.readout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 28px;
+  margin: 6px 0 2px;
+}
+
+.readout > div {
+  display: flex;
+  flex-direction: column;
+}
+
+.readout .value {
+  font:
+    600 28px ui-monospace,
+    monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.readout .label {
+  color: var(--muted);
   font-size: 12px;
+}
+
+.readout .gain.helps {
+  color: var(--ok);
+}
+
+.readout .gain.useless {
   color: var(--muted);
 }
 
-.progress {
-  height: 6px;
-  border-radius: 3px;
-  background: var(--line);
-  overflow: hidden;
+/* The uncertainty on a log scale, 10 px to 0.07 px, with the good and overkill marks. */
+.scale {
+  position: relative;
+  height: 34px;
+  margin: 18px 0 6px;
 }
 
-.progress-bar {
-  height: 100%;
-  max-width: 100%;
-  background: var(--accent);
+.scale-track {
+  position: absolute;
+  inset: 6px 0 auto;
+  height: 10px;
+  border-radius: 5px;
+  background: linear-gradient(
+    90deg,
+    #6b2b2b,
+    #6b5a2b 45%,
+    #2b5a3a 75%,
+    #1f6b45
+  );
+}
+
+.scale-mark {
+  position: absolute;
+  top: 2px;
+  height: 18px;
+  border-left: 2px solid var(--text);
+}
+
+.scale-mark span {
+  position: absolute;
+  top: 19px;
+  left: -45px;
+  width: 90px;
+  text-align: center;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+/* The good mark's label above the bar, overkill's below, so they don't collide. */
+.scale-mark.above span {
+  top: -16px;
+}
+
+.scale-needle {
+  position: absolute;
+  top: 0;
+  width: 4px;
+  height: 22px;
+  margin-left: -2px;
+  border-radius: 2px;
+  background: var(--text);
+  box-shadow: 0 0 0 2px var(--panel);
+  transition: left 0.4s;
+}
+
+/* Each capture and what it bought. */
+.capture-log {
+  display: grid;
+  gap: 2px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  font:
+    12px/1.6 ui-monospace,
+    monospace;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.capture-log b {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.uncertainty-ramp {
+  display: grid;
+  gap: 3px;
+  margin-top: 6px;
+  max-width: 320px;
+}
+
+.uncertainty-ramp .ramp {
+  height: 10px;
+  border-radius: 3px;
+}
+
+.uncertainty-ramp .ticks {
+  display: flex;
+  justify-content: space-between;
+  font:
+    11px ui-monospace,
+    monospace;
+  color: var(--muted);
 }
 
 .board-form {
@@ -691,6 +746,12 @@ samples-view canvas {
 .swatch.dot {
   background: var(--accent);
   border-radius: 50%;
+}
+
+.swatch.target {
+  height: 0;
+  border-top: 2px dashed var(--target);
+  border-radius: 0;
 }
 
 .swatch.arrow {

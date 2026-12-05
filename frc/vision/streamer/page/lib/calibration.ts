@@ -48,16 +48,20 @@ export interface SessionStatus {
   verdict: FrameVerdict;
   corners: number;
   minCorners: number;
-  /** How far the board has moved from the last capture, as a fraction of what's needed. */
-  moved: number;
-  /** How much it moved since the last frame, as a fraction of the still limit. */
-  motion: number;
-  /** How far it has turned and its centre moved since the last capture. */
-  movedRotationDeg: number;
-  movedTranslationM: number;
-  /** How far either must go for a new pose. */
-  moveRotationDeg: number;
-  moveTranslationM: number;
+  /** How far off a ray through the image may be if solved now, mean, in pixels; null before an image. */
+  uncertaintyPx: number | null;
+  /** How much capturing this frame would shrink that, 0 to 1; null without the board's pose. */
+  viewGain: number | null;
+  /** The least a capture must shrink it by. */
+  minGain: number;
+  /** How far the corners moved since the frame before, in pixels, and whether that's still. */
+  motionPx: number | null;
+  still: boolean;
+  /** Where to put the board next, and where it is: corners x, y, around; null if none. */
+  targetOutline: number[] | null;
+  boardOutline: number[] | null;
+  /** How much of the target the board covers, 0 to 1. */
+  onTarget: number;
   captures: number;
   targetCaptures: number;
   error: string;
@@ -92,6 +96,8 @@ export interface Capture {
   /** The board's pose, board to camera: angle-axis, then meters. */
   rvec: number[];
   tvec: number[];
+  /** The mean uncertainty once it was captured, in pixels. */
+  uncertaintyPx: number;
 }
 
 export interface Solve {
@@ -132,6 +138,10 @@ export interface Session {
   /** Where robot_server serves the last export of the captures' images. */
   imagesDownloadPath: string;
   imagesExported: number;
+  /** How far off a ray through each cell of a gridX × gridY grid may be, row-major, in pixels. */
+  uncertaintyMap: number[];
+  gridX: number;
+  gridY: number;
 }
 
 type Json = Record<string, unknown>;
@@ -144,6 +154,16 @@ function object(value: unknown): Json | null {
 
 function num(value: unknown, fallback = 0): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+function optionalNum(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+/** A quadrilateral as x, y of its 4 corners, or null. */
+function outline(value: unknown): number[] | null {
+  const xy = list(value).map((v) => num(v));
+  return xy.length === 8 ? xy : null;
 }
 
 function str(value: unknown): string {
@@ -180,12 +200,14 @@ export function parseStatus(message: unknown): SessionStatus | null {
     verdict: (str(m['verdict']) || 'NOT_COLLECTING') as FrameVerdict,
     corners: num(m['corners']),
     minCorners: num(m['min_corners'], 15),
-    moved: num(m['moved']),
-    motion: num(m['motion']),
-    movedRotationDeg: num(m['moved_rotation_deg']),
-    movedTranslationM: num(m['moved_translation_m']),
-    moveRotationDeg: num(m['move_rotation_deg'], 30),
-    moveTranslationM: num(m['move_translation_m'], 0.3),
+    uncertaintyPx: optionalNum(m['uncertainty_px']),
+    viewGain: optionalNum(m['view_gain']),
+    minGain: num(m['min_gain'], 0.005),
+    motionPx: optionalNum(m['motion_px']),
+    still: m['still'] === true,
+    targetOutline: outline(m['target_outline']),
+    boardOutline: outline(m['board_outline']),
+    onTarget: num(m['on_target']),
     captures: num(m['captures']),
     targetCaptures: num(m['target_captures'], 70),
     error: str(m['error']),
@@ -278,6 +300,7 @@ export function parseSession(message: unknown): Session | null {
         })),
         rvec: list(c?.['rvec']).map((v) => num(v)),
         tvec: list(c?.['tvec']).map((v) => num(v)),
+        uncertaintyPx: num(c?.['uncertainty_px']),
       };
     }),
     current: parseCalibration(m['current']),
@@ -306,6 +329,9 @@ export function parseSession(message: unknown): Session | null {
     checks: list(m['checks']).map((check) => str(check) as ValidationCheck),
     imagesDownloadPath: str(m['images_download_path']),
     imagesExported: num(m['images_exported']),
+    uncertaintyMap: list(m['uncertainty_map']).map((v) => num(v)),
+    gridX: num(m['uncertainty_grid_x']),
+    gridY: num(m['uncertainty_grid_y']),
   };
 }
 
@@ -338,70 +364,178 @@ export function validationRows(
   return rows;
 }
 
-/** What to tell the person holding the board, from the last frame. */
-export function guidance(status: SessionStatus): string {
-  switch (status.verdict) {
-    case 'NO_IMAGE':
-      return 'No images from this camera.';
-    case 'TOO_FEW_CORNERS':
-      return status.corners === 0
-        ? 'Show the camera the board.'
-        : `Found ${status.corners} corners; need ${status.minCorners}. Show more of the board.`;
-    case 'NO_POSE':
-      return "Found the corners, but can't tell where the board is. Hold it flatter to the camera.";
-    case 'MOVE_TO_NEW_POSE':
-      return status.captures === 0
-        ? 'Hold the board still for the first capture.'
-        : 'Tilt or move the board away from the faint axes, the last capture.';
-    case 'HOLD_STILL':
-      return 'Far enough. Hold still to capture.';
-    case 'CAPTURED':
-      return 'Captured. Tilt or move the board to a new pose.';
-    case 'TARGET_REACHED':
-      return `${status.captures} captures: solve, or capture more by hand.`;
-    case 'NOT_COLLECTING':
-      return status.state === 'SOLVING'
-        ? 'Solving…'
-        : status.state === 'VALIDATING'
-          ? 'Validating: move the board all around the image, near and far, and tilted.'
-          : '';
+/** How much of the target the board must cover to be on it, as calibration_server has it. */
+export const ON_TARGET = 0.8;
+
+function centre(xy: number[]): [number, number] {
+  return [
+    (xy[0]! + xy[2]! + xy[4]! + xy[6]!) / 4,
+    (xy[1]! + xy[3]! + xy[5]! + xy[7]!) / 4,
+  ];
+}
+
+function area(xy: number[]): number {
+  let twice = 0;
+  for (let i = 0; i < 4; ++i) {
+    const j = (i + 1) % 4;
+    twice += xy[2 * i]! * xy[2 * j + 1]! - xy[2 * j]! * xy[2 * i + 1]!;
   }
+  return Math.abs(twice) / 2;
+}
+
+function side(xy: number[], i: number, j: number): number {
+  return Math.hypot(xy[2 * j]! - xy[2 * i]!, xy[2 * j + 1]! - xy[2 * i + 1]!);
 }
 
 /**
- * Where the board is in getting the next capture: first far enough from the last one, by
- * turning or moving it (either will do), then still.  Null when it isn't working toward one.
+ * How to get the board, at `board`, to `target`, in words: which way on the screen, nearer or
+ * farther, and which edge to tilt.  Outlines go around from the board's origin: its top edge is
+ * the first side, its left the last.  Null if it's there already.
  */
-export interface NextCapture {
-  step: 'move' | 'hold';
-  turnedDeg: number;
-  turnDeg: number;
-  movedCm: number;
-  moveCm: number;
-  /** How far each is toward enough, 0 to 1. */
-  turnFraction: number;
-  moveFraction: number;
-}
-
-export function nextCapture(status: SessionStatus): NextCapture | null {
-  if (
-    status.state !== 'COLLECTING' ||
-    status.captures === 0 ||
-    (status.verdict !== 'MOVE_TO_NEW_POSE' && status.verdict !== 'HOLD_STILL')
-  ) {
+export function directions(
+  board: number[],
+  target: number[],
+  width: number,
+): string | null {
+  const parts: string[] = [];
+  const [bx, by] = centre(board);
+  const [tx, ty] = centre(target);
+  const far = 0.06 * width;
+  const vertical = Math.abs(ty - by) > far ? (ty < by ? 'up' : 'down') : '';
+  const across = Math.abs(tx - bx) > far ? (tx < bx ? 'left' : 'right') : '';
+  if (vertical || across) {
+    parts.push(
+      `${[vertical, across].filter((w) => w).join(' and ')} on the screen`,
+    );
+  }
+  const scale = Math.sqrt(area(target) / Math.max(area(board), 1));
+  if (scale > 1.15) {
+    parts.push('closer');
+  } else if (scale < 0.87) {
+    parts.push('farther away');
+  }
+  // An edge farther from the camera looks shorter than the one across from it.
+  const tilts: string[] = [];
+  const topOverBottom = (xy: number[]) => side(xy, 0, 1) / side(xy, 3, 2);
+  const leftOverRight = (xy: number[]) => side(xy, 0, 3) / side(xy, 1, 2);
+  const tb = topOverBottom(target) / topOverBottom(board);
+  const lr = leftOverRight(target) / leftOverRight(board);
+  if (tb < 0.92) tilts.push('the top away from the camera');
+  else if (tb > 1 / 0.92) tilts.push('the bottom away from the camera');
+  if (lr < 0.92) tilts.push('the left side away');
+  else if (lr > 1 / 0.92) tilts.push('the right side away');
+  if (parts.length === 0 && tilts.length === 0) {
     return null;
   }
-  const fraction = (done: number, needed: number) =>
-    needed > 0 ? Math.min(Math.max(done / needed, 0), 1) : 0;
-  return {
-    step: status.verdict === 'HOLD_STILL' ? 'hold' : 'move',
-    turnedDeg: status.movedRotationDeg,
-    turnDeg: status.moveRotationDeg,
-    movedCm: status.movedTranslationM * 100,
-    moveCm: status.moveTranslationM * 100,
-    turnFraction: fraction(status.movedRotationDeg, status.moveRotationDeg),
-    moveFraction: fraction(status.movedTranslationM, status.moveTranslationM),
-  };
+  let words = parts.length > 0 ? `Move the board ${parts.join(', ')}` : '';
+  if (tilts.length > 0) {
+    words += `${words ? ', and tilt ' : 'Tilt '}${tilts.join(' and ')}`;
+  }
+  return words + '.';
+}
+
+/** What to tell the person holding the board, from the last frame: a line, and why. */
+export function guidance(
+  status: SessionStatus,
+  width: number,
+): {say: string; why: string} {
+  const target = status.targetOutline;
+  const board = status.boardOutline;
+  switch (status.verdict) {
+    case 'NO_IMAGE':
+      return {say: 'No images from this camera.', why: ''};
+    case 'TOO_FEW_CORNERS':
+      return status.corners === 0
+        ? {
+            say: 'Show the camera the board.',
+            why: target ? 'Hold it up in the yellow outline.' : '',
+          }
+        : {
+            say: `Show more of the board.`,
+            why: `Found ${status.corners} corners; need ${status.minCorners}.`,
+          };
+    case 'NO_POSE':
+      return {
+        say: "Found the corners, but can't tell where the board is.",
+        why: 'Hold it flatter to the camera.',
+      };
+    case 'MOVE_TO_NEW_POSE':
+    case 'HOLD_STILL': {
+      const first =
+        status.captures === 0
+          ? "A tilted board measures the focal length; a flat one can't."
+          : '';
+      if (target && board) {
+        if (status.onTarget >= ON_TARGET || !directions(board, target, width)) {
+          return status.verdict === 'HOLD_STILL'
+            ? {say: 'Hold still.', why: 'The board is in the outline.'}
+            : {
+                say: 'Move to the next outline.',
+                why: 'This pose is captured already.',
+              };
+        }
+        return {
+          say: directions(board, target, width)!,
+          why:
+            first ||
+            'Into the yellow outline. Any still pose that helps is captured too.',
+        };
+      }
+      return status.verdict === 'HOLD_STILL'
+        ? {say: 'Hold still.', why: ''}
+        : {say: 'Move the board somewhere new.', why: ''};
+    }
+    case 'CAPTURED':
+      return {say: 'Captured.', why: 'On to the next outline.'};
+    case 'TARGET_REACHED':
+      return {
+        say: `${status.captures} captures: the most this session takes.`,
+        why: 'Solve, raise the limit, or capture more by hand.',
+      };
+    case 'NOT_COLLECTING':
+      return {
+        say:
+          status.state === 'SOLVING'
+            ? 'Solving…'
+            : status.state === 'VALIDATING'
+              ? 'Validating: move the board all around the image, near and far, and tilted.'
+              : '',
+        why: '',
+      };
+  }
+}
+
+/** The uncertainty marks the meter shows: good enough, and overkill. */
+export const GOOD_PX = 0.2;
+export const OVERKILL_PX = 0.1;
+
+/** Where `px` sits on the meter, 0 (10 px, or more) to 1 (0.07 px, or less), on a log scale. */
+export function meterPosition(px: number): number {
+  const top = Math.log10(10);
+  const bottom = Math.log10(0.07);
+  const v = Math.log10(Math.min(10, Math.max(0.07, px)));
+  return (top - v) / (top - bottom);
+}
+
+/** The uncertainty, for people: to two places under a pixel, one above, none past 10. */
+export function pixelsText(px: number | null): string {
+  if (px === null) {
+    return '–';
+  }
+  return px >= 10
+    ? `${Math.round(px)} px`
+    : px >= 1
+      ? `${px.toFixed(1)} px`
+      : `${px.toFixed(2)} px`;
+}
+
+/** How much capturing this frame would cut the uncertainty, as a percentage. */
+export function gainText(gain: number | null): string {
+  if (gain === null) {
+    return '–';
+  }
+  const percent = gain * 100;
+  return `−${percent >= 10 ? percent.toFixed(0) : percent.toFixed(1)}%`;
 }
 
 /** The ArUco dictionaries calibration_server knows, and their sizes. */

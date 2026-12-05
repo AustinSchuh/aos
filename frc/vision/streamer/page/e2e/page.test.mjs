@@ -514,12 +514,28 @@ test("calibrating: start, captures, export, download, cancel", async () => {
   );
   await page.waitFor(
     `(() => {
-      const m = /(\\d+) of 10 captures/.exec(document.body.innerText);
-      return m && Number(m[1]) >= 3;
+      const n = document.querySelector('.readout .value')?.textContent.trim();
+      return n && Number(n) >= 3;
     })()`,
     {what: "three captures", timeoutMs: 30000},
   );
+  // How well the lens is known, the map of where it isn't, and where to put
+  // the board next.
+  assert.match(
+    await page.waitFor(
+      `document.querySelectorAll('.readout .value')[1]?.textContent.trim() || null`,
+      {what: "the uncertainty"},
+    ),
+    /^[\d.]+ px$/,
+  );
+  await page.waitFor(`document.querySelector('.uncertainty-ramp') !== null`, {
+    what: "the uncertainty map",
+  });
   await screenshot("calibrating");
+  await page.waitFor(
+    `[...document.querySelectorAll('.calibrate-live button')].some((b) => b.textContent.trim() === 'Skip this target' && !b.disabled)`,
+    {what: "a target to skip"},
+  );
 
   await page.clickButton("Export the images");
   const href = await page.waitFor(

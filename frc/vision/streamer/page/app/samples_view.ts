@@ -11,28 +11,83 @@ import {
 
 import {Capture, coverage} from '../lib/calibration.js';
 
-/** The coverage grid's cells across; rows follow the image's shape. */
+/** The coverage grid's cells across, without an uncertainty map; rows follow the image's shape. */
 const GRID_COLUMNS = 16;
 
+/** The uncertainty map's colours: low recedes into the dark page, high is hot. */
+const RAMP = [
+  '#0d366b',
+  '#104281',
+  '#1c5cab',
+  '#2a78d6',
+  '#5598e7',
+  '#86b6ef',
+  '#e8c070',
+  '#f09a4a',
+  '#e8663a',
+  '#d93a2b',
+];
+/** The map's scale, in pixels, log. */
+const LOW_PX = 0.05;
+const HIGH_PX = 50;
+
+function hex(colour: string): [number, number, number] {
+  return [1, 3, 5].map((i) => parseInt(colour.slice(i, i + 2), 16)) as [
+    number,
+    number,
+    number,
+  ];
+}
+
+/** The colour of `px` of uncertainty. */
+export function rampColour(px: number): string {
+  const t =
+    (Math.log10(Math.min(HIGH_PX, Math.max(LOW_PX, px))) - Math.log10(LOW_PX)) /
+    (Math.log10(HIGH_PX) - Math.log10(LOW_PX));
+  const f = t * (RAMP.length - 1);
+  const i = Math.min(RAMP.length - 2, Math.floor(f));
+  const u = f - i;
+  const a = hex(RAMP[i]!);
+  const b = hex(RAMP[i + 1]!);
+  return `rgb(${a.map((c, k) => Math.round(c + (b[k]! - c) * u)).join(',')})`;
+}
+
+/** The ramp as a CSS gradient, for its legend. */
+export const RAMP_GRADIENT = `linear-gradient(90deg, ${RAMP.join(', ')})`;
+
 /**
- * Where the captures' corners are in the image, as intrinsics_calibration's "Captured Point
- * Visualization" showed them: a grid shading the cells no capture has reached (the image's
- * corners and edges fix the distortion, and are the easiest to miss), every capture's corners,
- * the selected or newest one's outlined, and after a solve each corner's leftover error as a
- * magnified arrow.  Clicking picks the capture with the nearest corner.
+ * Where the lens is uncertain, and where the captures are: calibration_server's uncertainty
+ * map (how far off a ray through each part of the image may be, if solved now) under every
+ * capture's corners, faint, the selected or newest one's outlined, the target to put the board
+ * in next, and the board now.  After a solve, each corner's leftover error as a magnified
+ * arrow.  Without a map, a grid shades the cells no capture has reached.  Clicking picks the
+ * capture with the nearest corner.
  */
 @Component({
   selector: 'samples-view',
   template: `
     <canvas #canvas (click)="click($event)"></canvas>
+    <div class="uncertainty-ramp" *ngIf="hasMap">
+      <span class="ramp" [style.background]="rampGradient"></span>
+      <span class="ticks">
+        <span>0.05 px</span>
+        <span>0.5</span>
+        <span>5</span>
+        <span>50 px</span>
+      </span>
+    </div>
     <div class="samples-legend">
-      <span>
+      <span *ngIf="!hasMap">
         <span class="swatch empty"></span>
         no capture yet
       </span>
       <span>
         <span class="swatch dot"></span>
-        corners
+        corners captured
+      </span>
+      <span *ngIf="target">
+        <span class="swatch target"></span>
+        put the board here
       </span>
       <span *ngIf="residuals">
         <span class="swatch arrow"></span>
@@ -45,6 +100,13 @@ export class SamplesView implements AfterViewInit, OnChanges {
   @Input({required: true}) captures: Capture[] = [];
   @Input({required: true}) width = 0;
   @Input({required: true}) height = 0;
+  /** How far off a ray through each cell may be, row-major, gridX × gridY; empty for none. */
+  @Input() uncertainty: number[] = [];
+  @Input() gridX = 0;
+  @Input() gridY = 0;
+  /** The target's and the board's outlines, corners x, y around; null for none. */
+  @Input() target: number[] | null = null;
+  @Input() board: number[] | null = null;
   /** Each capture's corners' errors, in pixels, if solved. */
   @Input() residuals: {dx: number; dy: number}[][] | null = null;
   @Input() selected: number | null = null;
@@ -55,6 +117,15 @@ export class SamplesView implements AfterViewInit, OnChanges {
   @ViewChild('canvas') canvas?: ElementRef<HTMLCanvasElement>;
 
   readonly residualScale = 50;
+  readonly rampGradient = RAMP_GRADIENT;
+
+  get hasMap(): boolean {
+    return (
+      this.gridX > 0 &&
+      this.gridY > 0 &&
+      this.uncertainty.length === this.gridX * this.gridY
+    );
+  }
 
   ngAfterViewInit(): void {
     this.draw();
@@ -102,48 +173,25 @@ export class SamplesView implements AfterViewInit, OnChanges {
     context.fillStyle = color('--bg', '#111418');
     context.fillRect(0, 0, canvas.width, canvas.height);
 
-    // The grid: cells no capture has reached, tinted to draw the eye.
-    const rows = Math.max(
-      1,
-      Math.round((GRID_COLUMNS * this.height) / this.width),
-    );
-    const counts = coverage(
-      this.captures,
-      this.width,
-      this.height,
-      GRID_COLUMNS,
-      rows,
-    );
-    const cellWidth = canvas.width / GRID_COLUMNS;
-    const cellHeight = canvas.height / rows;
-    context.fillStyle = color('--warn', '#f0b429');
-    for (let row = 0; row < rows; ++row) {
-      for (let column = 0; column < GRID_COLUMNS; ++column) {
-        if (counts[row * GRID_COLUMNS + column] === 0) {
-          context.globalAlpha = 0.14;
+    if (this.hasMap) {
+      // The uncertainty, cell by cell.
+      const cellWidth = canvas.width / this.gridX;
+      const cellHeight = canvas.height / this.gridY;
+      for (let row = 0; row < this.gridY; ++row) {
+        for (let column = 0; column < this.gridX; ++column) {
+          context.fillStyle = rampColour(
+            this.uncertainty[row * this.gridX + column]!,
+          );
           context.fillRect(
-            column * cellWidth + 1,
-            row * cellHeight + 1,
-            cellWidth - 2,
-            cellHeight - 2,
+            Math.floor(column * cellWidth),
+            Math.floor(row * cellHeight),
+            Math.ceil(cellWidth),
+            Math.ceil(cellHeight),
           );
         }
       }
-    }
-    context.globalAlpha = 1;
-    context.strokeStyle = color('--line', '#2c333d');
-    context.lineWidth = 1;
-    for (let column = 1; column < GRID_COLUMNS; ++column) {
-      context.beginPath();
-      context.moveTo(column * cellWidth, 0);
-      context.lineTo(column * cellWidth, canvas.height);
-      context.stroke();
-    }
-    for (let row = 1; row < rows; ++row) {
-      context.beginPath();
-      context.moveTo(0, row * cellHeight);
-      context.lineTo(canvas.width, row * cellHeight);
-      context.stroke();
+    } else {
+      this.drawCoverage(context, canvas, color);
     }
 
     // Every capture's corners.
@@ -157,8 +205,14 @@ export class SamplesView implements AfterViewInit, OnChanges {
       }
       context.fillStyle = this.dropping.has(index)
         ? color('--bad', '#e25c5c')
-        : color('--accent', '#4ea1ff');
-      context.globalAlpha = this.dropping.has(index) ? 0.8 : 0.55;
+        : this.hasMap
+          ? color('--text', '#e6e9ee')
+          : color('--accent', '#4ea1ff');
+      context.globalAlpha = this.dropping.has(index)
+        ? 0.8
+        : this.hasMap
+          ? 0.3
+          : 0.55;
       for (const corner of capture.corners) {
         context.beginPath();
         context.arc(corner.x * scale, corner.y * scale, radius, 0, 2 * Math.PI);
@@ -220,6 +274,81 @@ export class SamplesView implements AfterViewInit, OnChanges {
         context.closePath();
         context.stroke();
       }
+    }
+
+    // Where to put the board next, dashed, and where it is.
+    const quad = (xy: number[]) => {
+      context.beginPath();
+      for (let i = 0; i < 4; ++i) {
+        const x = xy[2 * i]! * scale;
+        const y = xy[2 * i + 1]! * scale;
+        if (i === 0) context.moveTo(x, y);
+        else context.lineTo(x, y);
+      }
+      context.closePath();
+    };
+    context.lineWidth = 2 * ratio;
+    if (this.board) {
+      quad(this.board);
+      context.strokeStyle = color('--corners-posed', '#00d9e6');
+      context.stroke();
+    }
+    if (this.target) {
+      quad(this.target);
+      context.strokeStyle = color('--target', '#ffd166');
+      context.setLineDash([6 * ratio, 4 * ratio]);
+      context.stroke();
+      context.setLineDash([]);
+    }
+  }
+
+  /** Without an uncertainty map: a grid tinting the cells no capture has reached. */
+  private drawCoverage(
+    context: CanvasRenderingContext2D,
+    canvas: HTMLCanvasElement,
+    color: (name: string, fallback: string) => string,
+  ): void {
+    const rows = Math.max(
+      1,
+      Math.round((GRID_COLUMNS * this.height) / this.width),
+    );
+    const counts = coverage(
+      this.captures,
+      this.width,
+      this.height,
+      GRID_COLUMNS,
+      rows,
+    );
+    const cellWidth = canvas.width / GRID_COLUMNS;
+    const cellHeight = canvas.height / rows;
+    context.fillStyle = color('--warn', '#f0b429');
+    for (let row = 0; row < rows; ++row) {
+      for (let column = 0; column < GRID_COLUMNS; ++column) {
+        if (counts[row * GRID_COLUMNS + column] === 0) {
+          context.globalAlpha = 0.14;
+          context.fillRect(
+            column * cellWidth + 1,
+            row * cellHeight + 1,
+            cellWidth - 2,
+            cellHeight - 2,
+          );
+        }
+      }
+    }
+    context.globalAlpha = 1;
+    context.strokeStyle = color('--line', '#2c333d');
+    context.lineWidth = 1;
+    for (let column = 1; column < GRID_COLUMNS; ++column) {
+      context.beginPath();
+      context.moveTo(column * cellWidth, 0);
+      context.lineTo(column * cellWidth, canvas.height);
+      context.stroke();
+    }
+    for (let row = 1; row < rows; ++row) {
+      context.beginPath();
+      context.moveTo(0, row * cellHeight);
+      context.lineTo(canvas.width, row * cellHeight);
+      context.stroke();
     }
   }
 }

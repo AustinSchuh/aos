@@ -6,8 +6,10 @@ import {
   boardProblem,
   Capture,
   coverage,
+  directions,
+  gainText,
   guidance,
-  nextCapture,
+  meterPosition,
   parseSession,
   parseStatus,
   pose,
@@ -23,8 +25,6 @@ const STATUS = {
   verdict: 'TOO_FEW_CORNERS',
   corners: 0,
   min_corners: 15,
-  moved: 0,
-  motion: 0,
   captures: 0,
   target_captures: 70,
   error: '',
@@ -37,62 +37,98 @@ const BOARD = {
   square_length: 0.04,
   marker_length: 0.03,
   dictionary: 'DICT_5X5_100',
+}; // The board, and boards moved from it: outlines around from its origin's corner.
+const W = 1456;
+const SQUARE = [500, 400, 900, 400, 900, 650, 500, 650];
+const shift = (xy: number[], dx: number, dy: number) =>
+  xy.map((v, i) => v + (i % 2 ? dy : dx));
+const grow = (xy: number[], k: number) => {
+  const cx = (xy[0]! + xy[2]!) / 2;
+  const cy = (xy[1]! + xy[5]!) / 2;
+  return xy.map((v, i) => (i % 2 ? cy + (v - cy) * k : cx + (v - cx) * k));
 };
 
 test('a status says what to do', () => {
-  const status = parseStatus(STATUS)!;
+  const status = parseStatus({
+    ...STATUS,
+    uncertainty_px: 0.31,
+    view_gain: 0.042,
+    min_gain: 0.005,
+    motion_px: 0.4,
+    still: true,
+    target_outline: shift(SQUARE, -300, -200),
+    board_outline: SQUARE,
+    on_target: 0.1,
+  })!;
   assert.equal(status.state, 'COLLECTING');
   assert.equal(status.camera, 2);
   assert.equal(status.sessionSequence, 3);
-  assert.equal(guidance(status), 'Show the camera the board.');
+  assert.equal(status.uncertaintyPx, 0.31);
+  assert.equal(status.viewGain, 0.042);
+  assert.equal(status.still, true);
+  assert.equal(status.targetOutline?.length, 8);
+  assert.equal(guidance(status, W).say, 'Show the camera the board.');
   assert.match(
-    guidance({...status, verdict: 'TOO_FEW_CORNERS', corners: 9}),
+    guidance({...status, corners: 9}, W).why,
     /Found 9 corners; need 15/,
   );
-  assert.match(guidance({...status, verdict: 'HOLD_STILL'}), /Hold still/);
-  assert.match(
-    guidance({...status, verdict: 'MOVE_TO_NEW_POSE', captures: 3}),
-    /faint axes/,
+  // Toward the target, in words.
+  assert.equal(
+    guidance({...status, verdict: 'MOVE_TO_NEW_POSE', captures: 3}, W).say,
+    'Move the board up and left on the screen.',
   );
+  // The first capture says why it's tilted.
   assert.match(
-    guidance({...status, verdict: 'MOVE_TO_NEW_POSE', captures: 0}),
-    /first capture/,
+    guidance({...status, verdict: 'MOVE_TO_NEW_POSE'}, W).why,
+    /focal length/,
   );
+  // On it: hold.
+  assert.equal(
+    guidance({...status, verdict: 'HOLD_STILL', onTarget: 0.9}, W).say,
+    'Hold still.',
+  );
+  // Absent, they're null, not 0.
+  const bare = parseStatus(STATUS)!;
+  assert.equal(bare.uncertaintyPx, null);
+  assert.equal(bare.viewGain, null);
+  assert.equal(bare.targetOutline, null);
   assert.equal(parseStatus('nope'), null);
 });
 
-test('the next capture is told in degrees and centimeters', () => {
-  const status = parseStatus({
-    ...STATUS,
-    verdict: 'MOVE_TO_NEW_POSE',
-    captures: 4,
-    moved_rotation_deg: 12,
-    moved_translation_m: 0.09,
-    move_rotation_deg: 30,
-    move_translation_m: 0.3,
-  })!;
-  const next = nextCapture(status)!;
-  assert.equal(next.step, 'move');
-  assert.equal(next.turnedDeg, 12);
-  assert.equal(next.turnDeg, 30);
-  assert.ok(Math.abs(next.movedCm - 9) < 1e-9);
-  assert.ok(Math.abs(next.moveCm - 30) < 1e-9);
-  assert.ok(Math.abs(next.turnFraction - 0.4) < 1e-9);
-  assert.ok(Math.abs(next.moveFraction - 0.3) < 1e-9);
+test('directions say which way, how near, and which edge to tilt', () => {
+  assert.equal(directions(SQUARE, SQUARE, W), null);
+  assert.equal(
+    directions(SQUARE, shift(SQUARE, 300, 0), W),
+    'Move the board right on the screen.',
+  );
+  assert.equal(
+    directions(SQUARE, grow(SQUARE, 1.5), W),
+    'Move the board closer.',
+  );
+  assert.equal(
+    directions(SQUARE, grow(SQUARE, 0.6), W),
+    'Move the board farther away.',
+  );
+  // Its top edge shorter: the top tipped away.
+  const topAway = [550, 400, 850, 400, 900, 650, 500, 650];
+  assert.equal(
+    directions(SQUARE, topAway, W),
+    'Tilt the top away from the camera.',
+  );
+  assert.equal(
+    directions(SQUARE, shift(topAway, 0, 300), W),
+    'Move the board down on the screen, and tilt the top away from the camera.',
+  );
+});
 
-  // Far enough: holding still is what's left, and the meters stay full.
-  const holding = nextCapture({
-    ...status,
-    verdict: 'HOLD_STILL',
-    movedRotationDeg: 45,
-  })!;
-  assert.equal(holding.step, 'hold');
-  assert.equal(holding.turnFraction, 1);
-
-  // Nothing to move away from yet, or not collecting.
-  assert.equal(nextCapture({...status, captures: 0}), null);
-  assert.equal(nextCapture({...status, verdict: 'TOO_FEW_CORNERS'}), null);
-  assert.equal(nextCapture({...status, state: 'SOLVING'}), null);
+test('the meter and the live gain read in pixels and percent', () => {
+  assert.equal(meterPosition(10), 0);
+  assert.equal(meterPosition(100), 0);
+  assert.equal(meterPosition(0.07), 1);
+  assert.ok(meterPosition(0.1) > meterPosition(0.2));
+  assert.equal(gainText(0.042), '−4.2%');
+  assert.equal(gainText(0.25), '−25%');
+  assert.equal(gainText(null), '–');
 });
 
 test('a session parses, solve and all', () => {
@@ -113,8 +149,12 @@ test('a session parses, solve and all', () => {
         corners: [{x: 10.5, y: 20.25, id: 3}],
         rvec: [0, 0, 0],
         tvec: [0, 0, 1],
+        uncertainty_px: 2.5,
       },
     ],
+    uncertainty_map: [1, 2, 3, 4, 5, 6],
+    uncertainty_grid_x: 3,
+    uncertainty_grid_y: 2,
     current: {
       node_name: 'orin',
       camera_number: 2,
@@ -149,6 +189,10 @@ test('a session parses, solve and all', () => {
   // Hundredths of a pixel.
   assert.deepEqual(session.solve!.residuals, [[{dx: 0.25, dy: -0.5}]]);
   assert.equal(session.solve!.valid, true);
+  assert.equal(session.captures[0]!.uncertaintyPx, 2.5);
+  assert.deepEqual(session.uncertaintyMap, [1, 2, 3, 4, 5, 6]);
+  assert.equal(session.gridX, 3);
+  assert.equal(session.gridY, 2);
 });
 
 test('boards are checked as calibration_server checks them', () => {
@@ -177,6 +221,7 @@ function capture(points: [number, number][], rvec = [0, 0, 0]): Capture {
     corners: points.map(([x, y], id) => ({x, y, id})),
     rvec,
     tvec: [0, 0, 2],
+    uncertaintyPx: 0,
   };
 }
 

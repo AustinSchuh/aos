@@ -7,9 +7,13 @@ import {
   CAMERA_ID_PATTERN,
   Capture,
   DICTIONARIES,
+  gainText,
+  GOOD_PX,
   guidance,
-  nextCapture,
-  NextCapture,
+  meterPosition,
+  ON_TARGET,
+  OVERKILL_PX,
+  pixelsText,
   pose,
   sameBoard,
   SavedBoard,
@@ -53,7 +57,8 @@ function fromForm(form: BoardForm): Board {
 /**
  * The Calibrate tab: start a session on a camera, collect captures of a ChArUco board while
  * watching the camera's video, with camera_streamer drawing in calibration_server's corners and
- * axes, solve, look the result over, and save it to download and commit.
+ * the pose to put the board in next, watch how well the lens is known and where it isn't, look
+ * the continual solve over, and save it to download and commit.
  */
 @Component({
   selector: 'calibrate-panel',
@@ -114,17 +119,54 @@ export class CalibratePanel {
       : null;
   }
 
-  get guidance(): string {
+  readonly onTarget = ON_TARGET;
+  readonly goodPx = GOOD_PX;
+  readonly overkillPx = OVERKILL_PX;
+  readonly meter = meterPosition;
+  readonly pixels = pixelsText;
+  readonly gain = gainText;
+
+  get guidance(): {say: string; why: string} {
     const status = this.calibration.status;
-    if (this.calibration.justCaptured !== null) {
-      return `Captured #${this.calibration.justCaptured}. Tilt or move the board to a new pose.`;
+    const just = this.calibration.justCaptured;
+    if (just !== null) {
+      const entry = this.captureLog.find((e) => e.n === just);
+      return {
+        say: `Captured #${just}.`,
+        why: entry
+          ? `Uncertainty ${entry.before} → ${entry.after}. On to the next outline.`
+          : 'On to the next outline.',
+      };
     }
-    return status ? guidance(status) : '';
+    return status
+      ? guidance(status, this.session?.imageWidth || 1456)
+      : {say: '', why: ''};
   }
 
-  get next(): NextCapture | null {
-    const status = this.calibration.status;
-    return status ? nextCapture(status) : null;
+  get collecting(): boolean {
+    const state = this.calibration.status?.state;
+    return state === 'COLLECTING' || state === 'SOLVED';
+  }
+
+  /** The last few captures, newest first, and what each did to the uncertainty. */
+  get captureLog(): {n: number; before: string; after: string; cut: string}[] {
+    const captures = this.captures;
+    const log = [];
+    for (
+      let i = captures.length - 1;
+      i >= Math.max(0, captures.length - 5);
+      --i
+    ) {
+      const after = captures[i]!.uncertaintyPx;
+      const before = i > 0 ? captures[i - 1]!.uncertaintyPx : null;
+      log.push({
+        n: i + 1,
+        before: before === null ? 'the guess' : pixelsText(before),
+        after: pixelsText(after),
+        cut: before ? `(${gainText(1 - after / before)})` : '',
+      });
+    }
+    return log;
   }
 
   get cameraChoice(): number | null {
@@ -284,6 +326,10 @@ export class CalibratePanel {
 
   capture(): void {
     void this.calibration.send({action: 'CAPTURE'});
+  }
+
+  skip(): void {
+    void this.calibration.send({action: 'SKIP_TARGET'});
   }
 
   undo(): void {

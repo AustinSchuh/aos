@@ -41,100 +41,106 @@
       </button>
     </div>
     <p class="how-to">
-      Captures are taken by themselves: tilt or move the board to a new pose,
-      then hold it still.
+      Put the board in the yellow outline and hold it still. Any still pose that
+      would help is captured, outline or not.
     </p>
     <camera-tile
       [class.captured]="calibration.justCaptured !== null"
+      [class.still]="collecting && status.still"
+      [class.moving]="collecting && !status.still && status.corners > 0"
       [camera]="status.camera"
       [stream]="stream(status.camera)"
       [stoppedMs]="stoppedMs(status.camera)"
       [line]="status.corners + ' corners'"
     ></camera-tile>
-    <div class="axes-legend">
+    <div class="overlay-legend">
       <span>
-        <span class="swatch corners-posed"></span>
-        corners, board found
+        <span class="line target"></span>
+        put the board here
       </span>
       <span>
-        <span class="swatch corners-unposed"></span>
-        corners only
+        <span class="line"></span>
+        corners found
       </span>
-      <span>
-        <span class="swatch axis-x"></span>
-        x
+      <span
+        class="motion"
+        *ngIf="collecting && status.corners > 0"
+        [class.still]="status.still"
+      >
+        {{ status.still ? 'Still' : 'Moving' }}
       </span>
-      <span>
-        <span class="swatch axis-y"></span>
-        y
-      </span>
-      <span>
-        <span class="swatch axis-z"></span>
-        out of the board
-      </span>
-      <span>bright: the board now</span>
-      <span>faint: the last capture, to get away from</span>
     </div>
     <p
       class="guidance"
-      [class.ok]="
-        calibration.justCaptured !== null || status.verdict === 'HOLD_STILL'
+      [class.ok]="calibration.justCaptured !== null"
+      [class.hold]="
+        calibration.justCaptured === null && status.onTarget >= onTarget
       "
     >
-      {{ guidance }}
+      {{ guidance.say }}
     </p>
-    <ol class="next-capture" *ngIf="next as n">
-      <li [class.current]="n.step === 'move'" [class.done]="n.step === 'hold'">
-        <span class="step-name">New pose: either will do</span>
-        <span class="meter-row">
-          <span class="meter-label">Tilt</span>
-          <span class="meter">
-            <span
-              class="meter-fill"
-              [style.width.%]="100 * n.turnFraction"
-            ></span>
-          </span>
-          <span class="meter-value">
-            {{ n.turnedDeg | number: '1.0-0' }}° of {{ n.turnDeg | number:
-            '1.0-0' }}°
-          </span>
+    <p class="guidance-why">{{ guidance.why }}</p>
+    <div class="readout">
+      <div>
+        <span class="value">{{ status.captures }}</span>
+        <span class="label">
+          captures (stops at {{ status.targetCaptures }})
         </span>
-        <span class="meter-row">
-          <span class="meter-label">Move</span>
-          <span class="meter">
-            <span
-              class="meter-fill"
-              [style.width.%]="100 * n.moveFraction"
-            ></span>
-          </span>
-          <span class="meter-value">
-            {{ n.movedCm | number: '1.0-0' }} of {{ n.moveCm | number: '1.0-0'
-            }} cm
-          </span>
+      </div>
+      <div>
+        <span class="value">{{ pixels(status.uncertaintyPx) }}</span>
+        <span class="label">uncertainty, mean across the image</span>
+      </div>
+      <div>
+        <span
+          class="value gain"
+          [class.helps]="
+            status.viewGain !== null && status.viewGain >= status.minGain
+          "
+          [class.useless]="
+            status.viewGain === null || status.viewGain < status.minGain
+          "
+        >
+          {{ gain(status.viewGain) }}
         </span>
-      </li>
-      <li [class.current]="n.step === 'hold'">
-        <span class="step-name">Hold still</span>
-      </li>
-    </ol>
-    <div class="row">
-      <span class="captures-label">
-        Session: {{ status.captures }} of {{ status.targetCaptures }} captures
-      </span>
+        <span class="label">this view would cut it by</span>
+      </div>
     </div>
-    <div class="progress">
+    <div
+      class="scale"
+      role="img"
+      [attr.aria-label]="
+        'Uncertainty ' + pixels(status.uncertaintyPx) + ' on a scale to 0.1 px'
+      "
+    >
+      <div class="scale-track"></div>
+      <div class="scale-mark above" [style.left.%]="100 * meter(goodPx)">
+        <span>good, {{ goodPx }} px</span>
+      </div>
+      <div class="scale-mark" [style.left.%]="100 * meter(overkillPx)">
+        <span>overkill, {{ overkillPx }} px</span>
+      </div>
       <div
-        class="progress-bar"
-        [style.width.%]="(100 * status.captures) / status.targetCaptures"
+        class="scale-needle"
+        *ngIf="status.uncertaintyPx !== null"
+        [style.left.%]="100 * meter(status.uncertaintyPx)"
       ></div>
     </div>
     <div class="row">
       <span class="spacer"></span>
       <button
         type="button"
+        (click)="skip()"
+        [disabled]="calibration.busy || !status.targetOutline"
+        title="Ask for a pose somewhere else, for one that can't be reached"
+      >
+        Skip this target
+      </button>
+      <button
+        type="button"
         (click)="capture()"
         [disabled]="calibration.busy || status.state === 'SOLVING'"
-        title="Capture the next frame the board is found in, without waiting for a new pose"
+        title="Capture the next frame the board is found in, whatever it would add"
       >
         Capture now
       </button>
@@ -147,11 +153,14 @@
       </button>
       <button
         type="button"
-        class="primary"
+        [class.primary]="
+          status.uncertaintyPx !== null && status.uncertaintyPx <= overkillPx
+        "
         (click)="solve()"
         [disabled]="
           calibration.busy || status.captures < 4 || status.state === 'SOLVING'
         "
+        title="Solves run by themselves as captures come; this waits for one of every capture"
       >
         {{ status.state === 'SOLVING' ? 'Solving…' : 'Solve' }}
       </button>
@@ -162,16 +171,27 @@
   </section>
 
   <section class="card" *ngIf="session as session">
-    <h2>Where the captures are</h2>
+    <h2>Where the lens is uncertain</h2>
     <samples-view
       [captures]="captures"
       [width]="session.imageWidth"
       [height]="session.imageHeight"
+      [uncertainty]="session.uncertaintyMap"
+      [gridX]="session.gridX"
+      [gridY]="session.gridY"
+      [target]="status.targetOutline"
+      [board]="status.boardOutline"
       [residuals]="residuals"
       [selected]="selected"
       [dropping]="dropping"
       (pick)="pick($event)"
     ></samples-view>
+    <ol class="capture-log" *ngIf="captureLog.length > 0">
+      <li *ngFor="let entry of captureLog">
+        <b>#{{ entry.n }}</b>
+        {{ entry.before }} → {{ entry.after }} {{ entry.cut }}
+      </li>
+    </ol>
     <h3>Board poses</h3>
     <svg
       class="pose-plot"
