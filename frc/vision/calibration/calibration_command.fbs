@@ -49,6 +49,8 @@ enum CommandAction : ubyte {
   EXPORT_IMAGES = 15,
   // Asks for another pose than the target: one somewhere else.
   SKIP_TARGET = 16,
+  // Sets the camera's lens and sensor: lens.
+  SET_LENS = 17,
 }
 
 table Command {
@@ -64,6 +66,7 @@ table Command {
   camera_id:string (id: 8);
   checks:[ValidationCheck] (id: 9);
   validate_solved:bool (id: 10);
+  lens:LensSpec (id: 11);
 }
 
 root_type Command;

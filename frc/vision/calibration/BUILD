@@ -409,6 +409,8 @@ flatbuffer_ts_library(
         "frc/vision/calibration/camera-calibration.ts",
         "frc/vision/calibration/distortion-model.ts",
         "frc/vision/calibration/transformation-matrix.ts",
+        "frc/vision/calibration/lens-spec.ts",
+        "frc/vision/calibration/camera-lens-spec.ts",
     ],
     visibility = ["//visibility:public"],
     deps = ["//frc/vision:calibration_ts_fbs"],

@@ -223,6 +223,76 @@ TEST(LensEstimateTest, UndoingAViewUndoesItsPull) {
   }
 }
 
+// An AR0234 behind a 3.3 mm f/1.1 lens, focused at infinity: in focus from
+// f^2 / (N c) + f, c being the blur allowed.
+TEST(LensEstimateTest, HyperfocalDistance) {
+  EXPECT_NEAR(*HyperfocalDistance(3.3, 1.1, 3.0, 1.0), 3.3033, 1e-4);
+  EXPECT_NEAR(*HyperfocalDistance(3.3, 1.1, 3.0, 2.0), 1.6533, 1e-4);
+  EXPECT_FALSE(HyperfocalDistance(0.0, 1.1, 3.0, 2.0).has_value());
+  EXPECT_FALSE(HyperfocalDistance(3.3, 1.1, 3.0, 0.0).has_value());
+}
+
+// Focused at infinity, sharp from H; focused at H, from H / 2; focused
+// nearer, out to a far limit too.
+TEST(LensEstimateTest, InFocusDependsOnWhereItsFocused) {
+  const FocusRange infinity = *InFocus(3.3, 1.1, 3.0, 2.0, 0.0);
+  EXPECT_NEAR(infinity.near_m, 1.6533, 1e-4);
+  EXPECT_TRUE(std::isinf(infinity.far_m));
+  const FocusRange hyperfocal = *InFocus(3.3, 1.1, 3.0, 2.0, 1.6533);
+  EXPECT_NEAR(hyperfocal.near_m, 0.8267, 1e-3);
+  EXPECT_TRUE(std::isinf(hyperfocal.far_m));
+  const FocusRange near = *InFocus(3.3, 1.1, 3.0, 2.0, 1.0);
+  EXPECT_NEAR(near.near_m, 1.6533 / 2.6533, 1e-3);
+  EXPECT_NEAR(near.far_m, 1.6533 / 0.6533, 1e-3);
+}
+
+TEST(LensEstimateTest, TargetsStayInFocus) {
+  const BoardSpec board;
+  LensEstimate estimate(Pinhole(1100), kSize);
+  std::mt19937 random(2);
+  for (const double min_distance : {0.0, 1.65, 2.5}) {
+    for (int i = 0; i < 10; ++i) {
+      const std::optional<BoardTarget> target =
+          NextTarget(estimate, board, {}, 50, &random, min_distance);
+      ASSERT_TRUE(target.has_value()) << min_distance;
+      EXPECT_GE(NearestDistance(board, target->rvec, target->tvec),
+                min_distance);
+    }
+  }
+  // And no farther than the far limit, focused near.
+  for (int i = 0; i < 10; ++i) {
+    const std::optional<BoardTarget> target =
+        NextTarget(estimate, board, {}, 50, &random, 0.6, 1.2);
+    ASSERT_TRUE(target.has_value());
+    EXPECT_GE(NearestDistance(board, target->rvec, target->tvec), 0.6);
+    EXPECT_LE(FarthestDistance(board, target->rvec, target->tvec), 1.2);
+  }
+}
+
+// A pinhole's field of view is 2 atan(w / 2f); an equidistant fisheye's, with
+// the same focal length, is w / f radians: wider.
+TEST(LensEstimateTest, FieldOfViewCountsTheDistortion) {
+  const cv::Size size(1920, 1200);
+  const auto pinhole =
+      LensEstimate(CameraLens{.camera_matrix = (cv::Mat_<double>(3, 3) << 1100,
+                                                0, 960, 0, 1100, 600, 0, 0, 1),
+                              .dist_coeffs = cv::Mat::zeros(5, 1, CV_64F),
+                              .kannala_brandt = false},
+                   size)
+          .FieldOfViewDeg();
+  EXPECT_NEAR(pinhole.horizontal_deg, 82.22, 0.05);
+  const auto fisheye =
+      LensEstimate(CameraLens{.camera_matrix = (cv::Mat_<double>(3, 3) << 1100,
+                                                0, 960, 0, 1100, 600, 0, 0, 1),
+                              .dist_coeffs = cv::Mat::zeros(4, 1, CV_64F),
+                              .kannala_brandt = true},
+                   size)
+          .FieldOfViewDeg();
+  EXPECT_NEAR(fisheye.horizontal_deg, 2 * 960.0 / 1100 * 180 / M_PI, 0.05);
+  EXPECT_NEAR(fisheye.diagonal_deg,
+              2 * std::hypot(960.0, 600.0) / 1100 * 180 / M_PI, 0.05);
+}
+
 TEST(LensEstimateTest, OverlapOfOutlines) {
   const std::array<cv::Point2f, 4> a = {cv::Point2f(0, 0), cv::Point2f(10, 0),
                                         cv::Point2f(10, 10),

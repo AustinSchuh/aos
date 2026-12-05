@@ -46,6 +46,28 @@ enum FrameVerdict : ubyte {
   NOT_COLLECTING = 6,
   // As many captures as the target: solve, or capture more by hand.
   TARGET_REACHED = 7,
+  // Nearer than the lens is in focus.
+  TOO_CLOSE = 8,
+  // Farther than the lens is in focus, focused nearer than its hyperfocal
+  // distance.
+  TOO_FAR = 9,
+}
+
+// The camera's lens and sensor, as people enter them, for how near the board
+// can be and still be in focus.
+table LensSpec {
+  // The lens's f-number and focal length.
+  f_number:double (id: 0);
+  focal_length_mm:double (id: 1);
+  // The sensor's name, if a known one, and the size of the image's pixels on
+  // it: its own pixels', or more if the image is binned or scaled down.
+  sensor:string (id: 2);
+  pixel_pitch_um:double (id: 3);
+  // How much blur is still in focus, in the image's pixels: the circle of
+  // confusion.
+  blur_px:double (id: 4);
+  // Where the lens is focused, meters; 0 for infinity.
+  focus_m:double (id: 5);
 }
 
 // About 5 Hz, small.
@@ -90,6 +112,17 @@ table Status {
   target_outline:[float] (id: 21);
   board_outline:[float] (id: 22);
   on_target:double (id: 23);
+  // The lens's hyperfocal distance, meters, and the range in focus where it's
+  // focused: the far limit absent if infinite.  Absent without the lens's
+  // spec.
+  hyperfocal_m:double (id: 24);
+  // How far the board's nearest corner is, along the camera's axis, meters.
+  // Absent without a pose.
+  nearest_m:double (id: 25);
+  in_focus_near_m:double (id: 26);
+  in_focus_far_m:double (id: 27);
+  // How far the board's farthest corner is.
+  farthest_m:double (id: 28);
 }
 
 root_type Status;

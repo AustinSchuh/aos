@@ -127,11 +127,24 @@ table Session {
   uncertainty_grid_x:int (id: 18);
   uncertainty_grid_y:int (id: 19);
   uncertainty_px:double (id: 20);
+  // The camera's lens and sensor, as entered, and the focal length, in
+  // pixels, as LensEstimate finds it.
+  lens:LensSpec (id: 21);
+  estimated_focal_px:double (id: 22);
+  // The angle the image spans as estimated, distortion and all, degrees:
+  // across its middle, and corner to corner.
+  estimated_fov_h_deg:double (id: 23);
+  estimated_fov_d_deg:double (id: 24);
 }
 
 table CameraBoard {
   camera:int (id: 0);
   board:BoardSpec (id: 1);
+}
+
+table CameraLensSpec {
+  camera:int (id: 0);
+  lens:LensSpec (id: 1);
 }
 
 // What calibration_server keeps on the robot between sessions.
@@ -141,6 +154,8 @@ table BoardStore {
   // The last board used on each camera.
   last_boards:[CameraBoard] (id: 1);
   target_captures:int (id: 2);
+  // Each camera's lens.
+  lenses:[CameraLensSpec] (id: 3);
 }
 
 root_type Session;

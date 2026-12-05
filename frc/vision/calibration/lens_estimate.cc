@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <numbers>
 
 #include "Eigen/Geometry"
@@ -335,6 +336,25 @@ std::vector<double> LensEstimate::UncertaintyMap() const {
 
 double LensEstimate::MeanUncertainty() const { return Mean(covariance_); }
 
+LensEstimate::FieldOfView LensEstimate::FieldOfViewDeg() const {
+  const double w = image_size_.width, h = image_size_.height;
+  const double cx = parameters_[2], cy = parameters_[3];
+  // Each pair's rays, undistorted, and the angle between them.
+  const std::vector<cv::Point2d> pixels = {{0, cy}, {w, cy}, {cx, 0},
+                                           {cx, h}, {0, 0},  {w, h}};
+  std::vector<cv::Point2d> normalized;
+  cv::fisheye::undistortPoints(pixels, normalized, K(parameters_),
+                               D(parameters_));
+  const auto angle = [&](int a, int b) {
+    const cv::Vec3d u(normalized[a].x, normalized[a].y, 1.0);
+    const cv::Vec3d v(normalized[b].x, normalized[b].y, 1.0);
+    return std::acos(
+               std::clamp(u.dot(v) / (cv::norm(u) * cv::norm(v)), -1.0, 1.0)) *
+           180.0 / std::numbers::pi;
+  };
+  return {angle(0, 1), angle(2, 3), angle(4, 5)};
+}
+
 std::vector<cv::Point3f> BoardCorners(const BoardSpec &board) {
   std::vector<cv::Point3f> corners;
   for (int y = 1; y < board.squares_y; ++y) {
@@ -343,6 +363,62 @@ std::vector<cv::Point3f> BoardCorners(const BoardSpec &board) {
     }
   }
   return corners;
+}
+
+std::optional<double> HyperfocalDistance(double focal_length_mm,
+                                         double f_number, double pixel_pitch_um,
+                                         double blur_px) {
+  if (!(focal_length_mm > 0) || !(f_number > 0) || !(pixel_pitch_um > 0) ||
+      !(blur_px > 0)) {
+    return std::nullopt;
+  }
+  const double c_mm = blur_px * pixel_pitch_um / 1000.0;
+  return (focal_length_mm * focal_length_mm / (f_number * c_mm) +
+          focal_length_mm) /
+         1000.0;
+}
+
+std::optional<FocusRange> InFocus(double focal_length_mm, double f_number,
+                                  double pixel_pitch_um, double blur_px,
+                                  double focus_m) {
+  const std::optional<double> hyperfocal =
+      HyperfocalDistance(focal_length_mm, f_number, pixel_pitch_um, blur_px);
+  if (!hyperfocal.has_value()) {
+    return std::nullopt;
+  }
+  const double H = *hyperfocal;
+  const double infinity = std::numeric_limits<double>::infinity();
+  if (!(focus_m > 0)) {
+    return FocusRange{.near_m = H, .far_m = infinity, .hyperfocal_m = H};
+  }
+  const double s = focus_m;
+  return FocusRange{.near_m = H * s / (H + s),
+                    .far_m = s < H ? H * s / (H - s) : infinity,
+                    .hyperfocal_m = H};
+}
+
+double FarthestDistance(const BoardSpec &board, const cv::Vec3d &rvec,
+                        const cv::Vec3d &tvec) {
+  cv::Matx33d R;
+  cv::Rodrigues(rvec, R);
+  double farthest = -std::numeric_limits<double>::infinity();
+  for (const cv::Point3f &corner : BoardOutline(board)) {
+    farthest = std::max(
+        farthest, (R * cv::Vec3d(corner.x, corner.y, corner.z) + tvec)[2]);
+  }
+  return farthest;
+}
+
+double NearestDistance(const BoardSpec &board, const cv::Vec3d &rvec,
+                       const cv::Vec3d &tvec) {
+  cv::Matx33d R;
+  cv::Rodrigues(rvec, R);
+  double nearest = std::numeric_limits<double>::infinity();
+  for (const cv::Point3f &corner : BoardOutline(board)) {
+    nearest = std::min(nearest,
+                       (R * cv::Vec3d(corner.x, corner.y, corner.z) + tvec)[2]);
+  }
+  return nearest;
 }
 
 std::array<cv::Point3f, 4> BoardOutline(const BoardSpec &board) {
@@ -368,7 +444,9 @@ double IntersectionOverUnion(const std::array<cv::Point2f, 4> &a,
 std::optional<BoardTarget> NextTarget(const LensEstimate &estimate,
                                       const BoardSpec &board,
                                       const std::vector<cv::Point2f> &avoid,
-                                      int candidates, std::mt19937 *random) {
+                                      int candidates, std::mt19937 *random,
+                                      double min_distance,
+                                      double max_distance) {
   const cv::Size size = estimate.image_size();
   const CameraLens lens = estimate.lens();
   const LensEstimate::Parameters &p = estimate.parameters();
@@ -396,8 +474,15 @@ std::optional<BoardTarget> NextTarget(const LensEstimate &estimate,
         })) {
       continue;
     }
-    // Far enough for the board to fill this much of the width.
-    const double distance = p[0] * board_width / (in(0.3, 0.7) * size.width);
+    // Far enough for the board to fill this much of the width, but not so
+    // near it's out of focus.
+    double distance = p[0] * board_width / (in(0.3, 0.7) * size.width);
+    if (distance < 1.05 * min_distance) {
+      distance = min_distance * in(1.05, 1.35);
+    }
+    if (distance > 0.95 * max_distance) {
+      distance = std::max(min_distance * 1.05, max_distance * in(0.6, 0.9));
+    }
     std::vector<cv::Point2d> normalized;
     cv::fisheye::undistortPoints(std::vector<cv::Point2d>{pixel}, normalized,
                                  lens.camera_matrix, lens.dist_coeffs);
@@ -421,6 +506,10 @@ std::optional<BoardTarget> NextTarget(const LensEstimate &estimate,
     const cv::Vec3d rvec(aa.angle() * aa.axis().x(), aa.angle() * aa.axis().y(),
                          aa.angle() * aa.axis().z());
     const cv::Vec3d tvec(t.x(), t.y(), t.z());
+    if (NearestDistance(board, rvec, tvec) < min_distance ||
+        FarthestDistance(board, rvec, tvec) > max_distance) {
+      continue;
+    }
     const std::vector<cv::Point2f> drawn = lens.Project(
         std::vector<cv::Point3f>(outline.begin(), outline.end()), rvec, tvec);
     if (!std::all_of(drawn.begin(), drawn.end(), inside)) {

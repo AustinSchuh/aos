@@ -486,6 +486,81 @@ TEST_F(CalibrationServerTest, CalibratesSavesAndRemembers) {
   EXPECT_EQ(Session().target_captures(), 12);
 }
 
+// A lens focused at infinity: nearer than its hyperfocal distance, the board
+// is out of focus, so it isn't captured, and targets stay beyond it.
+TEST_F(CalibrationServerTest, TooCloseToBeInFocus) {
+  Command(CommandAction::START);
+  const auto set_lens = [this](double f_number, double focus_m = 0.0) {
+    auto builder = command_sender_.MakeBuilder();
+    const auto sensor = builder.fbb()->CreateString("AR0234");
+    calibration::LensSpec::Builder lens(*builder.fbb());
+    lens.add_f_number(f_number);
+    lens.add_focal_length_mm(3.0);
+    lens.add_sensor(sensor);
+    lens.add_pixel_pitch_um(3.0);
+    lens.add_blur_px(2.0);
+    lens.add_focus_m(focus_m);
+    const auto lens_offset = lens.Finish();
+    calibration::Command::Builder command(*builder.fbb());
+    command.add_action(CommandAction::SET_LENS);
+    command.add_lens(lens_offset);
+    builder.CheckOk(builder.Send(command.Finish()));
+    factory_.RunFor(std::chrono::milliseconds(10));
+  };
+  set_lens(1.1);
+  EXPECT_EQ(Status().error()->string_view(), "");
+  // 3 mm at f/1.1, 2 pixels of 3 um: 1.367 m.
+  factory_.RunFor(std::chrono::milliseconds(300));
+  EXPECT_NEAR(Status().hyperfocal_m(), 1.3666, 1e-3);
+
+  // Square on, a meter away: too close.
+  image_ = renderer_.Render(cv::Vec3d(0, 0, 0), cv::Vec3d(-0.28, -0.18, 1.0));
+  factory_.RunFor(std::chrono::milliseconds(800));
+  EXPECT_EQ(Status().verdict(), FrameVerdict::TOO_CLOSE);
+  EXPECT_NEAR(Status().nearest_m(), 1.0, 0.05);
+  EXPECT_EQ(Status().captures(), 0);
+  // Two meters: captured.
+  image_ = renderer_.Render(cv::Vec3d(0, 0, 0), cv::Vec3d(-0.28, -0.18, 2.0));
+  factory_.RunFor(std::chrono::milliseconds(800));
+  EXPECT_EQ(Status().captures(), 1);
+
+  // The session says the lens, and it's kept for the camera.
+  {
+    const calibration::Session &session = Session();
+    ASSERT_TRUE(session.has_lens());
+    EXPECT_EQ(session.lens()->sensor()->string_view(), "AR0234");
+    EXPECT_GT(session.estimated_focal_px(), 0.0);
+  }
+  RestartServer();
+  Command(CommandAction::START);
+  factory_.RunFor(std::chrono::milliseconds(300));
+  EXPECT_NEAR(Status().hyperfocal_m(), 1.3666, 1e-3);
+
+  // Focused at the hyperfocal distance, it's in focus from half of it: a
+  // meter away is fine.
+  set_lens(1.1, 1.37);
+  EXPECT_EQ(Status().error()->string_view(), "");
+  factory_.RunFor(std::chrono::milliseconds(300));
+  EXPECT_NEAR(Status().in_focus_near_m(), 1.3666 * 1.37 / (1.3666 + 1.37),
+              1e-3);
+  EXPECT_FALSE(Status().has_in_focus_far_m());
+  image_ = renderer_.Render(cv::Vec3d(0, 0, 0), cv::Vec3d(-0.28, -0.18, 1.0));
+  factory_.RunFor(std::chrono::milliseconds(800));
+  EXPECT_NE(Status().verdict(), FrameVerdict::TOO_CLOSE);
+
+  // Focused at 0.6 m, it's sharp only to 1.07 m: 2 m is too far.
+  set_lens(1.1, 0.6);
+  factory_.RunFor(std::chrono::milliseconds(300));
+  EXPECT_NEAR(Status().in_focus_far_m(), 1.3666 * 0.6 / (1.3666 - 0.6), 1e-3);
+  image_ = renderer_.Render(cv::Vec3d(0, 0, 0), cv::Vec3d(-0.28, -0.18, 2.0));
+  factory_.RunFor(std::chrono::milliseconds(800));
+  EXPECT_EQ(Status().verdict(), FrameVerdict::TOO_FAR);
+
+  // Nonsense is refused.
+  set_lens(0.0);
+  EXPECT_NE(Status().error()->string_view(), "");
+}
+
 TEST_F(CalibrationServerTest, BoardsAndRefusals) {
   Command(CommandAction::START);
   // A board too big for its dictionary.

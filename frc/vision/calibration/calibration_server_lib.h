@@ -96,6 +96,17 @@ class CalibrationServer {
     TagPairTracker tags;
   };
 
+  // A camera's lens and sensor, as entered: see calibration::LensSpec.
+  struct Optics {
+    double f_number = 0.0;
+    double focal_length_mm = 0.0;
+    std::string sensor;
+    double pixel_pitch_um = 0.0;
+    double blur_px = 2.0;
+    // Where it's focused, meters; 0 for infinity.
+    double focus_m = 0.0;
+  };
+
   struct Solved {
     IntrinsicsSolution solution;
     aos::FlatbufferDetachedBuffer<calibration::CameraCalibration> calibration;
@@ -131,6 +142,9 @@ class CalibrationServer {
   void RebuildEstimate();
   // Picks the pose to ask for next.
   void NewTarget();
+  // The distances in focus with this camera's lens, if it's known.
+  std::optional<FocusRange> Focus() const;
+  absl::Status SetLens(const calibration::LensSpec &lens);
 
   absl::Status Validate(const calibration::Command &command);
   void Measure(const cv::Mat &gray, const CharucoDetection &detection);
@@ -166,6 +180,7 @@ class CalibrationServer {
   // What's kept between sessions.
   std::vector<NamedBoard> saved_boards_;
   std::map<int, BoardSpec> last_boards_;
+  std::map<int, Optics> lenses_;
   int target_captures_ = kDefaultTargetCaptures;
 
   // The session.
@@ -224,6 +239,9 @@ class CalibrationServer {
   // (intersection over union).
   std::optional<std::array<cv::Point2f, 4>> board_outline_;
   double on_target_ = 0.0;
+  // How near its nearest corner is, meters; NaN without a pose.
+  double nearest_m_ = 0.0;
+  double farthest_m_ = 0.0;
   aos::monotonic_clock::time_point last_image_time_ =
       aos::monotonic_clock::min_time;
   int64_t last_image_timestamp_ns_ = -1;

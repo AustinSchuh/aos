@@ -2,6 +2,7 @@
 #define FRC_VISION_CALIBRATION_LENS_ESTIMATE_H_
 
 #include <array>
+#include <limits>
 #include <optional>
 #include <random>
 #include <utility>
@@ -94,6 +95,15 @@ class LensEstimate {
   // Its mean.
   double MeanUncertainty() const;
 
+  // The angle the image spans, distortion and all, in degrees: across its
+  // middle, down it, and corner to corner.
+  struct FieldOfView {
+    double horizontal_deg;
+    double vertical_deg;
+    double diagonal_deg;
+  };
+  FieldOfView FieldOfViewDeg() const;
+
  private:
   struct View {
     std::vector<cv::Point3d> object;
@@ -143,12 +153,43 @@ struct BoardTarget {
 
 // The best of `candidates` random poses of `board`, anywhere in the image with
 // all of it in view, tilted up to 45 degrees, at a distance it fills 30% to
-// 70% of the image's width.  None centred within 15% of the image's width of
-// one of `avoid`, poses skipped.  nullopt if none fits.
-std::optional<BoardTarget> NextTarget(const LensEstimate &estimate,
-                                      const BoardSpec &board,
-                                      const std::vector<cv::Point2f> &avoid,
-                                      int candidates, std::mt19937 *random);
+// 70% of the image's width, or else no nearer than `min_distance` and no
+// farther than `max_distance`: none of it, along the camera's axis, in
+// meters.  That's the range in focus (InFocus).  None centred within 15% of
+// the image's width of one of `avoid`, poses skipped.  nullopt if none fits.
+std::optional<BoardTarget> NextTarget(
+    const LensEstimate &estimate, const BoardSpec &board,
+    const std::vector<cv::Point2f> &avoid, int candidates, std::mt19937 *random,
+    double min_distance = 0.0,
+    double max_distance = std::numeric_limits<double>::infinity());
+
+// The nearest distance in focus with a lens of `focal_length_mm` at
+// `f_number` focused at infinity, in meters, for a circle of confusion of
+// `blur_px` pixels of `pixel_pitch_um`: the hyperfocal distance,
+// f^2 / (N c) + f.  nullopt unless all are positive.
+std::optional<double> HyperfocalDistance(double focal_length_mm,
+                                         double f_number, double pixel_pitch_um,
+                                         double blur_px);
+
+// The distances in focus, in meters, with the lens focused at `focus_m` (0
+// or less for infinity): from H s / (H + s) to H s / (H - s), or infinity
+// once s reaches the hyperfocal distance H.  Focused at infinity, that's from
+// H; focused at H, from H / 2, everything farther carrying the blur allowed.
+struct FocusRange {
+  double near_m;
+  double far_m;
+  double hyperfocal_m;
+};
+std::optional<FocusRange> InFocus(double focal_length_mm, double f_number,
+                                  double pixel_pitch_um, double blur_px,
+                                  double focus_m);
+
+// How near the board's nearest corner, and how far its farthest, are at
+// (rvec, tvec), along the camera's axis, in meters.
+double NearestDistance(const BoardSpec &board, const cv::Vec3d &rvec,
+                       const cv::Vec3d &tvec);
+double FarthestDistance(const BoardSpec &board, const cv::Vec3d &rvec,
+                        const cv::Vec3d &tvec);
 
 // The board's inner corners, as its ids number them, and its outline, in
 // meters on the board.

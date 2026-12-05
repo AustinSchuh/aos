@@ -336,6 +336,11 @@ absl::Status CalibrationServer::Execute(const calibration::Command &command) {
       return Validate(command);
     case CommandAction::EXPORT_IMAGES:
       return ExportImages();
+    case CommandAction::SET_LENS:
+      if (!command.has_lens()) {
+        return absl::InvalidArgumentError("No lens given");
+      }
+      return SetLens(*command.lens());
     case CommandAction::SKIP_TARGET:
       if (!target_.has_value()) {
         return absl::FailedPreconditionError("No target to skip");
@@ -514,8 +519,14 @@ void CalibrationServer::UpdateGuess() {
         .kannala_brandt = false};
     guess_.camera_matrix.convertTo(guess_.camera_matrix, CV_64F);
   } else if (image_size_.width > 0) {
-    // A 60 degree field of view, centred, and no distortion.
-    const double f = image_size_.width * 0.87;
+    // The lens's focal length, if it's known, or a 60 degree field of view;
+    // centred, and no distortion.
+    double f = image_size_.width * 0.87;
+    if (auto it = lenses_.find(camera_); it != lenses_.end() &&
+                                         it->second.focal_length_mm > 0 &&
+                                         it->second.pixel_pitch_um > 0) {
+      f = it->second.focal_length_mm / (it->second.pixel_pitch_um / 1000.0);
+    }
     guess_ = CameraLens{.camera_matrix = (cv::Mat_<double>(3, 3) << f, 0,
                                           image_size_.width / 2.0, 0, f,
                                           image_size_.height / 2.0, 0, 0, 1),
@@ -558,13 +569,58 @@ void CalibrationServer::RebuildEstimate() {
   NewTarget();
 }
 
+std::optional<FocusRange> CalibrationServer::Focus() const {
+  const auto it = lenses_.find(camera_);
+  if (it == lenses_.end()) {
+    return std::nullopt;
+  }
+  return InFocus(it->second.focal_length_mm, it->second.f_number,
+                 it->second.pixel_pitch_um, it->second.blur_px,
+                 it->second.focus_m);
+}
+
+absl::Status CalibrationServer::SetLens(const calibration::LensSpec &lens) {
+  const auto check = [](double value, double low, double high,
+                        std::string_view what) -> absl::Status {
+    if (!(value >= low && value <= high)) {
+      return absl::InvalidArgumentError(
+          absl::StrCat(what, " must be ", low, " to ", high, ", not ", value));
+    }
+    return absl::OkStatus();
+  };
+  for (const absl::Status &status :
+       {check(lens.f_number(), 0.5, 32, "The f-number"),
+        check(lens.focal_length_mm(), 0.5, 100, "The focal length, mm,"),
+        check(lens.pixel_pitch_um(), 0.5, 20, "The pixel pitch, um,"),
+        check(lens.blur_px(), 0.5, 10, "The blur, px,"),
+        check(lens.focus_m(), 0, 1000, "The focus, m,")}) {
+    if (!status.ok()) {
+      return status;
+    }
+  }
+  lenses_[camera_] = Optics{
+      .f_number = lens.f_number(),
+      .focal_length_mm = lens.focal_length_mm(),
+      .sensor = lens.has_sensor() ? lens.sensor()->str() : "",
+      .pixel_pitch_um = lens.pixel_pitch_um(),
+      .blur_px = lens.blur_px(),
+      .focus_m = lens.focus_m(),
+  };
+  WriteStore();
+  // A better guess at the focal length, and targets no nearer than focus.
+  UpdateGuess();
+  return absl::OkStatus();
+}
+
 void CalibrationServer::NewTarget() {
   if (!estimate_.has_value() || state_ == SessionState::IDLE) {
     target_.reset();
     return;
   }
-  target_ =
-      NextTarget(*estimate_, board_, skipped_, kTargetCandidates, &random_);
+  target_ = NextTarget(
+      *estimate_, board_, skipped_, kTargetCandidates, &random_,
+      Focus() ? Focus()->near_m : 0.0,
+      Focus() ? Focus()->far_m : std::numeric_limits<double>::infinity());
   on_target_ = 0.0;
 }
 
@@ -623,6 +679,8 @@ void CalibrationServer::LookAtImage(const CameraImage &image) {
   view_gain_ = std::numeric_limits<double>::quiet_NaN();
   board_outline_.reset();
   on_target_ = 0.0;
+  nearest_m_ = std::numeric_limits<double>::quiet_NaN();
+  farthest_m_ = std::numeric_limits<double>::quiet_NaN();
   std::vector<cv::Point3f> object;
   if (estimate_.has_value() && detection.pose_valid &&
       corners_ >= kMinCharucoCorners) {
@@ -633,6 +691,8 @@ void CalibrationServer::LookAtImage(const CameraImage &image) {
         std::vector<cv::Point3f>(outline.begin(), outline.end()),
         detection.rvec, detection.tvec);
     board_outline_ = {drawn[0], drawn[1], drawn[2], drawn[3]};
+    nearest_m_ = NearestDistance(board_, detection.rvec, detection.tvec);
+    farthest_m_ = FarthestDistance(board_, detection.rvec, detection.tvec);
     if (target_.has_value()) {
       on_target_ = IntersectionOverUnion(*board_outline_, target_->outline);
     }
@@ -671,6 +731,18 @@ void CalibrationServer::LookAtImage(const CameraImage &image) {
   if (state_ == SessionState::VALIDATING) {
     verdict_ = FrameVerdict::NOT_COLLECTING;
     return;
+  }
+  // Out of the range in focus, the corners are blurred.
+  if (const std::optional<FocusRange> focus = Focus();
+      !capture_next_ && focus.has_value()) {
+    if (nearest_m_ < focus->near_m) {
+      verdict_ = FrameVerdict::TOO_CLOSE;
+      return;
+    }
+    if (farthest_m_ > focus->far_m) {
+      verdict_ = FrameVerdict::TOO_FAR;
+      return;
+    }
   }
   // New: far enough from the last capture that it isn't the same frame
   // again.
@@ -1086,6 +1158,17 @@ void CalibrationServer::SendStatus() {
   }
   status.add_still(still_);
   status.add_on_target(on_target_);
+  if (const std::optional<FocusRange> focus = Focus(); focus.has_value()) {
+    status.add_hyperfocal_m(focus->hyperfocal_m);
+    status.add_in_focus_near_m(focus->near_m);
+    if (std::isfinite(focus->far_m)) {
+      status.add_in_focus_far_m(focus->far_m);
+    }
+  }
+  if (std::isfinite(nearest_m_)) {
+    status.add_nearest_m(nearest_m_);
+    status.add_farthest_m(farthest_m_);
+  }
   if (!target_outline.IsNull()) {
     status.add_target_outline(target_outline);
   }
@@ -1233,6 +1316,18 @@ flatbuffers::Offset<calibration::Session> CalibrationServer::PackSession(
   const auto validation = PackValidation(fbb);
   const auto images_download_path = fbb->CreateString(images_download_path_);
   const auto checks = fbb->CreateVector(checks_);
+  flatbuffers::Offset<calibration::LensSpec> lens;
+  if (auto it = lenses_.find(camera_); it != lenses_.end()) {
+    const auto sensor = fbb->CreateString(it->second.sensor);
+    calibration::LensSpec::Builder builder(*fbb);
+    builder.add_f_number(it->second.f_number);
+    builder.add_focal_length_mm(it->second.focal_length_mm);
+    builder.add_sensor(sensor);
+    builder.add_pixel_pitch_um(it->second.pixel_pitch_um);
+    builder.add_blur_px(it->second.blur_px);
+    builder.add_focus_m(it->second.focus_m);
+    lens = builder.Finish();
+  }
   flatbuffers::Offset<flatbuffers::Vector<float>> uncertainty_map;
   if (estimate_.has_value()) {
     const std::vector<double> map = estimate_->UncertaintyMap();
@@ -1262,11 +1357,18 @@ flatbuffers::Offset<calibration::Session> CalibrationServer::PackSession(
   session.add_images_download_path(images_download_path);
   session.add_images_exported(images_exported_);
   session.add_checks(checks);
+  if (!lens.IsNull()) {
+    session.add_lens(lens);
+  }
   if (estimate_.has_value()) {
     session.add_uncertainty_px(estimate_->MeanUncertainty());
     session.add_uncertainty_map(uncertainty_map);
     session.add_uncertainty_grid_x(estimate_->options().grid_x);
     session.add_uncertainty_grid_y(estimate_->options().grid_y);
+    session.add_estimated_focal_px(estimate_->parameters()[0]);
+    const LensEstimate::FieldOfView fov = estimate_->FieldOfViewDeg();
+    session.add_estimated_fov_h_deg(fov.horizontal_deg);
+    session.add_estimated_fov_d_deg(fov.diagonal_deg);
   }
   return session.Finish();
 }
@@ -1307,6 +1409,20 @@ void CalibrationServer::LoadStore() {
       }
     }
   }
+  if (store.message().has_lenses()) {
+    for (const calibration::CameraLensSpec *entry : *store.message().lenses()) {
+      if (!entry->has_lens()) continue;
+      const calibration::LensSpec &lens = *entry->lens();
+      lenses_[entry->camera()] = Optics{
+          .f_number = lens.f_number(),
+          .focal_length_mm = lens.focal_length_mm(),
+          .sensor = lens.has_sensor() ? lens.sensor()->str() : "",
+          .pixel_pitch_um = lens.pixel_pitch_um(),
+          .blur_px = lens.blur_px() > 0 ? lens.blur_px() : 2.0,
+          .focus_m = lens.focus_m(),
+      };
+    }
+  }
   if (store.message().target_captures() > 0) {
     target_captures_ = store.message().target_captures();
   }
@@ -1328,9 +1444,23 @@ void CalibrationServer::WriteStore() {
     last_boards.push_back(
         calibration::CreateCameraBoard(fbb, camera, PackBoardSpec(&fbb, spec)));
   }
-  fbb.Finish(calibration::CreateBoardStore(fbb, fbb.CreateVector(boards),
-                                           fbb.CreateVector(last_boards),
-                                           target_captures_));
+  std::vector<flatbuffers::Offset<calibration::CameraLensSpec>> lenses;
+  for (const auto &[camera, optics] : lenses_) {
+    const auto sensor = fbb.CreateString(optics.sensor);
+    calibration::LensSpec::Builder lens(fbb);
+    lens.add_f_number(optics.f_number);
+    lens.add_focal_length_mm(optics.focal_length_mm);
+    lens.add_sensor(sensor);
+    lens.add_pixel_pitch_um(optics.pixel_pitch_um);
+    lens.add_blur_px(optics.blur_px);
+    lens.add_focus_m(optics.focus_m);
+    const auto lens_offset = lens.Finish();
+    lenses.push_back(
+        calibration::CreateCameraLensSpec(fbb, camera, lens_offset));
+  }
+  fbb.Finish(calibration::CreateBoardStore(
+      fbb, fbb.CreateVector(boards), fbb.CreateVector(last_boards),
+      target_captures_, fbb.CreateVector(lenses)));
   aos::FlatbufferDetachedBuffer<calibration::BoardStore> store(fbb.Release());
   WriteFile(options_.board_store,
             aos::FlatbufferToJson(store, {.multi_line = true}));
