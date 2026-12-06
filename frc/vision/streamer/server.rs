@@ -296,23 +296,37 @@ pub fn serve(
                                 continue;
                             };
                             // A YUV420 image's Y plane comes first, and is the gray
-                            // image.
-                            if image.format() != vision::ImageFormat::MONO8
-                                && image.format() != vision::ImageFormat::YUV420
-                            {
+                            // image; its chroma follows.
+                            let color = image.format() == vision::ImageFormat::YUV420;
+                            if image.format() != vision::ImageFormat::MONO8 && !color {
                                 continue;
                             }
                             let Some(data) = image.data() else {
                                 continue;
                             };
-                            let gray_size =
-                                image.cols().max(0) as usize * image.rows().max(0) as usize;
-                            let Some(gray) = data.bytes().get(..gray_size) else {
+                            let (cols, rows) =
+                                (image.cols().max(0) as usize, image.rows().max(0) as usize);
+                            let gray_size = cols * rows;
+                            let chroma_size = cols.div_ceil(2) * rows.div_ceil(2);
+                            let bytes = data.bytes();
+                            let Some(gray) = bytes.get(..gray_size) else {
                                 continue;
+                            };
+                            let chroma = if color {
+                                let (Some(u), Some(v)) = (
+                                    bytes.get(gray_size..gray_size + chroma_size),
+                                    bytes.get(gray_size + chroma_size..gray_size + 2 * chroma_size),
+                                ) else {
+                                    continue;
+                                };
+                                Some((u, v))
+                            } else {
+                                None
                             };
                             streamer.borrow_mut().on_image(
                                 camera,
                                 gray,
+                                chroma,
                                 image.cols() as u32,
                                 image.rows() as u32,
                                 image.monotonic_timestamp_ns(),

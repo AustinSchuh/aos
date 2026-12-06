@@ -1,4 +1,4 @@
-//! Turning a camera's gray image into what the encoder takes.
+//! Turning a camera's image into what the encoder takes.
 
 /// The size the encoder is given for a `cols` x `rows` camera image.  I420 needs even sizes, and
 /// `half` halves each side first.
@@ -13,13 +13,16 @@ pub fn stream_size(cols: u32, rows: u32, half: bool) -> (u32, u32) {
 
 /// Writes `gray` (`cols` x `rows`, one byte a pixel, rows packed) into `out` as an I420 frame of
 /// [`stream_size()`]: the gray as the Y plane, either as is or averaged over 2x2 blocks when
-/// `half`, and neutral chroma.  Returns the frame's size.
+/// `half`.  The chroma is `chroma`'s U and V planes (each `(cols + 1) / 2` x `(rows + 1) / 2`,
+/// rows packed), cropped or averaged to match, for a color camera, and neutral without.  Returns
+/// the frame's size.
 ///
 /// # Panics
 ///
-/// If `gray` is shorter than `cols * rows`.
-pub fn gray_to_i420(
+/// If `gray` is shorter than `cols * rows`, or a chroma plane than its size.
+pub fn to_i420(
     gray: &[u8],
+    chroma: Option<(&[u8], &[u8])>,
     cols: u32,
     rows: u32,
     half: bool,
@@ -56,6 +59,36 @@ pub fn gray_to_i420(
             y_row.copy_from_slice(&gray[row * cols..][..w]);
         }
     }
+
+    if let Some((u, v)) = chroma {
+        let (in_cols, in_rows) = (cols.div_ceil(2), rows.div_ceil(2));
+        for plane in [u, v] {
+            assert!(
+                plane.len() >= in_cols * in_rows,
+                "{} bytes for a {in_cols}x{in_rows} chroma plane",
+                plane.len()
+            );
+        }
+        let (cw, ch) = (w / 2, h / 2);
+        let (out_u, out_v) = out[luma..].split_at_mut(cw * ch);
+        for (plane, plane_out) in [(u, out_u), (v, out_v)] {
+            for (out_row, row_out) in plane_out.chunks_exact_mut(cw).enumerate() {
+                if half {
+                    let top = &plane[2 * out_row * in_cols..][..2 * cw];
+                    let bottom = &plane[(2 * out_row + 1) * in_cols..][..2 * cw];
+                    for (x, pixel) in row_out.iter_mut().enumerate() {
+                        let sum = top[2 * x] as u16
+                            + top[2 * x + 1] as u16
+                            + bottom[2 * x] as u16
+                            + bottom[2 * x + 1] as u16;
+                        *pixel = ((sum + 2) / 4) as u8;
+                    }
+                } else {
+                    row_out.copy_from_slice(&plane[out_row * in_cols..][..cw]);
+                }
+            }
+        }
+    }
     (width, height)
 }
 
@@ -67,7 +100,7 @@ mod tests {
     fn full_size_copies_luma_and_greys_chroma() {
         let gray: Vec<u8> = (0..4 * 2).map(|i| i as u8 * 10).collect();
         let mut out = Vec::new();
-        assert_eq!(gray_to_i420(&gray, 4, 2, false, &mut out), (4, 2));
+        assert_eq!(to_i420(&gray, None, 4, 2, false, &mut out), (4, 2));
         assert_eq!(&out[..8], &gray[..]);
         // 2x1 of U, then 2x1 of V.
         assert_eq!(&out[8..], &[128, 128, 128, 128]);
@@ -81,7 +114,7 @@ mod tests {
             8, 4, 200, 200,
         ];
         let mut out = Vec::new();
-        assert_eq!(gray_to_i420(&gray, 4, 2, true, &mut out), (2, 0));
+        assert_eq!(to_i420(&gray, None, 4, 2, true, &mut out), (2, 0));
         // 2x1 is odd in height, so it rounds down to nothing.
         assert!(out.is_empty());
 
@@ -92,7 +125,7 @@ mod tests {
             10, 10, 20, 20,    3, 3,  0, 255,
             10, 10, 20, 21,    3, 3,  0, 255,
         ];
-        assert_eq!(gray_to_i420(&gray, 8, 4, true, &mut out), (4, 2));
+        assert_eq!(to_i420(&gray, None, 8, 4, true, &mut out), (4, 2));
         // (0+4+8+4)/4 = 4, (100+100+200+200)/4 = 150, (1+1+1+2)/4 = 1.25 -> 1, 9; then 10,
         // (20+20+20+21)/4 = 20.25 -> 20, 3, (0+255+0+255)/4 = 127.5 -> 128.
         assert_eq!(&out[..8], &[4, 150, 1, 9, 10, 20, 3, 128]);
@@ -103,9 +136,51 @@ mod tests {
     fn odd_sizes_drop_the_last_row_and_column() {
         let gray: Vec<u8> = (0..5 * 3).map(|i| i as u8).collect();
         let mut out = Vec::new();
-        assert_eq!(gray_to_i420(&gray, 5, 3, false, &mut out), (4, 2));
+        assert_eq!(to_i420(&gray, None, 5, 3, false, &mut out), (4, 2));
         assert_eq!(&out[..8], &[0, 1, 2, 3, 5, 6, 7, 8]);
         assert_eq!(stream_size(1600, 1304, true), (800, 652));
         assert_eq!(stream_size(1280, 800, false), (1280, 800));
+    }
+
+    #[test]
+    fn full_size_copies_the_chroma() {
+        let gray = [0u8; 4 * 2];
+        let u = [10, 20];
+        let v = [30, 40];
+        let mut out = Vec::new();
+        assert_eq!(
+            to_i420(&gray, Some((&u, &v)), 4, 2, false, &mut out),
+            (4, 2)
+        );
+        assert_eq!(&out[8..], &[10, 20, 30, 40]);
+
+        // An odd size crops the chroma's last row and column too.
+        let gray = [0u8; 5 * 5];
+        #[rustfmt::skip]
+        let u = [
+            1, 2, 3,
+            4, 5, 6,
+            7, 8, 9,
+        ];
+        let v = [100; 9];
+        assert_eq!(
+            to_i420(&gray, Some((&u, &v)), 5, 5, false, &mut out),
+            (4, 4)
+        );
+        assert_eq!(&out[16..], &[1, 2, 4, 5, 100, 100, 100, 100]);
+    }
+
+    #[test]
+    fn half_size_averages_the_chroma() {
+        let gray = [0u8; 8 * 4];
+        #[rustfmt::skip]
+        let u = [
+            0, 4, 100, 100,
+            8, 4, 200, 201,
+        ];
+        let v = [7; 8];
+        let mut out = Vec::new();
+        assert_eq!(to_i420(&gray, Some((&u, &v)), 8, 4, true, &mut out), (4, 2));
+        assert_eq!(&out[8..], &[4, 150, 7, 7]);
     }
 }
