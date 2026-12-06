@@ -38,6 +38,10 @@ inline constexpr double kMarkMm = 150.0;
 // The sheet, as an SVG to print at its size.
 std::string FocusTargetSvg(int sheet);
 
+// The sheet, as a one page US letter PDF to print at 100%: the same drawing
+// as FocusTargetSvg, in vectors, with the standard Helvetica fonts.
+std::string FocusTargetPdf(int sheet);
+
 // The sheet, grey, `pixels_per_mm` across, without its text: for tests and
 // the simulated robot.
 cv::Mat RenderFocusTarget(int sheet, double pixels_per_mm);

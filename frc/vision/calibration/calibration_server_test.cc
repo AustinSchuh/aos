@@ -566,9 +566,9 @@ TEST_F(CalibrationServerTest, TooCloseToBeInFocus) {
 TEST_F(CalibrationServerTest, Focusing) {
   // The sheets to print are there from the start.
   EXPECT_TRUE(
-      std::filesystem::exists(tmp_ / "www/calibration/focus_target_1.svg"));
+      std::filesystem::exists(tmp_ / "www/calibration/focus_target_1.pdf"));
   EXPECT_TRUE(
-      std::filesystem::exists(tmp_ / "www/calibration/focus_target_5.svg"));
+      std::filesystem::exists(tmp_ / "www/calibration/focus_target_5.pdf"));
 
   {
     auto builder = command_sender_.MakeBuilder();

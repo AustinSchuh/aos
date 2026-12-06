@@ -172,8 +172,8 @@ CalibrationServer::CalibrationServer(aos::EventLoop *event_loop,
   // The focus targets, to print from the Focus tab.
   for (int sheet = 0; sheet < focus_target::kSheets; ++sheet) {
     WriteFile(std::filesystem::path(options_.www_folder) /
-                  absl::StrCat("focus_target_", sheet + 1, ".svg"),
-              FocusTargetSvg(sheet));
+                  absl::StrCat("focus_target_", sheet + 1, ".pdf"),
+              FocusTargetPdf(sheet));
   }
 }
 

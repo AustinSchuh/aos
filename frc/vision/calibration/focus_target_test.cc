@@ -1,6 +1,8 @@
 #include "frc/vision/calibration/focus_target.h"
 
 #include <cmath>
+#include <cstdlib>
+#include <fstream>
 #include <random>
 
 #include "gtest/gtest.h"
@@ -152,6 +154,32 @@ TEST(FocusTargetTest, TheSheetToPrint) {
   cv::aruco::detectMarkers(paper, dictionary, corners, ids);
   std::sort(ids.begin(), ids.end());
   EXPECT_EQ(ids, (std::vector<int>{2, 3}));
+}
+
+// The PDF is one letter page at exact size, and its cross-reference table
+// points at its objects.
+TEST(FocusTargetTest, PdfIsALetterPage) {
+  const std::string pdf = FocusTargetPdf(2);
+  // Kept with the test's outputs, to look at.
+  if (const char *outputs = std::getenv("TEST_UNDECLARED_OUTPUTS_DIR")) {
+    std::ofstream(std::string(outputs) + "/focus_target_3.pdf") << pdf;
+  }
+  ASSERT_TRUE(pdf.starts_with("%PDF-1.4\n"));
+  ASSERT_TRUE(pdf.ends_with("%%EOF\n"));
+  EXPECT_NE(pdf.find("/MediaBox [0 0 612 792]"), std::string::npos);
+  EXPECT_NE(pdf.find("Focus target 3 of 5"), std::string::npos);
+  EXPECT_NE(pdf.find("Markers 4x4_50 ids 4, 5"), std::string::npos);
+  const size_t xref = std::stoul(pdf.substr(pdf.rfind("startxref\n") + 10));
+  ASSERT_EQ(pdf.substr(xref, 5), "xref\n");
+  // Each object's offset, after the free entry.
+  size_t line = pdf.find('\n', pdf.find('\n', xref + 5) + 1) + 1;
+  for (int object = 1; object <= 6; ++object) {
+    const size_t offset = std::stoul(pdf.substr(line, 10));
+    EXPECT_EQ(pdf.substr(offset, std::to_string(object).size() + 6),
+              std::to_string(object) + " 0 obj")
+        << object;
+    line += 20;
+  }
 }
 
 // The blur is the defocus disk's diameter, in pixels, near enough to tell
