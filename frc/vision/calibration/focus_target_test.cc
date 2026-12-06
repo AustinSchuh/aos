@@ -135,7 +135,7 @@ TEST(FocusTargetTest, DiskTransferFallsToZeroAt122) {
 TEST(FocusTargetTest, TheSheetToPrint) {
   const std::string svg = FocusTargetSvg(1);
   EXPECT_NE(svg.find("width=\"215.9mm\""), std::string::npos);
-  EXPECT_NE(svg.find("Print at 100%"), std::string::npos);
+  EXPECT_NE(svg.find("Actual size (100%)"), std::string::npos);
   EXPECT_NE(svg.find("ids 2, 3"), std::string::npos);
   EXPECT_NE(svg.find("A: 150.0 mm"), std::string::npos);
 

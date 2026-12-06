@@ -331,19 +331,20 @@ std::string FocusTargetSvg(int sheet) {
                       "text-anchor=\"middle\">A: 150.0 mm between the "
                       "ticks</text>\n",
                       kStarXMm),
-      absl::StrFormat("<text x=\"12\" y=\"%.2f\" font-size=\"2.6\" "
-                      "text-anchor=\"middle\" transform=\"rotate(-90 12 "
-                      "%.2f)\">B: 150.0 mm between the ticks</text>\n",
-                      kStarYMm, kStarYMm),
+      absl::StrFormat(
+          "<text x=\"12\" y=\"%.2f\" font-size=\"2.6\" "
+          "text-anchor=\"middle\" transform=\"rotate(-90 12 "
+          "%.2f)\">B: 150.0 mm, tick centre to tick centre</text>\n",
+          kStarYMm, kStarYMm),
       absl::StrFormat("<text x=\"14\" y=\"253\" font-size=\"3.4\" "
                       "font-weight=\"bold\">Focus target %d of %d: vision "
                       "page, Focus tab. Markers 4x4_50 ids %d, %d. %d "
                       "spokes.</text>\n",
                       sheet + 1, kSheets, 2 * sheet, 2 * sheet + 1, kSpokes),
-      "<text x=\"14\" y=\"258.5\" font-size=\"3\">1. Print at 100% (Actual "
-      "size), not Fit to page.</text>\n"
-      "<text x=\"14\" y=\"263\" font-size=\"3\">2. Measure A and B between "
-      "the ticks, with calipers or a ruler, and enter both on the "
+      "<text x=\"14\" y=\"258.5\" font-size=\"3\">1. Print on US Letter at "
+      "Actual size (100%). Fit to page shrinks it.</text>\n"
+      "<text x=\"14\" y=\"263\" font-size=\"3\">2. Measure A and B from the "
+      "centre of one tick to the centre of the other, and enter both on the "
       "page.</text>\n"
       "<text x=\"14\" y=\"267.5\" font-size=\"3\">3. Mount it flat on foam "
       "board or stiff card. Don't fold or bend it.</text>\n"
@@ -442,19 +443,20 @@ std::string FocusTargetPdf(int sheet) {
                                   font, size, up ? "0 -1 -1 0" : "1 0 0 -1", x,
                                   y, PdfString(words)));
   };
-  const std::string a = "A: 150.0 mm between the ticks";
+  const std::string a = "A: 150.0 mm, tick centre to tick centre";
   text("F1", 2.6, kStarXMm - HelveticaEms(a) * 2.6 / 2, 95, a);
-  const std::string b = "B: 150.0 mm between the ticks";
+  const std::string b = "B: 150.0 mm, tick centre to tick centre";
   text("F1", 2.6, 12, kStarYMm + HelveticaEms(b) * 2.6 / 2, b,
        /*up=*/true);
   text("F2", 3.4, 14, 253,
        absl::StrFormat("Focus target %d of %d: vision page, Focus tab. Markers "
                        "4x4_50 ids %d, %d. %d spokes.",
                        sheet + 1, kSheets, 2 * sheet, 2 * sheet + 1, kSpokes));
-  text("F1", 3, 14, 258.5, "1. Print at 100% (Actual size), not Fit to page.");
+  text("F1", 3, 14, 258.5,
+       "1. Print on US Letter at Actual size (100%). Fit to page shrinks it.");
   text("F1", 3, 14, 263,
-       "2. Measure A and B between the ticks, with calipers or a ruler, and "
-       "enter both on the page.");
+       "2. Measure A and B from the centre of one tick to the centre of the "
+       "other, and enter both on the page.");
   text("F1", 3, 14, 267.5,
        "3. Mount it flat on foam board or stiff card. Don't fold or bend it.");
   text("F1", 3, 14, 272, "4. Light it evenly, with no glare on the black.");

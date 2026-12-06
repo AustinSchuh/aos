@@ -594,7 +594,8 @@ test("focusing: lens, print, the blur and the best, the corners, cancel", async 
   })()`);
   assert.equal(sheet.status, 200);
   assert.match(sheet.text, /^%PDF-1\.4/);
-  assert.match(sheet.text, /Print at 100%/);
+  // PDF strings escape their parentheses.
+  assert.match(sheet.text, /Actual size \\\(100%\\\)/);
 
   // Focusing: the simulated lens goes in and out of focus; the blur and the
   // best so far are measured from the middle target.

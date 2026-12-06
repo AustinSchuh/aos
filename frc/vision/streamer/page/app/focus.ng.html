@@ -161,7 +161,7 @@
         class="print-howto"
         viewBox="0 0 520 300"
         role="img"
-        aria-label="How to print and measure the target: print at Actual size, then measure A across and B down between the fine ticks"
+        aria-label="How to print and measure the target: print on US Letter at Actual size, then measure A across and B down from the centre of one tick to the centre of the other"
       >
         <g class="step-box">
           <rect x="4" y="4" width="160" height="292" rx="8"></rect>
@@ -179,9 +179,11 @@
           <text x="36" y="88" class="small">Actual size (100%)</text>
           <circle cx="26" cy="108" r="5" class="radio"></circle>
           <text x="36" y="112" class="small strike">Fit to page</text>
-          <text x="84" y="160" class="note">Letter paper.</text>
-          <text x="84" y="178" class="note">Not "Fit to page":</text>
-          <text x="84" y="196" class="note">it shrinks it ~3%.</text>
+          <text x="84" y="160" class="note">US Letter paper,</text>
+          <text x="84" y="178" class="note">Actual size (100%).</text>
+          <text x="84" y="208" class="note">"Fit to page"</text>
+          <text x="84" y="226" class="note">shrinks it ~3%,</text>
+          <text x="84" y="244" class="note">so don't pick it.</text>
         </g>
         <g class="step-box">
           <rect x="176" y="4" width="340" height="292" rx="8"></rect>
@@ -199,13 +201,15 @@
           <text x="310" y="139" class="mark">A</text>
           <text x="216" y="189" class="mark">B</text>
           <rect x="246" y="266" width="132" height="20" class="ruler"></rect>
-          <text x="404" y="120" class="note-left">A, across: between</text>
-          <text x="404" y="136" class="note-left">the two fine ticks.</text>
-          <text x="404" y="172" class="note-left">B, down: the same.</text>
+          <text x="404" y="104" class="note-left">A, across: from</text>
+          <text x="404" y="120" class="note-left">the centre of one</text>
+          <text x="404" y="136" class="note-left">tick line to the</text>
+          <text x="404" y="152" class="note-left">other's centre.</text>
+          <text x="404" y="180" class="note-left">B, down: the same.</text>
           <text x="404" y="208" class="note-left">Each should be</text>
-          <text x="404" y="224" class="note-left">150.0 mm.</text>
-          <text x="404" y="260" class="note-left">Ruler or calipers;</text>
-          <text x="404" y="276" class="note-left">not to the black.</text>
+          <text x="404" y="224" class="note-left">about 150.0 mm.</text>
+          <text x="404" y="260" class="note-left">With a ruler or</text>
+          <text x="404" y="276" class="note-left">calipers.</text>
         </g>
       </svg>
       <div class="row">
@@ -420,8 +424,9 @@
     <ng-container *ngIf="step === 'print' && print as p">
       <h2>The target</h2>
       <p>
-        Print a sheet at 100% (Actual size), not Fit to page. One will do; the
-        parallel check is quicker with five.
+        Print a sheet on US Letter paper with the scale at Actual size (100%).
+        Fit to page shrinks it about 3%, which would make every distance wrong.
+        One sheet will do; the parallel check is quicker with five.
       </p>
       <div class="row">
         <a
@@ -432,7 +437,7 @@
           Sheet {{ n }}
         </a>
       </div>
-      <h3>What you measured, between the ticks</h3>
+      <h3>What you measured, tick centre to tick centre</h3>
       <div class="row print-form">
         <label>
           A, across, mm
@@ -452,9 +457,11 @@
         </button>
       </div>
       <p class="source">
-        Each should read 150.0 mm. Measure between the fine ticks, not to the
-        black, since ink spreads; across and down both, since printers often
-        scale them differently. A ruler is good to about a third of a percent,
+        Each should read about 150.0 mm. Measure from the centre of one thin
+        tick line to the centre of the other (the same edge of each works too:
+        the line widths cancel). Don't measure the black squares or the star:
+        ink spreads, so their edges grow by an amount you can't know. Measure
+        across and down both, since printers often scale them differently. A ruler is good to about a third of a percent,
         calipers to a thirtieth. As kept: {{ session.printAcross * 100 | number:
         '1.2-2' }}% across, {{ session.printDown * 100 | number: '1.2-2' }}%
         down.
