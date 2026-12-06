@@ -67,6 +67,21 @@ KayetonV4L2Reader::KayetonV4L2Reader(aos::EventLoop *event_loop, aos::Aio *aio,
              pixel_format_ == V4L2_PIX_FMT_YUYV);
   ABSL_CHECK(!multiplanar());
 
+  SetFormat(/*raw=*/false);
+  ConfigureCameraFromConfig();
+  SetImageSettings(*stream_settings_);
+
+  StreamOn();
+  streaming_ = true;
+  ResetPendingAfterStreamOn();
+  aio_->OnReadable(fd().get(), [this]() { OnImageReady(); });
+}
+
+KayetonV4L2Reader::~KayetonV4L2Reader() { aio_->DeleteFd(fd().get()); }
+
+void KayetonV4L2Reader::SetFormat(bool raw) {
+  // Raw comes as YUYV, two bytes a pixel, whatever pixel_format_ is.
+  const uint32_t pixel_format = raw ? V4L2_PIX_FMT_YUYV : pixel_format_;
   struct v4l2_format format;
   memset(&format, 0, sizeof(format));
   format.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
@@ -78,22 +93,26 @@ KayetonV4L2Reader::KayetonV4L2Reader(aos::EventLoop *event_loop, aos::Aio *aio,
                          : absl::GetFlag(FLAGS_imageheight);
   format.fmt.pix.width = width;
   format.fmt.pix.height = height;
-  format.fmt.pix.pixelformat = pixel_format_;
+  format.fmt.pix.pixelformat = pixel_format;
   format.fmt.pix.field = V4L2_FIELD_NONE;
   ABSL_PCHECK(Ioctl(VIDIOC_S_FMT, &format) == 0);
   ABSL_CHECK_EQ(static_cast<int>(format.fmt.pix.width), width);
   ABSL_CHECK_EQ(static_cast<int>(format.fmt.pix.height), height);
   ABSL_CHECK_EQ(static_cast<int>(format.fmt.pix.bytesperline),
-                pixel_format_ == V4L2_PIX_FMT_YUYV ? width * 2 : 0);
+                pixel_format == V4L2_PIX_FMT_YUYV ? width * 2 : 0);
 
   // uvcvideo keeps whatever frame interval the last user of the device set,
   // so always set one.  At 30 fps the isochronous bandwidth uvcvideo reserves
   // can be too small for these cameras' larger frames, which then arrive cut
-  // short, so default to 60 fps.
+  // short, so default to 60 fps.  Raw is uncompressed, so it gets its full
+  // bandwidth at any rate; 30 fps leaves room on the bus for other cameras.
   struct v4l2_streamparm setfps;
   memset(&setfps, 0, sizeof(setfps));
   setfps.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-  if (absl::GetFlag(FLAGS_imagefps) > 0) {
+  if (raw) {
+    setfps.parm.capture.timeperframe.numerator = 1;
+    setfps.parm.capture.timeperframe.denominator = 30;
+  } else if (absl::GetFlag(FLAGS_imagefps) > 0) {
     setfps.parm.capture.timeperframe.numerator = 1;
     setfps.parm.capture.timeperframe.denominator =
         absl::GetFlag(FLAGS_imagefps);
@@ -108,19 +127,37 @@ KayetonV4L2Reader::KayetonV4L2Reader(aos::EventLoop *event_loop, aos::Aio *aio,
     setfps.parm.capture.timeperframe.denominator = 60;
   }
   ABSL_PCHECK(Ioctl(VIDIOC_S_PARM, &setfps) == 0);
-  ABSL_LOG(INFO) << "framerate ended up at "
+  ABSL_LOG(INFO) << (raw ? "Raw" : "Processed") << " at "
                  << setfps.parm.capture.timeperframe.numerator << "/"
-                 << setfps.parm.capture.timeperframe.denominator;
-
-  ConfigureCameraFromConfig();
-  SetImageSettings(*stream_settings_);
-
-  StreamOn();
-  ResetPendingAfterStreamOn();
-  aio_->OnReadable(fd().get(), [this]() { OnImageReady(); });
+                 << setfps.parm.capture.timeperframe.denominator
+                 << " s a frame";
 }
 
-KayetonV4L2Reader::~KayetonV4L2Reader() { aio_->DeleteFd(fd().get()); }
+void KayetonV4L2Reader::SetRaw(bool raw) {
+  ABSL_LOG(INFO) << (raw ? "Switching to raw" : "Switching back from raw");
+  const auto change = [this, raw]() {
+    aos::CheckExpected(
+        kayeton_->SetVideoType(raw ? KayetonCamera::VideoType::kRaw
+                               : video_type_ == KayetonVideoType::MONO
+                                   ? KayetonCamera::VideoType::kMono
+                                   : KayetonCamera::VideoType::kColor));
+    SetFormat(raw);
+  };
+  if (streaming_) {
+    RestartStream(change);
+  } else {
+    // Still being constructed: the constructor starts the stream.
+    change();
+  }
+  raw_ = raw;
+  set_format_override(
+      raw ? std::optional<ImageFormat>(ImageFormat::BAYER_GRBG10)
+          : std::nullopt);
+  ResetPendingAfterStreamOn();
+  // The first frames after switching can still be the other kind.
+  drop_frames_until_ =
+      aos::monotonic_clock::now() + std::chrono::milliseconds(400);
+}
 
 void KayetonV4L2Reader::OnImageReady() {
   if (!ReadLatestImage()) {
@@ -216,16 +253,23 @@ void KayetonV4L2Reader::SetIspSettings(const KayetonIspSettings *settings) {
   // Settings which aren't in the config go back to the camera's defaults, so
   // values left behind by other programs (the camera keeps them across
   // resets) don't leak in.
-  const KayetonVideoType video_type =
+  const KayetonVideoType requested =
       settings != nullptr ? settings->video_type() : KayetonVideoType::COLOR;
-  if (video_type_ != video_type) {
+  const bool raw = requested == KayetonVideoType::RAW;
+  // video_type_ is what processed images are: what they go back to after raw.
+  const KayetonVideoType video_type =
+      raw ? video_type_.value_or(KayetonVideoType::COLOR) : requested;
+  if (video_type_ != video_type && !raw) {
     aos::CheckExpected(
         kayeton_->SetVideoType(video_type == KayetonVideoType::MONO
                                    ? KayetonCamera::VideoType::kMono
                                    : KayetonCamera::VideoType::kColor));
-    video_type_ = video_type;
   }
+  video_type_ = video_type;
   set_color(video_type != KayetonVideoType::MONO);
+  if (raw != raw_) {
+    SetRaw(raw);
+  }
 
   std::optional<KayetonCamera::WhiteBalanceGain> white_balance;
   if (settings != nullptr && settings->has_white_balance()) {
@@ -395,6 +439,19 @@ bool KayetonV4L2Reader::ApplyPendingSettings(
   // Long enough for a frame which started exposing before the table was
   // loaded to finish reading out and arrive.
   constexpr std::chrono::milliseconds kSettleTime{100};
+  if (raw_) {
+    // The ISP's settings don't touch raw images, and are applied again on
+    // leaving raw (starting the stream reloads them); the sensor's do.
+    if (sensor_gains_pending_) {
+      if (analog_gain_.has_value()) {
+        aos::CheckExpected(kayeton_->SetAnalogGain(*analog_gain_));
+      }
+      aos::CheckExpected(kayeton_->SetDigitalGain(digital_gain_));
+      aos::CheckExpected(kayeton_->SetColorGains(color_gains_));
+      sensor_gains_pending_ = false;
+    }
+    return monotonic_eof < drop_frames_until_;
+  }
   if (jpeg_quality_pending_) {
     // Doesn't corrupt frames, so nothing to drop.
     aos::CheckExpected(kayeton_->SetJpegQuality(*jpeg_quality_));

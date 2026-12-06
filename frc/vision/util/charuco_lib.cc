@@ -265,6 +265,7 @@ ImageCallback::ImageCallback(
                 return;
               case vision::ImageFormat::MJPEG_MONO:
               case vision::ImageFormat::MJPEG_COLOR:
+              case vision::ImageFormat::BAYER_GRBG10:
                 ABSL_LOG(FATAL) << "Unsupported image format "
                                 << vision::EnumNameImageFormat(image.format());
                 return;

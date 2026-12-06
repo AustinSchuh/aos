@@ -15,6 +15,11 @@ enum KayetonVideoType : ubyte {
   // Grayscale, with the chroma channels flat.  The sensor is still a color
   // sensor.
   MONO = 1,
+  // The sensor's raw 10 bit Bayer values, before the ISP.  camera_reader
+  // streams them uncompressed at the robot's image size, at 30 fps, as
+  // BAYER_GRBG10 images, which nothing decodes: for tuning the exposure and
+  // color on raw values.
+  RAW = 2,
 }
 
 // Strength of the KAYETON ISP's spatial noise filter, which is two stages in

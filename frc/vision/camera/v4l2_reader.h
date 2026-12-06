@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 
@@ -142,6 +143,18 @@ class V4L2ReaderBase {
 
   const aos::ScopedFD &fd() { return fd_; };
 
+  // Stops streaming, calls `while_stopped` (to change the format, say), and
+  // streams again, at whatever size and format the device then has.  Any
+  // image not yet sent is dropped.
+  void RestartStream(const std::function<void()> &while_stopped);
+
+  // Sends images as `format` instead of what the device's pixel format says,
+  // or as it says if nullopt: for a device which packs something else into a
+  // standard format, like raw Bayer in YUYV.
+  void set_format_override(std::optional<ImageFormat> format) {
+    format_override_ = format;
+  }
+
   void ConfigureCameraFromConfig();
 
   static constexpr int kNumberBuffers = 4;
@@ -202,6 +215,7 @@ class V4L2ReaderBase {
   BufferInfo DequeueBuffer();
 
   bool color_ = false;
+  std::optional<ImageFormat> format_override_;
 
   // Number of frames dropped because the driver flagged them as errors.
   int64_t error_frames_ = 0;
