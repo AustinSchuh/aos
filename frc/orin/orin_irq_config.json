@@ -235,6 +235,13 @@
   ],
   "kthreads": [
     {
+      /* uvcvideo's per stream copy thread (kernel patch 0025), which each
+       * frame passes through before camera_reader (FIFO 25) gets it. */
+      "name": "uvc/*",
+      "scheduler": "SCHEDULER_FIFO",
+      "priority": 30
+    },
+    {
       "name": "irq/*nvme0q0",
       "scheduler": "SCHEDULER_OTHER"
     },
