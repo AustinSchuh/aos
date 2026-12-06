@@ -63,6 +63,30 @@ cc_library(
     ],
 )
 
+# Reads images from KAYETON UVC cameras and drives their ISP; see
+# kayeton_v4l2_reader.h.
+cc_library(
+    name = "kayeton_v4l2_reader",
+    srcs = ["kayeton_v4l2_reader.cc"],
+    hdrs = ["kayeton_v4l2_reader.h"],
+    target_compatible_with = ["@platforms//os:linux"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":kayeton_camera",
+        ":stored_intrinsics",
+        ":v4l2_reader",
+        "//aos/events:aio",
+        "//aos/events:event_loop",
+        "//aos/scoped:scoped_fd",
+        "//aos/time",
+        "//aos/util:status",
+        "//frc/vision:camera_settings_fbs",
+        "@com_google_absl//absl/flags:flag",
+        "@com_google_absl//absl/log:absl_check",
+        "@com_google_absl//absl/log:absl_log",
+    ],
+)
+
 # Inspects and sets a KAYETON camera's vendor settings, measures its raw
 # sensor levels for tuning, and stores its intrinsics on it.
 cc_binary(
@@ -508,10 +532,13 @@ cc_binary(
     visibility = ["//visibility:public"],
     deps = [
         ":camera_status",
+        ":kayeton_v4l2_reader",
         ":v4l2_reader",
         "//aos:init",
         "//aos/events:shm_event_loop",
         "//frc/constants:constants_sender_lib",
+        "@com_google_absl//absl/flags:flag",
+        "@com_google_absl//absl/log:absl_check",
         "@com_google_absl//absl/log:absl_log",
     ],
 )

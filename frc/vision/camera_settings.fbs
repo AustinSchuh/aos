@@ -9,21 +9,151 @@ table TimePerFrame {
 }
 
 
+// Image type produced by the ISP of a KAYETON camera.
+enum KayetonVideoType : ubyte {
+  COLOR = 0,
+  // Grayscale, with the chroma channels flat.  The sensor is still a color
+  // sensor.
+  MONO = 1,
+}
+
+// Strength of the KAYETON ISP's spatial noise filter, which is two stages in
+// series.  Neither changes AprilTag accuracy measurably; FULL (the factory
+// setting) smears noise into blotches several pixels across, OFF leaves
+// fine grain, MEDIUM (one stage) is in between.
+enum KayetonNoiseFilter : ubyte {
+  OFF = 0,
+  MEDIUM = 1,
+  FULL = 2,
+}
+
+// Manual white balance gains for a KAYETON camera; 64 is 1.0x and the
+// maximum is 511.
+table KayetonWhiteBalance {
+  red:uint16 (id: 0);
+  green:uint16 (id: 1);
+  blue:uint16 (id: 2);
+}
+
+// Per colour channel gains, 1.0 for no change.
+table KayetonColorGains {
+  red:float = 1.0 (id: 0);
+  green:float = 1.0 (id: 1);
+  blue:float = 1.0 (id: 2);
+}
+
+// Vendor ISP settings for KAYETON (Sunplus "Gen60") USB cameras.  Ignored on
+// other cameras.  See frc/vision/camera/kayeton_camera.h.
+table KayetonIspSettings {
+  video_type:KayetonVideoType = COLOR (id: 0);
+
+  // If not set, the ISP's auto white balance is used.  That handles warm
+  // indoor lighting poorly; calibrate these off something white (an AprilTag
+  // border works) under the lights the camera will be used in.
+  white_balance:KayetonWhiteBalance (id: 1);
+
+  // If set, replaces the ISP's tone curve so the 8 bit image is proportional
+  // to the sensor signal: output = linear_tone_gain * (10 bit raw sensor
+  // value above black), clipping at 255.  The factory curve brightens
+  // shadows and compresses highlights, which shrinks AprilTags by ~1%.
+  // Calibrated with the UVC gamma, contrast and brightness controls at their
+  // defaults (138, 65, 128).  Color output is about 1.4x brighter than mono
+  // for the same gain.  Pick it so tag whites land around 200.
+  linear_tone_gain:float (id: 2);
+
+  // If set (and neither tone gain is), the 256 entry gamma table to load
+  // instead of the factory one.  Entry i is the 10 bit output for a 10 bit
+  // input of 4 * i.
+  gamma_table:[uint16] (id: 3);
+
+  // If set, replaces the ISP's tone curve with the standard sRGB encoding of
+  // linear_tone_gain's image: output = 255 * sRGB(srgb_tone_gain * raw /
+  // 255).  This looks normal (for object detection and people), and since
+  // the curve is known exactly, the AprilTag detector undoes it before
+  // refining tag edges, which keeps the tag size unbiased.  Pick it so tag
+  // whites land around 200-220.  Set at most one of linear_tone_gain,
+  // srgb_tone_gain and gamma_table.
+  srgb_tone_gain:float (id: 4);
+
+  // If set, the MJPEG quality on the firmware's 50-95 scale (95 comes out as
+  // ~92 by libjpeg's estimate, about 430 kB per 1600x1200 frame vs ~170 kB
+  // at the factory ~71).  The firmware still backs off on its own if USB
+  // can't keep up.  If not set, the camera's current quality is left alone.
+  jpeg_quality:ubyte (id: 5);
+
+  // If set, the noise filter strength.  If not set, the factory FULL.
+  noise_filter:KayetonNoiseFilter (id: 6);
+  // Another way to set srgb_tone_gain: the 10 bit raw sensor value above
+  // black (black is ~42, and the sensor saturates ~980 above it) which maps
+  // to 255, i.e. srgb_tone_gain = 255 / srgb_white_level.  Raise the analog
+  // gain and the white level together to use more of the sensor's range for
+  // the same picture; e.g. gain 4 with a white level of 1020 looks like gain
+  // 1 with 255 but has less read noise in the shadows.  Set at most one of
+  // this, linear_tone_gain, srgb_tone_gain and gamma_table.
+  srgb_white_level:float (id: 7);
+  // If true, turns the ISP's edge sharpening off completely.  The UVC
+  // sharpness control bottoms out at 14, which still leaves one of its edge
+  // gains on.  Overrides sharpness.
+  disable_sharpening:bool (id: 8);
+  // If set, the 3x3 colour correction matrix the ISP applies to RGB, as 9
+  // row major values with 1.0 for no change (output red = m[0] * red + m[1]
+  // * green + m[2] * blue, ...).  Each row should sum to 1.0 to keep white
+  // white.  Entries must be in [-4, 3.984], in steps of 1/64.  If not set,
+  // the factory matrix (see KayetonCamera::kFactoryColorMatrix).
+  color_matrix:[float] (id: 9);
+
+  // Exposure time in microseconds.  Overrides exposure_100us, which can't
+  // express e.g. 950 us.
+  shutter_us:uint32 (id: 10);
+  // The sensor's analog gain, 1.0 to ~14.6, rounded to the nearest of its
+  // 64 steps (~4-7% apart, see KayetonCamera::kFineAnalogGains).  Overrides
+  // gain, which only takes whole numbers.  Analog gain is the one gain which
+  // lowers noise relative to the signal (up to ~4-8x); raise it until the
+  // brightest thing that matters is just below the sensor's maximum, then
+  // set srgb_white_level for the brightness you want.
+  analog_gain:float (id: 11);
+  // The sensor's global digital gain (0 to 15.99, steps of 1/128).  Like
+  // srgb_white_level it only scales the signal, but before the ISP, so it
+  // clips at the sensor's 10 bit maximum; prefer srgb_white_level.  If not
+  // set, 1.0 (starting the stream resets it).
+  digital_gain:float (id: 12);
+  // The sensor's per channel digital gains (0 to 15.99 each), multiplied
+  // with digital_gain.  These clip at the sensor's maximum like
+  // digital_gain, and add no information over white_balance; they're for
+  // experiments.  If not set, 1.0 (starting the stream resets them).
+  sensor_color_gains:KayetonColorGains (id: 13);
+}
+
 table CameraStreamSettings {
   // Image width and height, in pixels, to use for this camera.
   image_width:uint (id: 0);
   image_height:uint (id: 1);
-  // If set, will use this to set the framerate of the camera; if not set,
-  // the camera's default framerate will be used.
+  // If set, will use this to set the framerate of the camera.  If not set,
+  // KAYETON cameras run at 60 fps and other cameras keep whatever framerate
+  // the driver last had (which is whatever the last program to use the
+  // device asked for), so set it explicitly.
   frame_period:TimePerFrame (id: 2);
   // Exposure time to set for the camera, in units of 100 microseconds (this
   // is passed directly to the V4L2 V4L2_CID_EXPOSURE_ABSOLUTE setting, which
-  // uses these units).
+  // uses these units).  KAYETON cameras set their sensor's shutter to it
+  // instead, since their V4L2 exposure isn't in these units.
   // If not set, or set to zero, auto-exposure will be used.
   exposure_100us:uint32 (id: 3);
 
   // The gain to set the camera to.
   gain:uint32 (id: 4);
+
+  // Standard V4L2 image controls.  If not set, the camera's current value is
+  // left alone.  Only KAYETON cameras apply these so far.  On them,
+  // sharpness 128 gives the best AprilTag corners.
+  sharpness:int32 (id: 5);
+  brightness:int32 (id: 6);
+  contrast:int32 (id: 7);
+  saturation:int32 (id: 8);
+  gamma:int32 (id: 9);
+
+  // Vendor ISP settings for KAYETON cameras.
+  kayeton:KayetonIspSettings (id: 10);
 }
 
 root_type CameraStreamSettings;

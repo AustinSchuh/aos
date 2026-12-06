@@ -1,3 +1,8 @@
+#include <linux/videodev2.h>
+
+#include <memory>
+#include <string>
+
 #include "absl/flags/flag.h"
 #include "absl/log/absl_check.h"
 #include "absl/log/absl_log.h"
@@ -6,6 +11,7 @@
 #include "aos/init.h"
 #include "frc/constants/constants_sender_lib.h"
 #include "frc/vision/camera/camera_status.h"
+#include "frc/vision/camera/kayeton_v4l2_reader.h"
 #include "frc/vision/camera/v4l2_reader.h"
 #include "frc/vision/camera_constants_generated.h"
 
@@ -16,6 +22,10 @@ ABSL_FLAG(std::string, viddevice, "/dev/video0", "What video device to use.");
 ABSL_FLAG(int32_t, exposure, -1,
           "Exposure time, in 100us increments; 0 implies auto exposure; -1 "
           "defers to the constants file.");
+ABSL_FLAG(bool, yuyv, false,
+          "If true, stream uncompressed YUYV instead of MJPEG (KAYETON "
+          "cameras only).  The image must fit in the image channel's "
+          "max_size.");
 
 namespace frc::vision {
 
@@ -39,9 +49,26 @@ void CameraReaderMain() {
   uint32_t last_exposure = stream_settings->exposure_100us();
   uint32_t last_gain = stream_settings->gain();
 
-  MjpegV4L2Reader v4l2_reader(&event_loop, event_loop.aio(),
-                              absl::GetFlag(FLAGS_viddevice),
-                              absl::GetFlag(FLAGS_channel), stream_settings);
+  // KAYETON cameras are recognized by their vendor extension unit, and get
+  // their own reader, which drives the sensor and ISP through it.
+  const std::string device = absl::GetFlag(FLAGS_viddevice);
+  std::unique_ptr<V4L2ReaderBase> v4l2_reader;
+  // Set for KAYETON cameras, which take the image processing settings too.
+  KayetonV4L2Reader *kayeton_reader = nullptr;
+  if (KayetonV4L2Reader::IsKayetonCamera(device)) {
+    auto reader = std::make_unique<KayetonV4L2Reader>(
+        &event_loop, event_loop.aio(), device, absl::GetFlag(FLAGS_channel),
+        stream_settings,
+        absl::GetFlag(FLAGS_yuyv) ? V4L2_PIX_FMT_YUYV : V4L2_PIX_FMT_MJPEG);
+    kayeton_reader = reader.get();
+    v4l2_reader = std::move(reader);
+  } else {
+    ABSL_CHECK(!absl::GetFlag(FLAGS_yuyv))
+        << ": --yuyv is only supported on KAYETON cameras.";
+    v4l2_reader = std::make_unique<MjpegV4L2Reader>(
+        &event_loop, event_loop.aio(), device, absl::GetFlag(FLAGS_channel),
+        stream_settings);
+  }
   // If the exposure flag is set to override the constants, use it.
   const int32_t exposure_flag = absl::GetFlag(FLAGS_exposure);
   if (exposure_flag >= 0) {
@@ -51,38 +78,43 @@ void CameraReaderMain() {
           << "Setting camera to Manual Exposure mode with exposure = "
           << exposure_flag << " or "
           << static_cast<double>(exposure_flag) / 10.0 << " ms";
-      v4l2_reader.SetExposure(exposure_flag);
+      v4l2_reader->SetExposure(exposure_flag);
     } else {
       ABSL_LOG(INFO) << "Setting camera to use Auto Exposure";
-      v4l2_reader.UseAutoExposure();
+      v4l2_reader->UseAutoExposure();
     }
   }
 
-  CameraStatusSender status_sender(&event_loop, &v4l2_reader,
+  CameraStatusSender status_sender(&event_loop, v4l2_reader.get(),
                                    absl::GetFlag(FLAGS_viddevice),
                                    absl::GetFlag(FLAGS_channel));
 
-  event_loop.MakeWatcher("/camera", [&v4l2_reader, &last_exposure, &last_gain](
-                                        const CameraStreamSettings &settings) {
-    if (settings.has_exposure_100us() &&
-        settings.exposure_100us() != last_exposure) {
-      // 0 is auto exposure, as in the constants.
-      if (settings.exposure_100us() == 0) {
-        ABSL_LOG(INFO) << "Switching to auto exposure";
-        v4l2_reader.UseAutoExposure();
-      } else {
-        ABSL_LOG(INFO) << "Setting exposure to "
-                       << settings.exposure_100us() / 10.0 << " ms";
-        v4l2_reader.SetExposure(settings.exposure_100us());
-      }
-      last_exposure = settings.exposure_100us();
-    }
+  event_loop.MakeWatcher(
+      "/camera", [&v4l2_reader, kayeton_reader, &last_exposure,
+                  &last_gain](const CameraStreamSettings &settings) {
+        if (settings.has_exposure_100us() &&
+            settings.exposure_100us() != last_exposure) {
+          // 0 is auto exposure, as in the constants.
+          if (settings.exposure_100us() == 0) {
+            ABSL_LOG(INFO) << "Switching to auto exposure";
+            v4l2_reader->UseAutoExposure();
+          } else {
+            ABSL_LOG(INFO) << "Setting exposure to "
+                           << settings.exposure_100us() / 10.0 << " ms";
+            v4l2_reader->SetExposure(settings.exposure_100us());
+          }
+          last_exposure = settings.exposure_100us();
+        }
 
-    if (settings.has_gain() && last_gain != settings.gain()) {
-      v4l2_reader.SetGain(settings.gain());
-      last_gain = settings.gain();
-    }
-  });
+        if (settings.has_gain() && last_gain != settings.gain()) {
+          v4l2_reader->SetGain(settings.gain());
+          last_gain = settings.gain();
+        }
+
+        if (kayeton_reader != nullptr) {
+          kayeton_reader->SetImageSettings(settings);
+        }
+      });
 
   event_loop.Run();
 }
