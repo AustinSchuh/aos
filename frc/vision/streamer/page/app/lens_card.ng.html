@@ -51,10 +51,11 @@
     </label>
     <button
       type="button"
+      class="primary"
       (click)="setLens()"
-      [disabled]="calibration.busy || !lensValid"
+      [disabled]="calibration.busy || !lensValid || isSet"
     >
-      Set
+      {{ isSet ? 'Set' : 'Set lens' }}
     </button>
   </div>
   <p class="source" *ngIf="pitchNote">{{ pitchNote }}</p>

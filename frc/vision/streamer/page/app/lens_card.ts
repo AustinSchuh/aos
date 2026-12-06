@@ -201,6 +201,26 @@ export class LensCard {
     };
   }
 
+  /** Whether what's entered is what's kept for the camera. */
+  get isSet(): boolean {
+    const lens = this.session.lens;
+    const form = this.lensForm;
+    if (!lens || !form) {
+      return false;
+    }
+    const near = (a: number, b: number) =>
+      Math.abs(Number(a) - Number(b)) <=
+      1e-3 * Math.max(1, Math.abs(Number(b)));
+    return (
+      lens.sensor === form.sensor &&
+      near(form.fNumber, lens.fNumber) &&
+      near(form.focalLengthMm, lens.focalLengthMm) &&
+      near(form.pixelPitchUm, lens.pixelPitchUm) &&
+      near(form.blurPx, lens.blurPx) &&
+      near(this.focusM, lens.focusM)
+    );
+  }
+
   setLens(): void {
     if (this.lensForm && this.lensValid) {
       void this.calibration.send({

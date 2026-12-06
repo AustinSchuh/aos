@@ -407,6 +407,7 @@ main.calibrate h3 {
 }
 
 main.calibrate button,
+main.focus button,
 .banner button {
   background: var(--bg);
   border: 1px solid var(--line);
@@ -417,19 +418,22 @@ main.calibrate button,
   cursor: pointer;
 }
 
-main.calibrate button.primary {
+main.calibrate button.primary,
+main.focus button.primary {
   background: var(--accent);
   border-color: var(--accent);
   color: #0b1220;
   font-weight: 600;
 }
 
-main.calibrate button:disabled {
+main.calibrate button:disabled,
+main.focus button:disabled {
   opacity: 0.45;
   cursor: default;
 }
 
-main.calibrate button.link {
+main.calibrate button.link,
+main.focus button.link {
   background: none;
   border: none;
   color: var(--accent);
@@ -437,7 +441,9 @@ main.calibrate button.link {
 }
 
 main.calibrate input,
-main.calibrate select {
+main.calibrate select,
+main.focus input,
+main.focus select {
   background: var(--bg);
   border: 1px solid var(--line);
   border-radius: 4px;
@@ -447,11 +453,13 @@ main.calibrate select {
   max-width: 100%;
 }
 
-main.calibrate input[type="number"] {
+main.calibrate input[type="number"],
+main.focus input[type="number"] {
   width: 6em;
 }
 
-main.calibrate label {
+main.calibrate label,
+main.focus label {
   display: inline-flex;
   flex-direction: column;
   gap: 2px;
@@ -1067,6 +1075,98 @@ main.focus .focus-live camera-tile.still {
 
 .dof-chart .target {
   fill: var(--corners-posed);
+}
+
+.focus-figure {
+  max-width: 640px;
+}
+
+.print-howto {
+  width: 100%;
+  max-width: 640px;
+  display: block;
+}
+
+.print-howto .step-box > rect:first-child {
+  fill: none;
+  stroke: var(--line);
+}
+
+.print-howto text {
+  fill: var(--text);
+  font:
+    13px system-ui,
+    sans-serif;
+}
+
+.print-howto .step-title {
+  font-weight: 600;
+  text-anchor: middle;
+}
+
+.print-howto .small {
+  font-size: 11px;
+}
+
+.print-howto .strike {
+  text-decoration: line-through;
+  fill: var(--muted);
+}
+
+.print-howto .note {
+  fill: var(--muted);
+  font-size: 12px;
+  text-anchor: middle;
+}
+
+.print-howto .note-left {
+  fill: var(--muted);
+  font-size: 12px;
+}
+
+.print-howto .dialog {
+  fill: var(--bg);
+  stroke: var(--line);
+}
+
+.print-howto .radio {
+  fill: none;
+  stroke: var(--muted);
+}
+
+.print-howto .radio.on {
+  fill: var(--accent);
+  stroke: var(--accent);
+}
+
+.print-howto .paper {
+  fill: #f4f4f1;
+}
+
+.print-howto .ink {
+  fill: #111;
+}
+
+.print-howto .star {
+  fill: #111;
+  opacity: 0.85;
+}
+
+.print-howto .tick-line {
+  stroke: var(--target);
+  stroke-width: 2;
+}
+
+.print-howto .mark {
+  fill: var(--target);
+  font-weight: 700;
+  font-size: 14px;
+  text-anchor: middle;
+}
+
+.print-howto .ruler {
+  fill: #d9b55a;
+  stroke: #8a6d1f;
 }
 
 .focus-grid {

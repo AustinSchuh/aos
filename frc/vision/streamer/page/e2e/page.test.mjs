@@ -548,9 +548,10 @@ test("focusing: lens, print, the blur and the best, the corners, cancel", async 
   });
   await page.setInput(lensInput(3), "3");
   await page.setInput(lensInput(4), "1.1");
+  await screenshot("focus-lens-unset");
   await page.evaluate(`document.querySelector('.lens-focus button').click()`);
   await page.waitFor(
-    `/Put the target 1\\.37 m from the camera/.test(document.querySelector('.focus-live .guidance')?.textContent ?? '')`,
+    `/target goes 1\\.37 m from the camera/.test(document.querySelector('.focus-live .guidance')?.textContent ?? '')`,
     {what: "where to put the target"},
   );
   await page.waitFor(`document.querySelector('.dof-chart path') !== null`, {
@@ -562,21 +563,33 @@ test("focusing: lens, print, the blur and the best, the corners, cancel", async 
   await page.clickButton("Next: print and measure");
   await page.setInput(".print-form label:nth-child(1) input", "149.4");
   await page.setInput(".print-form label:nth-child(2) input", "150.3");
+  // No live view on this step: how to print and measure, drawn.
+  assert.ok(
+    await page.evaluate(`document.querySelector('.print-howto') !== null`),
+  );
+  assert.ok(
+    await page.evaluate(
+      `document.querySelector('.focus-live camera-tile') === null`,
+    ),
+  );
+  await screenshot("focus-print");
+  await page.evaluate(`document.querySelector('.print-form button').click()`);
   await page.waitFor(
     `/Stretched 0\\.6%/.test(document.querySelector('.focus-live .guidance')?.textContent ?? '')`,
     {what: "the print's check"},
   );
-  await page.evaluate(`document.querySelector('.print-form button').click()`);
   assert.ok(
     await page.evaluate(
-      `[...document.querySelectorAll('.focus-side a')].some((a) => a.getAttribute('href') === '/calibration/focus_target_1.svg')`,
+      `[...document.querySelectorAll('.focus-side a')].some((a) => a.getAttribute('href') === '/calibration/focus_target_1.pdf')`,
     ),
   );
   const sheet = await page.evaluate(`(async () => {
-    const response = await fetch('/calibration/focus_target_1.svg');
-    return {status: response.status, text: await response.text()};
+    const response = await fetch('/calibration/focus_target_1.pdf');
+    return {status: response.status, type: response.headers.get('content-type'),
+            text: await response.text()};
   })()`);
   assert.equal(sheet.status, 200);
+  assert.match(sheet.text, /^%PDF-1\.4/);
   assert.match(sheet.text, /Print at 100%/);
 
   // Focusing: the simulated lens goes in and out of focus; the blur and the
@@ -612,6 +625,31 @@ test("focusing: lens, print, the blur and the best, the corners, cancel", async 
   await page.clickButton("Cancel");
   await page.waitFor(`document.querySelector('.focus-start') !== null`, {
     what: "the session to end",
+    timeoutMs: 20000,
+  });
+
+  // Starting again starts from the first step, nothing done.
+  await page.clickButton("Start focusing");
+  await page.waitFor(
+    `document.querySelector('.focus-rail button.on') !== null`,
+    {
+      what: "the focus session again",
+      timeoutMs: 20000,
+    },
+  );
+  assert.equal(
+    (await page.text(".focus-rail button.on")).trim().split(/\s+/)[0],
+    "Lens",
+  );
+  assert.equal(
+    await page.evaluate(
+      `document.querySelectorAll('.focus-rail button.done').length`,
+    ),
+    0,
+  );
+  await page.clickButton("Cancel");
+  await page.waitFor(`document.querySelector('.focus-start') !== null`, {
+    what: "the session to end again",
     timeoutMs: 20000,
   });
 });

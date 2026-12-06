@@ -313,13 +313,27 @@ export class FocusPanel {
     this.step = this.steps[Math.min(i + 1, this.steps.length - 1)]!.key;
   }
 
+  /** Back to the first step, with nothing measured: for a new session. */
+  private reset(): void {
+    this.step = 'lens';
+    this.done.clear();
+    this.trace = [];
+    for (const place of Object.keys(this.cornerBlur) as Place[]) {
+      delete this.cornerBlur[place];
+    }
+    this.focusedBlur = null;
+    this.nearBlur = null;
+    this.lockedBlur = null;
+    this.saved = false;
+    this.printFrom = '';
+  }
+
   async start(): Promise<void> {
     const camera = this.cameraChoice;
     if (camera === null) {
       return;
     }
-    this.trace = [];
-    this.saved = false;
+    this.reset();
     await this.calibration.start(camera, {focus: true});
   }
 
@@ -383,11 +397,28 @@ export class FocusPanel {
   }
 
   finish(): void {
+    this.reset();
     void this.calibration.send({action: 'FINISH'});
   }
 
   cancel(): void {
+    this.reset();
     void this.calibration.send({action: 'CANCEL'});
+  }
+
+  /** Whether the lens is kept for the camera, so the range is known. */
+  get lensSet(): boolean {
+    return this.optics.hyperfocalM !== null;
+  }
+
+  /** Whether the measured print is the one kept for the camera. */
+  get printSet(): boolean {
+    const session = this.session;
+    return (
+      !!session &&
+      Math.abs(session.printAcross * 150 - Number(this.printA)) < 0.01 &&
+      Math.abs(session.printDown * 150 - Number(this.printB)) < 0.01
+    );
   }
 
   /** When a record was kept, for people. */

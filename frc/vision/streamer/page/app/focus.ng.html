@@ -56,6 +56,7 @@
       </button>
     </div>
     <camera-tile
+      *ngIf="step !== 'lens' && step !== 'print'"
       [class.still]="step === 'focus' && turning.good"
       [camera]="status.camera"
       [stream]="stream(status.camera)"
@@ -64,23 +65,81 @@
     ></camera-tile>
 
     <ng-container *ngIf="step === 'lens'">
-      <p class="guidance">
-        {{ optics.targetM !== null ? 'Put the target ' + (optics.targetM |
-        number: '1.2-2') + ' m from the camera, square to it, in the middle.' :
-        'Enter the lens, then set it.' }}
+      <p class="guidance" [class.warn]="!lensSet">
+        {{ lensSet ? 'The target goes ' + (optics.targetM | number: '1.2-2') + '
+        m from the camera, square to it, in the middle.' : 'Enter the lens on
+        the right, then press Set lens.' }}
       </p>
       <p class="guidance-why" *ngIf="optics.nearM !== null">
         Focused there, it's sharp from {{ optics.nearM | number: '1.2-2' }} m to
         {{ optics.farM !== null ? (optics.farM | number: '1.2-2') + ' m' : '∞'
         }}, within {{ optics.limitPx }} px of blur.
       </p>
+      <div class="focus-figure">
+        <ng-container *ngIf="chart as c">
+          <h3>Blur against distance</h3>
+          <svg
+            class="dof-chart"
+            viewBox="0 0 300 130"
+            role="img"
+            aria-label="Defocus blur against distance, the blur allowed, and the range in focus"
+          >
+            <rect
+              *ngIf="c.band"
+              class="band"
+              [attr.x]="c.band.x"
+              y="10"
+              [attr.width]="c.band.width"
+              height="100"
+            ></rect>
+            <line
+              *ngFor="let t of c.ticks"
+              class="grid"
+              [attr.x1]="t.x"
+              [attr.x2]="t.x"
+              y1="10"
+              y2="110"
+            ></line>
+            <text
+              *ngFor="let t of c.ticks"
+              class="tick"
+              [attr.x]="t.x"
+              y="124"
+              text-anchor="middle"
+            >
+              {{ t.label }}
+            </text>
+            <line
+              class="limit"
+              x1="0"
+              x2="300"
+              [attr.y1]="c.limitY"
+              [attr.y2]="c.limitY"
+            ></line>
+            <path class="curve" [attr.d]="c.curve"></path>
+            <circle
+              *ngIf="c.targetX !== null"
+              class="target"
+              [attr.cx]="c.targetX"
+              cy="110"
+              r="4"
+            ></circle>
+          </svg>
+          <p class="source">
+            The line is the blur at each distance, focused as set; the green
+            band is within the {{ optics.limitPx }} px allowed (dashed). The dot
+            is where to put the target.
+          </p>
+        </ng-container>
+      </div>
       <div class="row">
         <span class="spacer"></span>
+        <span class="source" *ngIf="!lensSet">Set the lens first.</span>
         <button
           type="button"
           class="primary"
           (click)="next('lens')"
-          [disabled]="optics.hyperfocalM === null"
+          [disabled]="!lensSet"
         >
           Next: print and measure
         </button>
@@ -88,15 +147,75 @@
     </ng-container>
 
     <ng-container *ngIf="step === 'print'">
-      <p class="guidance">{{ printCheck.words }}</p>
+      <p class="guidance" [class.warn]="!printSet">
+        {{ printSet ? printCheck.words : 'Print a target, measure it, and press
+        Set print on the right.' }}
+      </p>
       <p class="guidance-why">
         The target's size tells how far away it is: every distance on this tab
         scales with what you measure. A target printed small looks just like one
         farther away, so the camera can't check it.
       </p>
+      <svg
+        class="print-howto"
+        viewBox="0 0 520 300"
+        role="img"
+        aria-label="How to print and measure the target: print at Actual size, then measure A across and B down between the fine ticks"
+      >
+        <g class="step-box">
+          <rect x="4" y="4" width="160" height="292" rx="8"></rect>
+          <text x="84" y="28" class="step-title">1. Print</text>
+          <rect
+            x="12"
+            y="44"
+            width="146"
+            height="86"
+            rx="4"
+            class="dialog"
+          ></rect>
+          <text x="22" y="64" class="small">Scale</text>
+          <circle cx="26" cy="84" r="5" class="radio on"></circle>
+          <text x="36" y="88" class="small">Actual size (100%)</text>
+          <circle cx="26" cy="108" r="5" class="radio"></circle>
+          <text x="36" y="112" class="small strike">Fit to page</text>
+          <text x="84" y="160" class="note">Letter paper.</text>
+          <text x="84" y="178" class="note">Not "Fit to page":</text>
+          <text x="84" y="196" class="note">it shrinks it ~3%.</text>
+        </g>
+        <g class="step-box">
+          <rect x="176" y="4" width="340" height="292" rx="8"></rect>
+          <text x="346" y="28" class="step-title">2. Measure A and B</text>
+          <rect x="226" y="42" width="168" height="218" class="paper"></rect>
+          <rect x="246" y="52" width="58" height="58" class="ink"></rect>
+          <rect x="316" y="52" width="58" height="58" class="ink"></rect>
+          <circle cx="310" cy="185" r="58" class="star"></circle>
+          <line x1="252" y1="122" x2="368" y2="122" class="tick-line"></line>
+          <line x1="252" y1="116" x2="252" y2="128" class="tick-line"></line>
+          <line x1="368" y1="116" x2="368" y2="128" class="tick-line"></line>
+          <line x1="236" y1="127" x2="236" y2="243" class="tick-line"></line>
+          <line x1="230" y1="127" x2="242" y2="127" class="tick-line"></line>
+          <line x1="230" y1="243" x2="242" y2="243" class="tick-line"></line>
+          <text x="310" y="139" class="mark">A</text>
+          <text x="216" y="189" class="mark">B</text>
+          <rect x="246" y="266" width="132" height="20" class="ruler"></rect>
+          <text x="404" y="120" class="note-left">A, across: between</text>
+          <text x="404" y="136" class="note-left">the two fine ticks.</text>
+          <text x="404" y="172" class="note-left">B, down: the same.</text>
+          <text x="404" y="208" class="note-left">Each should be</text>
+          <text x="404" y="224" class="note-left">150.0 mm.</text>
+          <text x="404" y="260" class="note-left">Ruler or calipers;</text>
+          <text x="404" y="276" class="note-left">not to the black.</text>
+        </g>
+      </svg>
       <div class="row">
         <span class="spacer"></span>
-        <button type="button" class="primary" (click)="next('print')">
+        <span class="source" *ngIf="!printSet">Set the print first.</span>
+        <button
+          type="button"
+          class="primary"
+          (click)="next('print')"
+          [disabled]="!printSet"
+        >
           Next: focus
         </button>
       </div>
@@ -138,7 +257,7 @@
           (click)="resetBest()"
           [disabled]="calibration.busy"
         >
-          Start the best again
+          Clear
         </button>
         <span class="spacer"></span>
         <button
@@ -295,61 +414,6 @@
   <section class="card focus-side" *ngIf="session as session">
     <ng-container *ngIf="step === 'lens'">
       <lens-card [session]="session"></lens-card>
-      <ng-container *ngIf="chart as c">
-        <h3>Blur against distance</h3>
-        <svg
-          class="dof-chart"
-          viewBox="0 0 300 130"
-          role="img"
-          aria-label="Defocus blur against distance, the blur allowed, and the range in focus"
-        >
-          <rect
-            *ngIf="c.band"
-            class="band"
-            [attr.x]="c.band.x"
-            y="10"
-            [attr.width]="c.band.width"
-            height="100"
-          ></rect>
-          <line
-            *ngFor="let t of c.ticks"
-            class="grid"
-            [attr.x1]="t.x"
-            [attr.x2]="t.x"
-            y1="10"
-            y2="110"
-          ></line>
-          <text
-            *ngFor="let t of c.ticks"
-            class="tick"
-            [attr.x]="t.x"
-            y="124"
-            text-anchor="middle"
-          >
-            {{ t.label }}
-          </text>
-          <line
-            class="limit"
-            x1="0"
-            x2="300"
-            [attr.y1]="c.limitY"
-            [attr.y2]="c.limitY"
-          ></line>
-          <path class="curve" [attr.d]="c.curve"></path>
-          <circle
-            *ngIf="c.targetX !== null"
-            class="target"
-            [attr.cx]="c.targetX"
-            cy="110"
-            r="4"
-          ></circle>
-        </svg>
-        <p class="source">
-          The line is the blur at each distance, focused as set; the green band
-          is within the {{ optics.limitPx }} px allowed (dashed). The dot is
-          where to put the target.
-        </p>
-      </ng-container>
     </ng-container>
 
     <ng-container *ngIf="step === 'print' && print as p">
@@ -361,7 +425,7 @@
       <div class="row">
         <a
           *ngFor="let n of sheets"
-          [href]="'/calibration/focus_target_' + n + '.svg'"
+          [href]="'/calibration/focus_target_' + n + '.pdf'"
           target="_blank"
         >
           Sheet {{ n }}
@@ -379,10 +443,11 @@
         </label>
         <button
           type="button"
+          class="primary"
           (click)="setPrint()"
-          [disabled]="calibration.busy"
+          [disabled]="calibration.busy || printSet"
         >
-          Set
+          {{ printSet ? 'Set' : 'Set print' }}
         </button>
       </div>
       <p class="source">
