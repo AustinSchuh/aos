@@ -225,6 +225,7 @@ void KayetonV4L2Reader::SetIspSettings(const KayetonIspSettings *settings) {
                                    : KayetonCamera::VideoType::kColor));
     video_type_ = video_type;
   }
+  set_color(video_type != KayetonVideoType::MONO);
 
   std::optional<KayetonCamera::WhiteBalanceGain> white_balance;
   if (settings != nullptr && settings->has_white_balance()) {

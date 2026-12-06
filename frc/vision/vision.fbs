@@ -4,8 +4,11 @@ namespace frc.vision;
 enum ImageFormat : uint8 {
   // V4L2_PIX_FMT_YUYV.  Y0, U, Y1, V, with 4 bytes for every 2 pixels, row major.
   YUYV422 = 0,
-  // JPEGs with headers.
-  MJPEG = 1,
+  // JPEGs with headers, from a mono camera.  UVC cameras send YCbCr JPEGs
+  // whether their sensor is color or mono, so this says there's no color to
+  // keep: decoders publish MONO8 for these.  (Before color cameras, this was
+  // MJPEG.)
+  MJPEG_MONO = 1,
   // 8 bit mono image, row major
   MONO8 = 2,
   // 16 bit mono image, row major
@@ -19,6 +22,9 @@ enum ImageFormat : uint8 {
   // alone is the MONO8 image, so anything which only wants gray reads the
   // first rows * cols bytes.  Decoders publish color cameras' images as this.
   YUV420 = 6,
+  // JPEGs with headers, from a color camera.  Decoders publish YUV420 for
+  // these.
+  MJPEG_COLOR = 7,
 }
 
 table CameraImage {

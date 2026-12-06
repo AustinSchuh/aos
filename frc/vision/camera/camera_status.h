@@ -20,6 +20,10 @@ namespace frc::vision {
 CameraModel IdentifyCamera(uint16_t vendor_id, uint16_t product_id,
                            std::string_view name);
 
+// Whether a camera model sees in color.  Cameras we don't know are taken as
+// mono, as every camera before color ones was.
+bool IsColor(CameraModel model);
+
 // The USB device a camera is, from sysfs.
 struct UsbDevice {
   uint16_t vendor_id = 0;
@@ -40,6 +44,8 @@ class CameraStatusSender {
  public:
   CameraStatusSender(aos::EventLoop *event_loop, V4L2ReaderBase *reader,
                      std::string_view device, std::string_view channel);
+
+  CameraModel model() const { return model_; }
 
  private:
   void Send();

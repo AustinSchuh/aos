@@ -53,7 +53,8 @@ class TurboJpegDecoder {
 
  private:
   void ProcessImage(const CameraImage &image) {
-    ABSL_CHECK(image.format() == ImageFormat::MJPEG)
+    ABSL_CHECK(image.format() == ImageFormat::MJPEG_MONO ||
+               image.format() == ImageFormat::MJPEG_COLOR)
         << ": Expected MJPEG format but got: "
         << EnumNameImageFormat(image.format());
 

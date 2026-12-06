@@ -102,6 +102,11 @@ class V4L2ReaderBase {
   // How many images have been sent since this was made.
   uint64_t images_sent() const { return images_sent_; }
 
+  // Whether the camera sees in color, so its MJPEG images go out as
+  // MJPEG_COLOR rather than MJPEG_MONO (see ImageFormat).  False until set.
+  void set_color(bool color) { color_ = color; }
+  bool color() const { return color_; }
+
  protected:
   void StreamOff();
   void StreamOn();
@@ -195,6 +200,8 @@ class V4L2ReaderBase {
   // buffer, or BufferInfo() if there wasn't a frame to dequeue.  Frames the
   // driver flagged with V4L2_BUF_FLAG_ERROR are requeued and skipped.
   BufferInfo DequeueBuffer();
+
+  bool color_ = false;
 
   // Number of frames dropped because the driver flagged them as errors.
   int64_t error_frames_ = 0;

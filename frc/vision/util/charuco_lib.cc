@@ -263,8 +263,10 @@ ImageCallback::ImageCallback(
               case vision::ImageFormat::BGRA8:
                 ABSL_LOG(FATAL) << "Unsupported image format MONO16";
                 return;
-              case vision::ImageFormat::MJPEG:
-                ABSL_LOG(FATAL) << "Unsupported image format MJPEG";
+              case vision::ImageFormat::MJPEG_MONO:
+              case vision::ImageFormat::MJPEG_COLOR:
+                ABSL_LOG(FATAL) << "Unsupported image format "
+                                << vision::EnumNameImageFormat(image.format());
                 return;
             }
           },

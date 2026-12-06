@@ -212,7 +212,7 @@ int Main() {
     image.add_cols(frame.width);
     image.add_data(data);
     image.add_monotonic_timestamp_ns(now.time_since_epoch().count());
-    image.add_format(ImageFormat::MJPEG);
+    image.add_format(ImageFormat::MJPEG_MONO);
     builder.CheckOk(builder.Send(image.Finish()));
     sent.push_back({sends, index, now, now.time_since_epoch().count()});
     if (sent.size() > kSendHistory) sent.pop_front();

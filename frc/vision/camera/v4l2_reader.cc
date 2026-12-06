@@ -126,7 +126,7 @@ void V4L2ReaderBase::StreamOn() {
       if (format.fmt.pix_mp.pixelformat == V4L2_PIX_FMT_MJPEG) {
         ABSL_CHECK_EQ(
             static_cast<int>(format.fmt.pix_mp.plane_fmt[0].bytesperline), 0);
-        format_ = ImageFormat::MJPEG;
+        format_ = ImageFormat::MJPEG_MONO;
       } else if (format.fmt.pix_mp.pixelformat == V4L2_PIX_FMT_YUYV) {
         ABSL_CHECK_EQ(
             static_cast<int>(format.fmt.pix_mp.plane_fmt[0].bytesperline),
@@ -144,7 +144,7 @@ void V4L2ReaderBase::StreamOn() {
       ABSL_LOG(INFO) << "Format is " << cols_ << ", " << rows_;
       if (format.fmt.pix.pixelformat == V4L2_PIX_FMT_MJPEG) {
         ABSL_CHECK_EQ(static_cast<int>(format.fmt.pix.bytesperline), 0);
-        format_ = ImageFormat::MJPEG;
+        format_ = ImageFormat::MJPEG_MONO;
       } else if (format.fmt.pix_mp.pixelformat == V4L2_PIX_FMT_YUYV) {
         ABSL_CHECK_EQ(static_cast<int>(format.fmt.pix.bytesperline),
                       cols_ * 2 /* bytes per pixel */);
@@ -206,8 +206,11 @@ bool V4L2ReaderBase::ReadLatestImage() {
     ftrace_.FormatEvent("Got saved buffer %d", saved_buffer_.index);
     saved_buffer_ = previous_buffer;
     buffers_[saved_buffer_.index].PrepareMessage(
-        rows_, cols_, format_, saved_buffer_.memory_size,
-        saved_buffer_.valid_size, saved_buffer_.monotonic_eof);
+        rows_, cols_,
+        format_ == ImageFormat::MJPEG_MONO && color_ ? ImageFormat::MJPEG_COLOR
+                                                     : format_,
+        saved_buffer_.memory_size, saved_buffer_.valid_size,
+        saved_buffer_.monotonic_eof);
     return true;
   }
 }
@@ -441,7 +444,7 @@ V4L2ReaderBase::BufferInfo V4L2ReaderBase::DequeueBuffer() {
                   static_cast<uint32_t>(V4L2_BUF_FLAG_TSTAMP_SRC_EOF));
   }
 
-  if (format_ == ImageFormat::MJPEG) {
+  if (format_ == ImageFormat::MJPEG_MONO) {
     // The flatbuffer vector needs to have the starting address aligned to 4
     // bytes.  Move the memory block so that the starting address is 4 byte
     // aligned from the end.

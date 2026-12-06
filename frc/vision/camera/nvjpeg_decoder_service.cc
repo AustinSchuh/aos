@@ -50,7 +50,8 @@ NvjpegDecoder::NvjpegDecoder(aos::EventLoop *event_loop)
 }
 
 void NvjpegDecoder::ProcessImage(const CameraImage &image) {
-  ABSL_CHECK(image.format() == ImageFormat::MJPEG)
+  ABSL_CHECK(image.format() == ImageFormat::MJPEG_MONO ||
+             image.format() == ImageFormat::MJPEG_COLOR)
       << ": Expected MJPEG format but got: "
       << EnumNameImageFormat(image.format());
 

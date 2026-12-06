@@ -31,7 +31,8 @@ class ImageDump {
   }
 
   void LogImage(const frc::vision::CameraImage &image, int camera) {
-    ABSL_CHECK(image.format() == frc::vision::ImageFormat::MJPEG);
+    ABSL_CHECK(image.format() == frc::vision::ImageFormat::MJPEG_MONO ||
+               image.format() == frc::vision::ImageFormat::MJPEG_COLOR);
     ABSL_CHECK(image.has_data());
     std::string_view image_data(
         reinterpret_cast<const char *>(image.data()->data()),

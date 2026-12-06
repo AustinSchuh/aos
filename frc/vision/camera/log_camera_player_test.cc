@@ -70,7 +70,7 @@ class LogCameraPlayerTest : public ::testing::Test {
         image.add_rows(10 + camera);
         image.add_cols(20 + camera);
         image.add_data(data);
-        image.add_format(ImageFormat::MJPEG);
+        image.add_format(ImageFormat::MJPEG_MONO);
         image.add_monotonic_timestamp_ns(12345);
         image.add_capture_uuid(uuid);
         builder.CheckOk(builder.Send(image.Finish()));
@@ -165,7 +165,7 @@ TEST_F(LogCameraPlayerTest, PlaysEachFrameAsLive) {
     EXPECT_EQ(frame.data, FrameData(frame.camera, n));
     EXPECT_EQ(frame.rows, 10 + frame.camera);
     EXPECT_EQ(frame.cols, 20 + frame.camera);
-    EXPECT_EQ(frame.format, ImageFormat::MJPEG);
+    EXPECT_EQ(frame.format, ImageFormat::MJPEG_MONO);
     // Captured when sent, not when it was logged.
     EXPECT_EQ(frame.capture_ns,
               std::chrono::duration_cast<std::chrono::nanoseconds>(
