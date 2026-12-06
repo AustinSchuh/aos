@@ -58,6 +58,32 @@ enum CommandAction : ubyte {
   RESET_BEST = 19,
   // Focusing: keeps focus_record for the camera.
   SAVE_FOCUS = 20,
+  // Tuning: tries `tuning`.
+  SET_TUNING = 21,
+  // Tuning: streams raw (`raw`) or processed.
+  SET_TUNING_RAW = 22,
+  // Tuning: sets the analog gain to the most the tags allow, the white
+  // balance from the tags, the white level from the tags, or the color
+  // matrix from the captured chart.
+  SOLVE_GAIN = 23,
+  SOLVE_WHITE_BALANCE = 24,
+  SOLVE_WHITE_LEVEL = 25,
+  FIT_COLOR = 26,
+  // Tuning: captures the chart in view, and forgets it.
+  CAPTURE_CHART = 27,
+  FORGET_CHART = 28,
+  // Tuning: with the lens covered, measures the black level and read noise;
+  // or goes back to 42.
+  MEASURE_BLACK = 29,
+  FORGET_BLACK = 30,
+  // Tuning: measures the processed picture over 200 frames.
+  VERIFY = 31,
+  // Tuning: saves the robot's shutter and gain and the camera's settings on
+  // the robot.
+  SAVE_TUNING = 32,
+  // Tuning: solves the gain, then the white balance and white level, and
+  // the color matrix if a chart's captured.
+  AUTO_TUNE = 33,
 }
 
 table Command {
@@ -79,6 +105,10 @@ table Command {
   print_a_mm:double (id: 13);
   print_b_mm:double (id: 14);
   focus_record:FocusRecord (id: 15);
+  // With START: tune, not calibrate.
+  tune:bool (id: 16);
+  tuning:TuningSettings (id: 17);
+  raw:bool (id: 18);
 }
 
 root_type Command;

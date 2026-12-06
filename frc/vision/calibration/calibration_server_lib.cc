@@ -161,6 +161,12 @@ CalibrationServer::CalibrationServer(aos::EventLoop *event_loop,
         camera, event_loop_->MakeSender<foxglove::ImageAnnotations>(
                     absl::StrCat("/camera", camera, "/calibration")));
   }
+  tuning_.emplace(event_loop_,
+                  TuningSession::Options{
+                      .cameras = options_.cameras,
+                      .settings_file = options_.camera_settings_file,
+                  },
+                  &constants_fetcher_, &annotation_senders_);
   event_loop_->MakeWatcher(
       "/calibration",
       [this](const calibration::Command &command) { HandleCommand(command); });
@@ -209,6 +215,43 @@ absl::Status CalibrationServer::Execute(const calibration::Command &command) {
   }
   const bool solving = state_ == SessionState::SOLVING;
   const bool focusing = state_ == SessionState::FOCUSING;
+  const bool tuning = state_ == SessionState::TUNING;
+  switch (command.action()) {
+    case CommandAction::FINISH:
+    case CommandAction::CANCEL:
+      break;
+    case CommandAction::SET_TUNING:
+    case CommandAction::SET_TUNING_RAW:
+    case CommandAction::SOLVE_GAIN:
+    case CommandAction::SOLVE_WHITE_BALANCE:
+    case CommandAction::SOLVE_WHITE_LEVEL:
+    case CommandAction::FIT_COLOR:
+    case CommandAction::CAPTURE_CHART:
+    case CommandAction::FORGET_CHART:
+    case CommandAction::MEASURE_BLACK:
+    case CommandAction::FORGET_BLACK:
+    case CommandAction::VERIFY:
+    case CommandAction::SAVE_TUNING:
+    case CommandAction::AUTO_TUNE: {
+      if (!tuning) {
+        return absl::FailedPreconditionError("Not tuning");
+      }
+      const std::string error = tuning_->HandleCommand(command);
+      if (!error.empty()) {
+        return absl::FailedPreconditionError(error);
+      }
+      if (command.action() == CommandAction::SAVE_TUNING) {
+        WriteStore();
+      }
+      return absl::OkStatus();
+    }
+    default:
+      if (tuning) {
+        return absl::FailedPreconditionError(
+            "Tuning, not calibrating: finish to calibrate");
+      }
+      break;
+  }
   switch (command.action()) {
     case CommandAction::SET_LENS:
     case CommandAction::SET_PRINT_SCALE:
@@ -353,7 +396,11 @@ absl::Status CalibrationServer::Execute(const calibration::Command &command) {
       return Save(command.force());
     case CommandAction::FINISH:
     case CommandAction::CANCEL:
-      // robot_server stops this process; until then, stop collecting.
+      // robot_server stops this process; until then, stop collecting.  A
+      // camera being tuned goes back to its saved settings.
+      if (tuning_->running()) {
+        tuning_->Stop();
+      }
       state_ = SessionState::IDLE;
       return absl::OkStatus();
     case CommandAction::VALIDATE:
@@ -449,6 +496,21 @@ absl::Status CalibrationServer::Execute(const calibration::Command &command) {
       camera_id_ = camera_id;
       return absl::OkStatus();
     }
+    // Handled above, by the tuning session.
+    case CommandAction::SET_TUNING:
+    case CommandAction::SET_TUNING_RAW:
+    case CommandAction::SOLVE_GAIN:
+    case CommandAction::SOLVE_WHITE_BALANCE:
+    case CommandAction::SOLVE_WHITE_LEVEL:
+    case CommandAction::FIT_COLOR:
+    case CommandAction::CAPTURE_CHART:
+    case CommandAction::FORGET_CHART:
+    case CommandAction::MEASURE_BLACK:
+    case CommandAction::FORGET_BLACK:
+    case CommandAction::VERIFY:
+    case CommandAction::SAVE_TUNING:
+    case CommandAction::AUTO_TUNE:
+      break;
   }
   return absl::InvalidArgumentError("Unknown command");
 }
@@ -530,6 +592,19 @@ absl::Status CalibrationServer::Start(const calibration::Command &command) {
   }
   UpdateGuess();
   WriteStore();
+  if (command.tune()) {
+    if (!tuning_->CanTune(camera_)) {
+      state_ = SessionState::IDLE;
+      return absl::FailedPreconditionError(absl::StrCat(
+          "Camera ", camera_,
+          " can't be tuned: it has no settings or raw image channel"));
+    }
+    state_ = SessionState::TUNING;
+    tuning_->Start(camera_);
+    ABSL_LOG(INFO) << "Tuning camera " << camera_ << ", session "
+                   << session_id_;
+    return absl::OkStatus();
+  }
   if (command.focus()) {
     state_ = SessionState::FOCUSING;
     targets_.clear();
@@ -708,7 +783,9 @@ void CalibrationServer::Tick() {
   ++ticks_;
   CollectSolve();
   MaybeSolve();
-  if (state_ != SessionState::IDLE) {
+  if (state_ == SessionState::TUNING) {
+    tuning_->Tick();
+  } else if (state_ != SessionState::IDLE) {
     aos::Fetcher<CameraImage> &fetcher = image_fetchers_.at(camera_);
     if (fetcher.Fetch() &&
         fetcher->monotonic_timestamp_ns() != last_image_timestamp_ns_) {
@@ -1303,6 +1380,10 @@ void CalibrationServer::SendStatus() {
     }
     targets = builder.fbb()->CreateVector(packed);
   }
+  const flatbuffers::Offset<calibration::TuningStatus> tuning =
+      state_ == SessionState::TUNING
+          ? tuning_->PackStatus(builder.fbb())
+          : flatbuffers::Offset<calibration::TuningStatus>();
   calibration::Status::Builder status(*builder.fbb());
   status.add_session_id(session_id);
   status.add_state(state_);
@@ -1325,6 +1406,9 @@ void CalibrationServer::SendStatus() {
   status.add_on_target(on_target_);
   if (!targets.IsNull()) {
     status.add_targets(targets);
+  }
+  if (!tuning.IsNull()) {
+    status.add_tuning(tuning);
   }
   if (const std::optional<FocusRange> focus = Focus(); focus.has_value()) {
     status.add_hyperfocal_m(focus->hyperfocal_m);
@@ -1619,6 +1703,12 @@ void CalibrationServer::LoadStore() {
   if (store.message().target_captures() > 0) {
     target_captures_ = store.message().target_captures();
   }
+  if (store.message().has_gain_limits()) {
+    for (const calibration::CameraGainLimit *entry :
+         *store.message().gain_limits()) {
+      tuning_->gain_limits()[entry->camera()] = entry->code();
+    }
+  }
 }
 
 void CalibrationServer::WriteStore() {
@@ -1656,10 +1746,14 @@ void CalibrationServer::WriteStore() {
     const auto copy = aos::RecursiveCopyFlatBuffer(&record.message(), &fbb);
     records.push_back(calibration::CreateCameraFocusRecord(fbb, camera, copy));
   }
+  std::vector<flatbuffers::Offset<calibration::CameraGainLimit>> limits;
+  for (const auto &[camera, code] : tuning_->gain_limits()) {
+    limits.push_back(calibration::CreateCameraGainLimit(fbb, camera, code));
+  }
   fbb.Finish(calibration::CreateBoardStore(
       fbb, fbb.CreateVector(boards), fbb.CreateVector(last_boards),
       target_captures_, fbb.CreateVector(lenses), print_scale_.across,
-      print_scale_.down, fbb.CreateVector(records)));
+      print_scale_.down, fbb.CreateVector(records), fbb.CreateVector(limits)));
   aos::FlatbufferDetachedBuffer<calibration::BoardStore> store(fbb.Release());
   WriteFile(options_.board_store,
             aos::FlatbufferToJson(store, {.multi_line = true}));

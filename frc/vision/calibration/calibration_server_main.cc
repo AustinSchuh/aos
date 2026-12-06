@@ -24,6 +24,9 @@ ABSL_FLAG(std::string, www_path, "/calibration",
 ABSL_FLAG(double, tag_size, 6.5 * 0.0254,
           "The AprilTags' size for the two-tag check, in meters, edge to edge "
           "of their black squares.");
+ABSL_FLAG(std::string, camera_settings_file, "/home/pi/camera_settings.json",
+          "Where the robot's saved camera settings are, for the Tune tab: "
+          "field_side_exposure_adjuster's --settings_file.");
 ABSL_FLAG(std::string, board_store, "/home/pi/calibration/boards.json",
           "Where saved boards and the last choices are kept.");
 
@@ -43,6 +46,7 @@ int main(int argc, char **argv) {
       .board_store = absl::GetFlag(FLAGS_board_store),
       .period = std::chrono::milliseconds(100),
       .tag_size = absl::GetFlag(FLAGS_tag_size),
+      .camera_settings_file = absl::GetFlag(FLAGS_camera_settings_file),
   };
   for (std::string_view camera :
        absl::StrSplit(absl::GetFlag(FLAGS_cameras), ',', absl::SkipEmpty())) {

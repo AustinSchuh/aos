@@ -317,6 +317,19 @@ aos::FlatbufferDetachedBuffer<SavedCameraSettings> WithCameraSettings(
   return Build(saved != nullptr ? saved->robot() : nullptr, cameras);
 }
 
+aos::FlatbufferDetachedBuffer<SavedCameraSettings> ReplaceCameraSettings(
+    const SavedCameraSettings &saved, int camera_number,
+    const CameraStreamSettings &camera) {
+  std::vector<std::pair<int, const CameraStreamSettings *>> cameras;
+  for (const auto &entry : Cameras(&saved)) {
+    if (entry.first != camera_number) cameras.push_back(entry);
+  }
+  cameras.emplace_back(camera_number, &camera);
+  std::sort(cameras.begin(), cameras.end(),
+            [](const auto &a, const auto &b) { return a.first < b.first; });
+  return Build(saved.robot(), cameras);
+}
+
 aos::FlatbufferDetachedBuffer<SavedCameraSettings> ReplaceRobotSettings(
     const SavedCameraSettings &saved, const CameraStreamSettings *robot) {
   return Build(robot, Cameras(&saved));

@@ -86,6 +86,32 @@ cc_library(
     ],
 )
 
+# The Tune tab's session, run by calibration_server; see tuning_session.h.
+cc_library(
+    name = "tuning_session",
+    srcs = ["tuning_session.cc"],
+    hdrs = ["tuning_session.h"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//aos:configuration",
+        ":calibration_command_fbs",
+        ":calibration_status_fbs",
+        ":tuning",
+        "//aos:flatbuffer_merge",
+        "//aos:json_to_flatbuffer",
+        "//aos/events:event_loop",
+        "//frc/vision:camera_constants_fbs",
+        "//frc/vision:camera_settings_fbs",
+        "//frc/vision:stream_settings",
+        "//frc/vision:vision_fbs",
+        "//frc/vision/util:charuco_lib",
+        "//third_party:opencv",
+        "@com_github_foxglove_schemas//:schemas",
+        "@com_google_absl//absl/log:absl_log",
+        "@com_google_absl//absl/strings",
+    ],
+)
+
 cc_test(
     name = "tuning_test",
     srcs = ["tuning_test.cc"],
@@ -466,6 +492,12 @@ flatbuffer_ts_library(
         "frc/vision/calibration/focus-record.ts",
         "frc/vision/calibration/focus-target.ts",
         "frc/vision/calibration/camera-focus-record.ts",
+        "frc/vision/calibration/tuning-settings.ts",
+        "frc/vision/calibration/tuning-channel.ts",
+        "frc/vision/calibration/tuning-tag.ts",
+        "frc/vision/calibration/tuning-verify.ts",
+        "frc/vision/calibration/tuning-status.ts",
+        "frc/vision/calibration/camera-gain-limit.ts",
     ],
     visibility = ["//visibility:public"],
     deps = ["//frc/vision:calibration_ts_fbs"],
@@ -491,6 +523,7 @@ cc_library(
     target_compatible_with = ["@platforms//os:linux"],
     visibility = ["//frc/vision/sim:__pkg__"],
     deps = [
+        ":tuning_session",
         ":calibration_command_fbs",
         ":calibration_session_fbs",
         ":calibration_status_fbs",
@@ -546,6 +579,7 @@ aos_config(
         ":calibration_session_fbs",
         ":calibration_status_fbs",
         "//frc/vision:camera_constants_fbs",
+        "//frc/vision:camera_settings_fbs",
         "//frc/vision:vision_fbs",
         "@com_github_foxglove_schemas//:schemas",
     ],
@@ -559,6 +593,8 @@ cc_test(
     data = [":calibration_server_test_config"],
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
+        ":tuning",
+        "//frc/vision:stream_settings",
         ":calibration_server_lib",
         ":charuco_detector",
         ":charuco_rendering",

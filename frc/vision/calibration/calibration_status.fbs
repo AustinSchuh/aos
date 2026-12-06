@@ -15,6 +15,94 @@ enum SessionState : ubyte {
   VALIDATING = 4,
   // Measuring focus targets (focus_target.h), to focus the lens.
   FOCUSING = 5,
+  // Tuning a camera's exposure and color (tuning.h).
+  TUNING = 6,
+}
+
+// What a camera is tuned with: the robot's shutter and analog gain, shared by
+// every camera, and the camera's own white balance, white level, color
+// matrix, noise filter and sharpening.
+table TuningSettings {
+  shutter_us:uint32 (id: 0);
+  // R0x3060's code: (coarse << 4) | fine, 0 to 63.
+  analog_gain_code:int (id: 1);
+  // Red, green, blue; 64 is 1.0.
+  white_balance:[int] (id: 2);
+  // The raw value above black, after white balance, that comes out 255.
+  white_level:double (id: 3);
+  // 9, row major; empty for the camera's factory matrix.
+  color_matrix:[double] (id: 4);
+  // The ISP's noise filter: 0 off, 1 medium, 2 full.
+  noise_filter:int (id: 5);
+  // The UVC sharpness, or 0 for sharpening off.
+  sharpness:int (id: 6);
+}
+
+// One Bayer channel over a region, raw: its mean, 99.9th percentile, and the
+// fraction at the sensor's top.
+table TuningChannel {
+  mean:double (id: 0);
+  p999:double (id: 1);
+  saturated:double (id: 2);
+}
+
+// A tag in the last raw frame (tuning.h's TagMeasurement).
+table TuningTag {
+  id:int (id: 0);
+  // Its outline's corners, x0, y0, ... x3, y3, in pixels; its side, mean.
+  corners:[double] (id: 1);
+  side_px:double (id: 2);
+  // Gr, R, B, Gb: its white ring, and its black border.
+  white:[TuningChannel] (id: 3);
+  black:[TuningChannel] (id: 4);
+}
+
+// What Verify measured, in processed images.
+table TuningVerify {
+  // How many frames of the 200 it measures over it's seen so far.
+  frames:int (id: 0);
+  done:bool (id: 1);
+  // The brightest tag's white, red, green and blue, 0-255.
+  tag_white:[double] (id: 2);
+  // Tag white less black over the noise in them.
+  contrast_to_noise:double (id: 3);
+  // Robust corner jitter, pixels, and tags found per frame.
+  jitter_px:double (id: 4);
+  detections:int (id: 5);
+}
+
+table TuningStatus {
+  // Whether the camera is streaming raw now.
+  raw:bool (id: 0);
+  // The settings being tried.
+  settings:TuningSettings (id: 1);
+  // The black level used, and whether it was measured (with the lens
+  // covered) rather than the AR0234's 42.
+  black:double (id: 2);
+  black_measured:bool (id: 3);
+  // The read noise measured with it, raw values at the current gain.
+  read_noise:double (id: 4);
+  tags:[TuningTag] (id: 5);
+  // The tags' white rings and black borders, raw, red, green and blue, 64
+  // bins each over 0-1023: 192 counts.
+  histogram:[uint32] (id: 6);
+  // How much of the sensor's range the brightest tag white's p99.9 uses, per
+  // red, green and blue: 0 to 1.
+  white_fraction:[double] (id: 7);
+  // The most analog gain this camera can take (its brightest channel at
+  // 70%), and the most each camera saved can, which the robot's can't
+  // exceed; -1 for unknown.
+  most_gain_code:int = -1 (id: 8);
+  robot_most_gain_code:int = -1 (id: 9);
+  // A chart found in the last frame, and whether one's captured.
+  chart_found:bool (id: 10);
+  chart_captured:bool (id: 11);
+  // Each patch's color error (CIE 1976) with the matrix as set, from the
+  // capture.
+  chart_error:[double] (id: 12);
+  verify:TuningVerify (id: 13);
+  // Saved to the robot since the last change.
+  saved:bool (id: 14);
 }
 
 // How a camera's lens was focused, as the Focus tab checked it.
@@ -167,6 +255,8 @@ table Status {
   farthest_m:double (id: 28);
   // Focusing: the targets in the last frame.
   targets:[FocusTarget] (id: 29);
+  // Tuning: what it's trying and measuring.
+  tuning:TuningStatus (id: 30);
 }
 
 root_type Status;

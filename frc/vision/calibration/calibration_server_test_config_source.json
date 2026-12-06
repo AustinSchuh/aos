@@ -14,6 +14,19 @@
       "channel_storage_duration": 100000000
     },
     {
+      "name": "/camera0",
+      "type": "frc.vision.CameraImage",
+      "max_size": 8400000,
+      "frequency": 125,
+      "channel_storage_duration": 100000000
+    },
+    {
+      "name": "/camera0",
+      "type": "frc.vision.CameraStreamSettings",
+      "max_size": 2048,
+      "frequency": 20
+    },
+    {
       "name": "/camera0/calibration",
       "type": "foxglove.ImageAnnotations",
       "max_size": 16384,
@@ -29,7 +42,7 @@
     {
       "name": "/calibration",
       "type": "frc.vision.calibration.Status",
-      "max_size": 4096,
+      "max_size": 16384,
       "frequency": 15
     },
     {

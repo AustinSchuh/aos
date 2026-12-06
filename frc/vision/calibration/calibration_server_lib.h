@@ -23,6 +23,7 @@
 #include "frc/vision/calibration/focus_target.h"
 #include "frc/vision/calibration/intrinsics_solver.h"
 #include "frc/vision/calibration/lens_estimate.h"
+#include "frc/vision/calibration/tuning_session.h"
 #include "frc/vision/calibration/validation.h"
 #include "frc/vision/camera_constants_generated.h"
 #include "frc/vision/util/charuco_board.h"
@@ -66,6 +67,9 @@ class CalibrationServer {
     std::chrono::milliseconds period = std::chrono::milliseconds(100);
     // The AprilTags' size for TWO_TAG, edge to edge of their black squares.
     double tag_size = 6.5 * 0.0254;
+    // Where the robot's saved camera settings are, for the Tune tab (as
+    // field_side_exposure_adjuster keeps them).
+    std::string camera_settings_file = "/home/pi/camera_settings.json";
   };
 
   CalibrationServer(aos::EventLoop *event_loop, Options options);
@@ -184,6 +188,8 @@ class CalibrationServer {
   std::vector<NamedBoard> saved_boards_;
   std::map<int, BoardSpec> last_boards_;
   std::map<int, Optics> lenses_;
+  // The Tune tab's session; made once the senders it draws with are.
+  std::optional<TuningSession> tuning_;
   // How the focus targets printed, and each camera's last focus record.
   PrintScale print_scale_;
   std::map<int, aos::FlatbufferDetachedBuffer<calibration::FocusRecord>>

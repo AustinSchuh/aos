@@ -51,6 +51,11 @@ aos::FlatbufferDetachedBuffer<SavedCameraSettings> WithCameraSettings(
     const SavedCameraSettings *saved, int camera_number,
     const CameraStreamSettings &camera);
 
+// `saved` with camera `camera_number`'s settings replaced by `camera`.
+aos::FlatbufferDetachedBuffer<SavedCameraSettings> ReplaceCameraSettings(
+    const SavedCameraSettings &saved, int camera_number,
+    const CameraStreamSettings &camera);
+
 // `saved` with its robot settings replaced by `robot` (null for none),
 // keeping the cameras'.
 aos::FlatbufferDetachedBuffer<SavedCameraSettings> ReplaceRobotSettings(

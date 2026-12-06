@@ -2,6 +2,7 @@
 #include <random>
 
 #include "gtest/gtest.h"
+#include "opencv2/aruco.hpp"
 #include "opencv2/calib3d.hpp"
 #include "opencv2/imgproc.hpp"
 
@@ -11,6 +12,8 @@
 #include "frc/vision/calibration/calibration_server_lib.h"
 #include "frc/vision/calibration/charuco_detector.h"
 #include "frc/vision/calibration/charuco_rendering.h"
+#include "frc/vision/calibration/tuning.h"
+#include "frc/vision/stream_settings.h"
 
 namespace frc::vision::testing {
 namespace {
@@ -211,6 +214,7 @@ class CalibrationServerTest : public ::testing::Test {
                         .board_store = tmp_ / "boards.json",
                         .period = std::chrono::milliseconds(100),
                         .tag_size = 0.1651,
+                        .camera_settings_file = tmp_ / "camera_settings.json",
                     });
   }
 
@@ -722,6 +726,214 @@ TEST_F(CalibrationServerTest, BoardsAndRefusals) {
   Command(CommandAction::SET_CAMERA_ID, Args().CameraId("26-03"));
   EXPECT_EQ(Status().error()->string_view(), "");
   EXPECT_EQ(Session().camera_id()->string_view(), "26-03");
+}
+
+// A KAYETON camera, as far as tuning needs: answers the settings it's sent
+// with raw Bayer frames of two tags, under warm light, at the gain it's set
+// to, while they ask for RAW.
+class TuningTest : public CalibrationServerTest {
+ protected:
+  static constexpr std::array<double, 3> kLight = {0.85, 1.0, 0.45};
+
+  TuningTest()
+      : raw_sender_(test_loop_->MakeSender<CameraImage>("/camera0")),
+        settings_fetcher_(
+            test_loop_->MakeFetcher<CameraStreamSettings>("/camera0")),
+        preview_fetcher_(
+            test_loop_->MakeFetcher<CameraImage>("/camera0/gray")) {
+    // The scene, in reflectance: gray, and two tags on white.
+    scene_ = cv::Mat(kHeight, kWidth, CV_32FC1, cv::Scalar(0.3));
+    for (const auto &[id, x, y, side] :
+         {std::array<int, 4>{3, 300, 300, 200}, {7, 1000, 500, 160}}) {
+      const int margin = side / 3;
+      scene_(cv::Rect(x - margin, y - margin, side + 2 * margin,
+                      side + 2 * margin)) = 0.8;
+#if CV_VERSION_MINOR >= 9
+      const cv::aruco::Dictionary dictionary =
+          cv::aruco::getPredefinedDictionary(cv::aruco::DICT_APRILTAG_36h11);
+      cv::Mat marker;
+      cv::aruco::generateImageMarker(dictionary, id, side, marker, 1);
+#else
+      const cv::Ptr<cv::aruco::Dictionary> dictionary =
+          cv::aruco::getPredefinedDictionary(cv::aruco::DICT_APRILTAG_36h11);
+      cv::Mat marker;
+      cv::aruco::drawMarker(dictionary, id, side, marker, 1);
+#endif
+      for (int r = 0; r < side; ++r) {
+        for (int c = 0; c < side; ++c) {
+          scene_.at<float>(y + r, x + c) =
+              marker.at<uint8_t>(r, c) > 127 ? 0.8f : 0.04f;
+        }
+      }
+    }
+    raw_timer_ = test_loop_->AddTimer([this]() { SendRaw(); });
+    // The loop's already running: the base class ran it.
+    raw_timer_->Schedule(test_loop_->monotonic_now(),
+                         std::chrono::milliseconds(33));
+    factory_.RunFor(std::chrono::milliseconds(100));
+  }
+
+  void SendRaw() {
+    if (!settings_fetcher_.Fetch() || !settings_fetcher_->has_kayeton() ||
+        settings_fetcher_->kayeton()->video_type() != KayetonVideoType::RAW) {
+      return;
+    }
+    const double gain = settings_fetcher_->kayeton()->analog_gain();
+    auto builder = raw_sender_.MakeBuilder();
+    uint8_t *data;
+    const auto data_offset = builder.fbb()->CreateUninitializedVector(
+        2 * kWidth * kHeight, 1, &data);
+    for (int y = 0; y < kHeight; ++y) {
+      for (int x = 0; x < kWidth; ++x) {
+        const int channel = (y & 1) * 2 + (x & 1);
+        const double light = channel == 1   ? kLight[0]
+                             : channel == 2 ? kLight[2]
+                                            : kLight[1];
+        const int value = std::clamp(
+            static_cast<int>(
+                std::lround(42 + 120 * gain * light * scene_.at<float>(y, x))),
+            0, 1023);
+        data[2 * (y * kWidth + x)] = value >> 2;
+        data[2 * (y * kWidth + x) + 1] = value & 3;
+      }
+    }
+    CameraImage::Builder image(*builder.fbb());
+    image.add_rows(kHeight);
+    image.add_cols(kWidth);
+    image.add_format(ImageFormat::BAYER_GRBG10);
+    image.add_data(data_offset);
+    image.add_monotonic_timestamp_ns(
+        test_loop_->monotonic_now().time_since_epoch().count());
+    builder.CheckOk(builder.Send(image.Finish()));
+  }
+
+  void TuneCommand(CommandAction action) {
+    auto builder = command_sender_.MakeBuilder();
+    calibration::Command::Builder command(*builder.fbb());
+    command.add_action(action);
+    command.add_camera(0);
+    command.add_tune(action == CommandAction::START);
+    builder.CheckOk(builder.Send(command.Finish()));
+    factory_.RunFor(std::chrono::milliseconds(10));
+  }
+
+  cv::Mat scene_;
+  aos::Sender<CameraImage> raw_sender_;
+  aos::Fetcher<CameraStreamSettings> settings_fetcher_;
+  aos::Fetcher<CameraImage> preview_fetcher_;
+  aos::TimerHandler *raw_timer_;
+};
+
+// Tuning: raw from the camera, the tags measured, the gain, white balance and
+// white level solved from them, saved on the robot, and the camera back to
+// processed images after.
+TEST_F(TuningTest, TunesFromTheTags) {
+  TuneCommand(CommandAction::START);
+  EXPECT_EQ(Status().state(), SessionState::TUNING);
+  factory_.RunFor(std::chrono::milliseconds(600));
+  settings_fetcher_.Fetch();
+  ASSERT_NE(settings_fetcher_.get(), nullptr);
+  EXPECT_EQ(settings_fetcher_->kayeton()->video_type(), KayetonVideoType::RAW);
+
+  const calibration::TuningStatus *tuning = Status().tuning();
+  ASSERT_NE(tuning, nullptr);
+  EXPECT_TRUE(tuning->raw());
+  ASSERT_EQ(tuning->tags()->size(), 2u);
+  // 4x: tag white green is 42 + 120 * 4 * 0.8, 426, of 1020.
+  EXPECT_NEAR(tuning->white_fraction()->Get(1), (426 - 42) / 978.0, 0.02);
+  EXPECT_EQ(tuning->histogram()->size(), 192u);
+
+  // The preview, full size, in color: under the warm light (red 0.85, blue
+  // 0.45 of green), before white balance, the gray background is short of
+  // blue but near neutral in red; with red and blue swapped, V would be far
+  // below 128 too.
+  const auto background_uv = [this]() {
+    preview_fetcher_.Fetch();
+    EXPECT_NE(preview_fetcher_.get(), nullptr);
+    const int cols = preview_fetcher_->cols(), rows = preview_fetcher_->rows();
+    const uint8_t *data = preview_fetcher_->data()->data();
+    // (1400, 100), well away from the tags, in the half size U and V planes.
+    const int at = 50 * (cols / 2) + 700;
+    return std::make_pair(static_cast<int>(data[rows * cols + at]),
+                          static_cast<int>(data[rows * cols * 5 / 4 + at]));
+  };
+  preview_fetcher_.Fetch();
+  ASSERT_NE(preview_fetcher_.get(), nullptr);
+  EXPECT_EQ(preview_fetcher_->format(), ImageFormat::YUV420);
+  EXPECT_EQ(preview_fetcher_->cols(), kWidth);
+  EXPECT_EQ(preview_fetcher_->rows(), kHeight);
+  {
+    const auto [u, v] = background_uv();
+    EXPECT_LT(u, 120);
+    EXPECT_GT(v, 120);
+  }
+
+  // White balance: 64 * green / each.
+  TuneCommand(CommandAction::SOLVE_WHITE_BALANCE);
+  factory_.RunFor(std::chrono::milliseconds(300));
+  tuning = Status().tuning();
+  EXPECT_NEAR(tuning->settings()->white_balance()->Get(0), 64 / 0.85, 1.5);
+  EXPECT_EQ(tuning->settings()->white_balance()->Get(1), 64);
+  EXPECT_NEAR(tuning->settings()->white_balance()->Get(2), 64 / 0.45, 2.5);
+  // And the preview's gray is gray.
+  {
+    const auto [u, v] = background_uv();
+    EXPECT_NEAR(u, 128, 3);
+    EXPECT_NEAR(v, 128, 3);
+  }
+
+  // The gain: tag white green at most 70% of the range.
+  TuneCommand(CommandAction::SOLVE_GAIN);
+  factory_.RunFor(std::chrono::milliseconds(900));
+  tuning = Status().tuning();
+  const double gain =
+      tuning::AnalogGainOfCode(tuning->settings()->analog_gain_code());
+  EXPECT_LE(120 * gain * 0.8, 0.7 * 978 + 1);
+  EXPECT_GT(120 * gain * 0.8, 0.6 * 978);
+  EXPECT_LE(tuning->white_fraction()->Get(1), 0.71);
+
+  // The white level: tag white at 205.
+  TuneCommand(CommandAction::SOLVE_WHITE_LEVEL);
+  factory_.RunFor(std::chrono::milliseconds(300));
+  tuning = Status().tuning();
+  EXPECT_NEAR(255 * tuning::SrgbEncode(120 * gain * 0.8 /
+                                       tuning->settings()->white_level()),
+              205, 2);
+
+  // Saved: the robot's shutter and gain, the camera's own.
+  TuneCommand(CommandAction::SAVE_TUNING);
+  factory_.RunFor(std::chrono::milliseconds(300));
+  EXPECT_TRUE(Status().tuning()->saved());
+  const std::optional<aos::FlatbufferDetachedBuffer<SavedCameraSettings>>
+      saved = ReadSavedCameraSettings(tmp_ / "camera_settings.json");
+  ASSERT_TRUE(saved.has_value());
+  EXPECT_NEAR(saved->message().robot()->kayeton()->analog_gain(), gain, 1e-3);
+  ASSERT_EQ(saved->message().cameras()->size(), 1u);
+  const KayetonIspSettings *camera =
+      saved->message().cameras()->Get(0)->settings()->kayeton();
+  EXPECT_EQ(camera->white_balance()->green(), 64);
+  EXPECT_TRUE(camera->disable_sharpening());
+  EXPECT_EQ(camera->noise_filter(), KayetonNoiseFilter::OFF);
+
+  // Finishing: the camera's saved settings, processed.
+  TuneCommand(CommandAction::FINISH);
+  settings_fetcher_.Fetch();
+  ASSERT_NE(settings_fetcher_.get(), nullptr);
+  EXPECT_NE(settings_fetcher_->kayeton()->video_type(), KayetonVideoType::RAW);
+  EXPECT_NEAR(settings_fetcher_->kayeton()->analog_gain(), gain, 1e-3);
+  EXPECT_EQ(settings_fetcher_->kayeton()->white_balance()->green(), 64);
+}
+
+// A camera without raw images can't be tuned, and says so.
+TEST_F(CalibrationServerTest, TuningNeedsRawImages) {
+  auto builder = command_sender_.MakeBuilder();
+  calibration::Command::Builder command(*builder.fbb());
+  command.add_action(CommandAction::START);
+  command.add_camera(1);
+  command.add_tune(true);
+  builder.CheckOk(builder.Send(command.Finish()));
+  factory_.RunFor(std::chrono::milliseconds(300));
+  EXPECT_NE(Status().state(), SessionState::TUNING);
 }
 
 }  // namespace

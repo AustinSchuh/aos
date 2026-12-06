@@ -165,6 +165,15 @@ table BoardStore {
   print_across:double (id: 4);
   print_down:double (id: 5);
   focus_records:[CameraFocusRecord] (id: 6);
+  // The most analog gain each camera tuned could take, so later cameras keep
+  // the robot's under it.
+  gain_limits:[CameraGainLimit] (id: 7);
+}
+
+table CameraGainLimit {
+  camera:int (id: 0);
+  // R0x3060's code.
+  code:int (id: 1);
 }
 
 table CameraFocusRecord {
