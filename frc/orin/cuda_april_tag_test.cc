@@ -5,6 +5,7 @@
 #include <bit>
 #include <cmath>
 #include <cub/device/device_radix_sort.cuh>
+#include <limits>
 #include <map>
 #include <numbers>
 #include <numeric>
@@ -21,6 +22,7 @@
 #include "absl/log/absl_check.h"
 #include "absl/log/absl_log.h"
 #include "absl/log/absl_vlog_is_on.h"
+#include "absl/strings/str_cat.h"
 #include "absl/strings/str_join.h"
 #include "gtest/gtest.h"
 #include "opencv2/calib3d.hpp"
@@ -3429,11 +3431,13 @@ bool UnDistortReference(double *u, double *v, const CameraMatrix *camera_matrix,
 
 // aprilrobotics' refine_edges with the dewarp, written the plain way: one
 // sample and one step at a time, and each sample undistorted on its own.
+// Pixels go through linearization first if it isn't null.
 // GpuDetector::RefineEdges must match it bit for bit.
-void RefineEdgesReference(const apriltag_detector_t *td,
-                          const image_u8_t *im_orig, struct quad *quad,
-                          const CameraMatrix *camera_matrix,
-                          const DistCoeffs *distortion_coefficients) {
+void RefineEdgesReference(
+    const apriltag_detector_t *td, const image_u8_t *im_orig, struct quad *quad,
+    const CameraMatrix *camera_matrix,
+    const DistCoeffs *distortion_coefficients,
+    const GpuDetector::EdgeLinearizationTable *linearization = nullptr) {
   double lines[4][4];  // for each line, [Ex Ey nx ny]
 
   for (int edge = 0; edge < 4; edge++) {
@@ -3477,8 +3481,10 @@ void RefineEdgesReference(const apriltag_detector_t *td,
         if (x2 < 0 || x2 >= im_orig->width || y2 < 0 || y2 >= im_orig->height)
           continue;
 
-        int g1 = im_orig->buf[y1 * im_orig->stride + x1];
-        int g2 = im_orig->buf[y2 * im_orig->stride + x2];
+        const int p1 = im_orig->buf[y1 * im_orig->stride + x1];
+        const int p2 = im_orig->buf[y2 * im_orig->stride + x2];
+        const double g1 = linearization ? (*linearization)[p1] : p1;
+        const double g2 = linearization ? (*linearization)[p2] : p2;
 
         if (g1 < g2) continue;
 
@@ -3690,26 +3696,129 @@ TEST_F(AprilDetectionTest, RefineEdgesMatchesReference) {
                                         &fallback_distortion));
   }
 
+  // With and without undoing the sRGB curve first.
+  const GpuDetector::EdgeLinearizationTable srgb =
+      GpuDetector::SrgbEdgeLinearization();
   for (const auto &[name, calibration_matrix, distortion] : calibrations) {
-    size_t moved = 0;
-    for (const struct quad &input : quads) {
-      struct quad expected = input;
-      RefineEdgesReference(tag_detector, &image_u8, &expected,
-                           &calibration_matrix, &distortion);
-      struct quad actual = input;
-      GpuDetector::RefineEdges(tag_detector, &image_u8, &actual,
-                               &calibration_matrix, &distortion);
-      EXPECT_EQ(std::memcmp(expected.p, actual.p, sizeof(expected.p)), 0)
-          << name << ": expected " << expected.p[0][0] << ", "
-          << expected.p[0][1] << " ... got " << actual.p[0][0] << ", "
-          << actual.p[0][1];
-      if (std::memcmp(expected.p, input.p, sizeof(input.p)) != 0) {
-        ++moved;
+    for (const GpuDetector::EdgeLinearizationTable *linearization :
+         {static_cast<const GpuDetector::EdgeLinearizationTable *>(nullptr),
+          &srgb}) {
+      const std::string label =
+          absl::StrCat(name, linearization ? ", linearized" : "");
+      size_t moved = 0;
+      for (const struct quad &input : quads) {
+        struct quad expected = input;
+        RefineEdgesReference(tag_detector, &image_u8, &expected,
+                             &calibration_matrix, &distortion, linearization);
+        struct quad actual = input;
+        GpuDetector::RefineEdges(tag_detector, &image_u8, &actual,
+                                 &calibration_matrix, &distortion,
+                                 linearization);
+        EXPECT_EQ(std::memcmp(expected.p, actual.p, sizeof(expected.p)), 0)
+            << label << ": expected " << expected.p[0][0] << ", "
+            << expected.p[0][1] << " ... got " << actual.p[0][0] << ", "
+            << actual.p[0][1];
+        if (std::memcmp(expected.p, input.p, sizeof(input.p)) != 0) {
+          ++moved;
+        }
       }
+      // Most quads have enough gradient along every edge to move.
+      EXPECT_GT(moved, quads.size() / 2) << label;
     }
-    // Most quads have enough gradient along every edge to move.
-    EXPECT_GT(moved, quads.size() / 2) << name;
   }
+
+  apriltag_detector_destroy(tag_detector);
+  tag36h11_destroy(tag_family);
+}
+
+// Tests that undoing the sRGB curve takes the bias out of refined edges.  A
+// dark square on a bright background, blurred by a pixel in linear light and
+// then sRGB encoded, refines about half a pixel small on every side without
+// it, and onto the square with it.
+TEST(RefineEdgesLinearizationTest, UndoesTheSrgbBias) {
+  constexpr int kSize = 200;
+  constexpr double kSigma = 1.0;
+  constexpr double kDark = 0.02;
+  constexpr double kBright = 0.6;
+  // The square's corners, clockwise in the image (y down), so the search
+  // along each edge's normal runs from the dark inside out.
+  double truth[4][2];
+  const double angle = 0.17;
+  for (int j = 0; j < 4; ++j) {
+    const double corner_angle = angle + (j - 1.5) * numbers::pi / 2;
+    truth[j][0] = 100.3 + 40 * numbers::sqrt2 * std::cos(corner_angle);
+    truth[j][1] = 99.6 + 40 * numbers::sqrt2 * std::sin(corner_angle);
+  }
+  // Signed distance from the square's edges, positive outside.  Exact away
+  // from the corners, which edge refinement doesn't sample.
+  const auto distance = [&](double x, double y) {
+    double outside = -std::numeric_limits<double>::infinity();
+    for (int j = 0; j < 4; ++j) {
+      const double *a = truth[j];
+      const double *b = truth[(j + 1) & 3];
+      const double length = std::hypot(b[0] - a[0], b[1] - a[1]);
+      // The outward normal, as RefineEdges has it.
+      const double nx = (b[1] - a[1]) / length;
+      const double ny = -(b[0] - a[0]) / length;
+      outside = std::max(outside, (x - a[0]) * nx + (y - a[1]) * ny);
+    }
+    return outside;
+  };
+  // Pixel (i, j) covers [i, i + 1) x [j, j + 1); average 4x4 samples of the
+  // blurred light, then encode.
+  std::vector<uint8_t> pixels(kSize * kSize);
+  for (int j = 0; j < kSize; ++j) {
+    for (int i = 0; i < kSize; ++i) {
+      double light = 0;
+      for (int sj = 0; sj < 4; ++sj) {
+        for (int si = 0; si < 4; ++si) {
+          const double d = distance(i + (si + 0.5) / 4, j + (sj + 0.5) / 4);
+          light += kDark + (kBright - kDark) * 0.5 *
+                               (1 + std::erf(d / (kSigma * numbers::sqrt2)));
+        }
+      }
+      light /= 16;
+      const double encoded = light <= 0.0031308
+                                 ? 12.92 * light
+                                 : 1.055 * std::pow(light, 1 / 2.4) - 0.055;
+      pixels[j * kSize + i] = std::lround(255 * encoded);
+    }
+  }
+  const image_u8_t image{
+      .width = kSize, .height = kSize, .stride = kSize, .buf = pixels.data()};
+
+  apriltag_family_t *tag_family = tag36h11_create();
+  apriltag_detector_t *tag_detector = MakeTagDetector(tag_family);
+  const CameraMatrix camera_matrix{
+      .fx = 1000, .cx = kSize / 2.0, .fy = 1000, .cy = kSize / 2.0};
+  const DistCoeffs distortion{.num_params = 5};
+  const GpuDetector::EdgeLinearizationTable srgb =
+      GpuDetector::SrgbEdgeLinearization();
+
+  // The mean distance of the refined corners from the square's, starting a
+  // little off them.
+  const auto corner_error =
+      [&](const GpuDetector::EdgeLinearizationTable *linearization) {
+        struct quad quad = {};
+        for (int j = 0; j < 4; ++j) {
+          quad.p[j][0] = truth[j][0] + (j & 1 ? 0.6 : -0.5);
+          quad.p[j][1] = truth[j][1] + (j & 2 ? -0.4 : 0.7);
+        }
+        GpuDetector::RefineEdges(tag_detector, &image, &quad, &camera_matrix,
+                                 &distortion, linearization);
+        double error = 0;
+        for (int j = 0; j < 4; ++j) {
+          error += std::hypot(quad.p[j][0] - truth[j][0],
+                              quad.p[j][1] - truth[j][1]);
+        }
+        return error / 4;
+      };
+  const double gamma_error = corner_error(nullptr);
+  const double linear_error = corner_error(&srgb);
+  ABSL_LOG(INFO) << "Corners are off by " << gamma_error
+                 << " px as encoded and " << linear_error << " px linearized";
+  EXPECT_GT(gamma_error, 0.4);
+  EXPECT_LT(linear_error, 0.1);
 
   apriltag_detector_destroy(tag_detector);
   tag36h11_destroy(tag_family);

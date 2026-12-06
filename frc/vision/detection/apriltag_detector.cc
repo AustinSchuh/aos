@@ -25,6 +25,9 @@ ABSL_FLAG(uint32_t, width, 0,
 ABSL_FLAG(uint32_t, height, 0,
           "Height of the image in pixels. Set to zero to use values from the "
           "constants channel.");
+ABSL_FLAG(bool, linearize_edges, true,
+          "If true and the camera stream settings say the camera produces "
+          "sRGB encoded images, undo the encoding before refining tag edges.");
 
 namespace frc::vision {
 
@@ -132,6 +135,15 @@ void GpuApriltagDetector() {
 
   frc::apriltag::ApriltagDetector detector(
       &event_loop, absl::GetFlag(FLAGS_channel), calibration, width, height);
+
+  if (absl::GetFlag(FLAGS_linearize_edges) && stream_settings->has_kayeton() &&
+      (stream_settings->kayeton()->has_srgb_tone_gain() ||
+       stream_settings->kayeton()->has_srgb_white_level())) {
+    ABSL_LOG(INFO) << "Images are sRGB encoded; linearizing them to refine "
+                      "tag edges";
+    detector.SetEdgeLinearization(
+        frc::apriltag::GpuDetector::SrgbEdgeLinearization());
+  }
 
   detector.PinMemory(&event_loop);
 

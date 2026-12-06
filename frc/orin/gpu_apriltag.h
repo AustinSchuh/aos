@@ -1,6 +1,7 @@
 #ifndef FRC_ORIN_GPU_APRILTAG_H_
 #define FRC_ORIN_GPU_APRILTAG_H_
 
+#include <optional>
 #include <string>
 
 #include "Eigen/Dense"
@@ -48,6 +49,12 @@ class ApriltagDetector {
 
   void PinMemory(aos::ShmEventLoop *shm_event_loop) {
     image_callback_.PinMemory(shm_event_loop);
+  }
+
+  // See GpuDetector::SetEdgeLinearization.
+  void SetEdgeLinearization(
+      std::optional<GpuDetector::EdgeLinearizationTable> edge_linearization) {
+    gpu_detector_.SetEdgeLinearization(edge_linearization);
   }
 
   // Creates the GPU-based Apriltag detector.

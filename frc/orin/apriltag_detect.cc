@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cub/device/device_copy.cuh>
 #include <cub/device/device_radix_sort.cuh>
 #include <cub/device/device_reduce.cuh>
@@ -480,7 +481,48 @@ std::optional<double> EdgeOffset(const NormalPixels &pixels) {
   return (weighted_n4 * 0.25) / total_weight;
 }
 
+// EdgeOffset with each pixel mapped through linearization first.  The values
+// aren't integers any more, so this sums in doubles, in aprilrobotics' order.
+std::optional<double> LinearizedEdgeOffset(
+    const NormalPixels &pixels,
+    const GpuDetector::EdgeLinearizationTable &linearization) {
+  double weighted_n = 0;
+  double total_weight = 0;
+  for (int j = 0; j < kRefineSteps; ++j) {
+    const int16_t inner = pixels.inner[j];
+    const int16_t outer = pixels.outer[j + 8];
+    // aprilrobotics skips steps with either pixel outside the image.
+    if (inner > 255 || outer < 0) {
+      continue;
+    }
+    const double g1 = linearization[outer];
+    const double g2 = linearization[inner];
+    if (g1 < g2) {
+      continue;
+    }
+    const double weight = (g2 - g1) * (g2 - g1);
+    weighted_n += weight * (j * 0.25 - kRefineRange);
+    total_weight += weight;
+  }
+  if (total_weight == 0) {
+    return std::nullopt;
+  }
+  return weighted_n / total_weight;
+}
+
 }  // namespace
+
+GpuDetector::EdgeLinearizationTable GpuDetector::SrgbEdgeLinearization() {
+  EdgeLinearizationTable table;
+  for (size_t i = 0; i < table.size(); ++i) {
+    const double encoded = i / 255.0;
+    const double linear = encoded <= 0.04045
+                              ? encoded / 12.92
+                              : std::pow((encoded + 0.055) / 1.055, 2.4);
+    table[i] = static_cast<float>(255.0 * linear);
+  }
+  return table;
+}
 
 bool GpuDetector::UnDistort(double *u, double *v,
                             const CameraMatrix *camera_matrix,
@@ -503,7 +545,8 @@ bool GpuDetector::UnDistort(double *u, double *v,
 void GpuDetector::RefineEdges(const apriltag_detector_t *td,
                               const image_u8_t *image, struct quad *quad,
                               const CameraMatrix *camera_matrix,
-                              const DistCoeffs *distortion_coefficients) {
+                              const DistCoeffs *distortion_coefficients,
+                              const EdgeLinearizationTable *linearization) {
   // XXX tunable: how far to search?  We want to search far enough that we
   // find the best edge, but not so far that we hit other edges that aren't
   // part of the tag. We shouldn't ever have to search more than
@@ -568,7 +611,10 @@ void GpuDetector::RefineEdges(const apriltag_detector_t *td,
       double bestx[kChunk], besty[kChunk];
       int npoints = 0;
       for (int i = 0; i < chunk_size; ++i) {
-        const std::optional<double> n0 = EdgeOffset(pixels[i]);
+        const std::optional<double> n0 =
+            linearization == nullptr
+                ? EdgeOffset(pixels[i])
+                : LinearizedEdgeOffset(pixels[i], *linearization);
         if (!n0.has_value()) {
           continue;
         }
@@ -654,8 +700,10 @@ void GpuDetector::DecodeQuad(size_t quad_index, image_u8_t *image,
   quad_original.Hinv = nullptr;
 
   if (tag_detector_->refine_edges) {
-    RefineEdges(tag_detector_, image, &quad_original, &camera_matrix_,
-                &distortion_coefficients_);
+    RefineEdges(
+        tag_detector_, image, &quad_original, &camera_matrix_,
+        &distortion_coefficients_,
+        edge_linearization_.has_value() ? &*edge_linearization_ : nullptr);
   }
 
   if (tag_detector_->debug) {
