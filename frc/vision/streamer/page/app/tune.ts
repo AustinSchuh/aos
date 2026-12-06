@@ -388,8 +388,11 @@ export class TunePanel implements DoCheck {
   }
 
   /** The sheets of the tags typed, to print. */
-  get printSheets(): {id: number; url: string}[] {
-    return parseTagIds(this.printIds).map((id) => ({id, url: tagSheetUrl(id)}));
+  get printSheets(): {id: number; url: string; file: string}[] {
+    return parseTagIds(this.printIds).map((id) => {
+      const url = tagSheetUrl(id);
+      return {id, url, file: url.slice(url.lastIndexOf('/') + 1)};
+    });
   }
 
   trackTag(_index: number, tag: Tag): number {

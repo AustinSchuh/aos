@@ -584,7 +584,7 @@ test("focusing: lens, print, the blur and the best, the corners, cancel", async 
   );
   assert.ok(
     await page.evaluate(
-      `[...document.querySelectorAll('.focus-side a')].some((a) => a.getAttribute('href') === '/calibration/focus_target_1.pdf')`,
+      `[...document.querySelectorAll('.focus-side a')].some((a) => a.getAttribute('href') === '/calibration/focus_target_1.pdf' && a.getAttribute('download') === 'focus_target_1.pdf')`,
     ),
   );
   const sheet = await page.evaluate(`(async () => {
@@ -678,9 +678,12 @@ test("tuning: tags, gain, white balance, white level, verify, save, finish", asy
   const tagSheet = await page.evaluate(`(async () => {
     const href = document.querySelectorAll('.tune-print a')[1].getAttribute('href');
     const response = await fetch(href);
-    return {href, status: response.status, text: await response.text()};
+    const download = document.querySelectorAll('.tune-print a')[1].getAttribute('download');
+    return {href, download, status: response.status, text: await response.text()};
   })()`);
   assert.equal(tagSheet.href, "tags/apriltag_36h11_7.pdf");
+  // Clicking it downloads the sheet, under its own name.
+  assert.equal(tagSheet.download, "apriltag_36h11_7.pdf");
   assert.equal(tagSheet.status, 200);
   assert.match(tagSheet.text, /^%PDF-1\.4/);
   assert.match(tagSheet.text, /AprilTag 36h11, ID 7/);

@@ -4,7 +4,9 @@
       Print tags, 36h11 IDs
       <input type="text" [(ngModel)]="printIds" placeholder="3, 7 or 1-4" />
     </label>
-    <a *ngFor="let s of printSheets" [href]="s.url" target="_blank">Tag {{ s.id }}</a>
+    <a *ngFor="let s of printSheets" [href]="s.url" [attr.download]="s.file">
+      Tag {{ s.id }}
+    </a>
   </div>
   <p class="guidance-why">
     One to a US Letter sheet, at Actual size (100%): the black square is 165.1 mm

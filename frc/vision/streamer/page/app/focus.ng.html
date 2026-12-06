@@ -432,7 +432,7 @@
         <a
           *ngFor="let n of sheets"
           [href]="'/calibration/focus_target_' + n + '.pdf'"
-          target="_blank"
+          [attr.download]="'focus_target_' + n + '.pdf'"
         >
           Sheet {{ n }}
         </a>
