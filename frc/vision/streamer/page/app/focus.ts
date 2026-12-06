@@ -282,10 +282,19 @@ export class FocusPanel {
       };
     }
     const best = m.bestBlurPx ?? m.blurPx;
-    if (m.blurPx <= best * 1.05 && m.blurPx <= limit) {
+    if (this.atBest && m.blurPx <= limit) {
       return {
         say: 'In focus. Stop here.',
         why: `The best seen, within the ${limit} px allowed.`,
+        good: true,
+      };
+    }
+    if (this.sharpestItGets) {
+      return {
+        say: 'As sharp as it gets. Stop here.',
+        why:
+          `The best seen, ${best.toFixed(2)} px, is over the ${limit} px allowed, so less is ` +
+          'in focus than planned. To plan for it, set Blur allowed on the Lens step to this.',
         good: true,
       };
     }
@@ -301,6 +310,28 @@ export class FocusPanel {
       why: 'Watch the blur fall, bottom out, and rise. Then come back to the bottom.',
       good: false,
     };
+  }
+
+  /** The middle target is as sharp as it's been. */
+  get atBest(): boolean {
+    const m = this.middle;
+    if (!m || m.blurPx === null) {
+      return false;
+    }
+    return m.blurPx <= (m.bestBlurPx ?? m.blurPx) * 1.05;
+  }
+
+  /**
+   * The lens has been turned through its best and back: the trace was at the best, then well
+   * past it, and now it's at the best again.  So the best is as sharp as this lens gets.
+   */
+  get sharpestItGets(): boolean {
+    const best = this.middle?.bestBlurPx ?? null;
+    if (!this.atBest || best === null) {
+      return false;
+    }
+    const at = this.trace.findIndex((b) => b <= best * 1.05);
+    return at >= 0 && this.trace.slice(at + 1).some((b) => b > best * 1.15);
   }
 
   go(step: Step): void {
@@ -366,12 +397,22 @@ export class FocusPanel {
     this.lockedBlur = this.middle?.blurPx ?? null;
   }
 
-  /** After locking: still as sharp, near enough, and within the limit. */
+  /**
+   * After locking: still as sharp, near enough, and within the limit, unless focusing couldn't
+   * get within it either.
+   */
   get lockedOk(): boolean {
+    const locked = this.lockedBlur;
+    const focused = this.focusedBlur;
+    if (locked === null) {
+      return false;
+    }
+    if (focused === null) {
+      return locked <= this.optics.limitPx;
+    }
     return (
-      this.lockedBlur !== null &&
-      this.lockedBlur <= this.optics.limitPx &&
-      (this.focusedBlur === null || this.lockedBlur <= this.focusedBlur * 1.15)
+      locked <= focused * 1.15 &&
+      (locked <= this.optics.limitPx || focused > this.optics.limitPx)
     );
   }
 

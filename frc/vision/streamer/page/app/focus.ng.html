@@ -214,12 +214,13 @@
       </svg>
       <div class="row">
         <span class="spacer"></span>
-        <span class="source" *ngIf="!printSet">Set the print first.</span>
+        <span class="source" *ngIf="!printSet">
+          Print size not set: distances assume it printed at 100%.
+        </span>
         <button
           type="button"
           class="primary"
           (click)="next('print')"
-          [disabled]="!printSet"
         >
           Next: focus
         </button>
@@ -269,7 +270,6 @@
           type="button"
           class="primary"
           (click)="recordFocus()"
-          [disabled]="!middle?.blurPx || middle!.blurPx! > optics.limitPx"
         >
           Focused: next
         </button>
@@ -316,7 +316,6 @@
           type="button"
           class="primary"
           (click)="next('parallel')"
-          [disabled]="sides.leftRight === null || sides.topBottom === null"
         >
           Next: near limit
         </button>
@@ -354,7 +353,6 @@
           type="button"
           class="primary"
           (click)="recordNear()"
-          [disabled]="!middle?.blurPx"
         >
           Record it: next
         </button>
@@ -405,7 +403,7 @@
           type="button"
           class="primary"
           (click)="save()"
-          [disabled]="calibration.busy || !lockedOk || saved"
+          [disabled]="calibration.busy || saved"
         >
           Save for camera {{ status.camera }}
         </button>
