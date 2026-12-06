@@ -57,6 +57,7 @@ cuda_library(
     srcs = ["apriltag_detector.cc"],
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
+        "//frc/vision:stream_settings",
         "//aos:configuration",
         "//aos:init",
         "//aos/events:shm_event_loop",

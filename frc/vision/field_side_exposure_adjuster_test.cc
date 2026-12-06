@@ -208,5 +208,36 @@ TEST_F(ExposureAdjusterTest, OffersWhatsSavedAndForgetsIt) {
   EXPECT_EQ(camera0_->exposure_100us(), 60u);
 }
 
+// Each camera gets its own settings from the constants, the exposure over
+// them.
+TEST_F(ExposureAdjusterTest, SendsEachCameraItsOwn) {
+  {
+    auto sender = test_loop_->MakeSender<CameraConstants>("/constants");
+    auto builder = sender.MakeBuilder();
+    const flatbuffers::Offset<CameraConstants> offset =
+        aos::JsonToFlatbuffer<CameraConstants>(R"json({
+      "default_camera_stream_settings": {"image_width": 1600, "exposure_100us": 60,
+                                         "kayeton": {"analog_gain": 4.0}},
+      "camera_stream_settings": [
+        {"camera_number": 1, "settings": {"kayeton": {"srgb_white_level": 1190}}}
+      ]
+    })json",
+                                               builder.fbb());
+    builder.CheckOk(builder.Send(offset));
+  }
+  Start();
+  RunFor(std::chrono::milliseconds(100));
+  SetFromPage(25, std::nullopt);
+  RunFor(std::chrono::milliseconds(10));
+  ASSERT_TRUE(camera0_.Fetch());
+  ASSERT_TRUE(camera1_.Fetch());
+  EXPECT_EQ(camera0_->exposure_100us(), 25u);
+  EXPECT_EQ(camera1_->exposure_100us(), 25u);
+  EXPECT_FLOAT_EQ(camera0_->kayeton()->analog_gain(), 4.0f);
+  EXPECT_FALSE(camera0_->kayeton()->has_srgb_white_level());
+  EXPECT_FLOAT_EQ(camera1_->kayeton()->analog_gain(), 4.0f);
+  EXPECT_FLOAT_EQ(camera1_->kayeton()->srgb_white_level(), 1190.0f);
+}
+
 }  // namespace
 }  // namespace frc::vision::testing

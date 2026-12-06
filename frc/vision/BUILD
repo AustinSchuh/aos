@@ -234,6 +234,31 @@ flatbuffer_rust_module_library(
     visibility = ["//visibility:public"],
 )
 
+# A camera's stream settings: the robot's defaults with its own over them.
+cc_library(
+    name = "stream_settings",
+    srcs = ["stream_settings.cc"],
+    hdrs = ["stream_settings.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":camera_constants_fbs",
+        ":camera_settings_fbs",
+        "//aos:flatbuffer_merge",
+        "//aos:flatbuffers",
+        "@com_google_absl//absl/strings",
+    ],
+)
+
+cc_test(
+    name = "stream_settings_test",
+    srcs = ["stream_settings_test.cc"],
+    deps = [
+        ":stream_settings",
+        "//aos:json_to_flatbuffer",
+        "//aos/testing:googletest",
+    ],
+)
+
 static_flatbuffer(
     name = "camera_constants_list_fbs",
     srcs = ["camera_constants_list.fbs"],
@@ -273,6 +298,7 @@ cc_library(
     hdrs = ["field_side_exposure_adjuster_lib.h"],
     visibility = ["//frc/vision/sim:__pkg__"],
     deps = [
+        ":stream_settings",
         ":camera_constants_fbs",
         ":camera_settings_fbs",
         "//aos:configuration",

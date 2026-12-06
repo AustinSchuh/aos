@@ -1,5 +1,6 @@
 #include <cstdint>
 #include <map>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -117,6 +118,30 @@ bool ValidateCalibrations(const CameraConstantsList &constants) {
 
     if (data.has_calibration() && !ValidateEntry(robot, data, &waiver_needed)) {
       valid = false;
+    }
+
+    // Each camera's own settings may only set what can differ between
+    // cameras: every camera runs at the robot's image size and frame rate.
+    if (data.has_camera_stream_settings()) {
+      std::set<int> cameras;
+      for (const CameraStreamSettingsOverride *camera :
+           *data.camera_stream_settings()) {
+        if (!cameras.insert(camera->camera_number()).second) {
+          ABSL_LOG(ERROR) << robot << " has camera_stream_settings for camera "
+                          << camera->camera_number() << " twice.";
+          valid = false;
+        }
+        const CameraStreamSettings *settings = camera->settings();
+        if (settings != nullptr &&
+            (settings->has_image_width() || settings->has_image_height() ||
+             settings->has_frame_period())) {
+          ABSL_LOG(ERROR) << robot << " camera " << camera->camera_number()
+                          << "'s camera_stream_settings set its image size or "
+                             "frame_period.  Those are the robot's: set them in "
+                             "default_camera_stream_settings.";
+          valid = false;
+        }
+      }
     }
 
     for (const auto &[key, needed] : waiver_needed) {

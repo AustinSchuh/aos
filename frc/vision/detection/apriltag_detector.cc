@@ -14,6 +14,7 @@
 #include "frc/orin/gpu_apriltag.h"
 #include "frc/vision/calibration/calibration_validator.h"
 #include "frc/vision/camera_constants_generated.h"
+#include "frc/vision/stream_settings.h"
 
 ABSL_FLAG(std::string, channel, "/camera", "Channel name");
 ABSL_FLAG(std::string, config, "aos_config.json",
@@ -122,8 +123,11 @@ void GpuApriltagDetector() {
   ABSL_CHECK(calibration_data.constants().has_default_camera_stream_settings())
       << ": Must provide camera stream settings for image width/height.";
 
+  // This camera's settings: the robot's, with its own over them.
+  const aos::FlatbufferDetachedBuffer<CameraStreamSettings> settings_buffer =
+      StreamSettingsFor(calibration_data.constants(), camera_id);
   const CameraStreamSettings *const stream_settings =
-      calibration_data.constants().default_camera_stream_settings();
+      &settings_buffer.message();
 
   const uint32_t width = absl::GetFlag(FLAGS_width) > 0
                              ? absl::GetFlag(FLAGS_width)

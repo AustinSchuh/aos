@@ -9,11 +9,20 @@ table CalibrationId {
   calibration_timestamp:int64 (id: 1);
 }
 
+// One camera's settings, over the robot's default_camera_stream_settings:
+// what its lens and what it looks at make it need, like its white balance,
+// white level and color matrix.  What every camera shares (the image size,
+// frame rate, shutter and analog gain) stays in the defaults.
+table CameraStreamSettingsOverride {
+  camera_number:int (id: 0);
+  // Fields set here replace the defaults' (see
+  // frc::vision::MergeStreamSettings).
+  settings:CameraStreamSettings (id: 1);
+}
+
 table CameraConstants {
   calibration:[frc.vision.calibration.CameraCalibration] (id: 0);
   // Default settings to use for the cameras.
-  // If we ever encounter a use-case for having multiple different types of
-  // cameras plugged in, we can add camera-specific settings as well.
   default_camera_stream_settings:CameraStreamSettings (id: 1);
   // Calibrations which frc::vision::ValidateCalibration rejects, but which the
   // build and apriltag_detector accept anyway, with a warning.  A waiver
@@ -22,6 +31,9 @@ table CameraConstants {
   // be waived again, and covers it at any image size.  Each needs a comment
   // in constants.jinja2.json saying why; recalibrating the camera is the fix.
   waived_calibrations:[CalibrationId] (id: 2);
+  // Each camera's own settings, over default_camera_stream_settings.  Use
+  // frc::vision::StreamSettingsFor to get a camera's.
+  camera_stream_settings:[CameraStreamSettingsOverride] (id: 3);
 }
 
 root_type CameraConstants;

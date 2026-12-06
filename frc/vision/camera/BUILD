@@ -531,6 +531,7 @@ cc_binary(
     target_compatible_with = ["@platforms//os:linux"],
     visibility = ["//visibility:public"],
     deps = [
+        "//frc/vision:stream_settings",
         ":camera_status",
         ":kayeton_v4l2_reader",
         ":v4l2_reader",

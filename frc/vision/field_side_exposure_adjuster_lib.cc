@@ -10,6 +10,7 @@
 #include "aos/configuration.h"
 #include "aos/flatbuffer_merge.h"
 #include "aos/json_to_flatbuffer.h"
+#include "frc/vision/stream_settings.h"
 
 namespace frc::vision {
 
@@ -28,6 +29,8 @@ ExposureAdjuster::ExposureAdjuster(aos::EventLoop *event_loop, Options options)
                                                     event_loop->node())) {
       senders_.push_back(event_loop->MakeSender<CameraStreamSettings>(
           channel->name()->string_view()));
+      camera_numbers_.push_back(
+          *CameraNumberOfChannel(channel->name()->string_view()));
     }
   }
   Load();
@@ -217,14 +220,20 @@ void ExposureAdjuster::Send() {
   const aos::FlatbufferDetachedBuffer<CameraStreamSettings> overrides(
       fbb.Release());
   // camera_reader takes each message as the whole of the settings, so send
-  // the constants' with the exposure and gain over them, not the exposure
-  // and gain alone, or the rest (a camera's image processing settings) go
-  // back to the camera's defaults.
-  for (aos::Sender<CameraStreamSettings> &sender : senders_) {
-    aos::Sender<CameraStreamSettings>::Builder builder = sender.MakeBuilder();
-    builder.fbb()->ForceDefaults(true);
-    builder.CheckOk(builder.Send(aos::MergeFlatBuffers<CameraStreamSettings>(
-        defaults, &overrides.message(), builder.fbb())));
+  // each camera its own settings from the constants with the exposure and
+  // gain over them, not the exposure and gain alone, or the rest (a camera's
+  // image processing settings) go back to the camera's defaults.
+  for (size_t i = 0; i < senders_.size(); ++i) {
+    const aos::FlatbufferDetachedBuffer<CameraStreamSettings> camera =
+        constants_fetcher_.get() != nullptr
+            ? StreamSettingsFor(*constants_fetcher_, camera_numbers_[i])
+            : MergeStreamSettings(nullptr, nullptr);
+    const aos::FlatbufferDetachedBuffer<CameraStreamSettings> merged =
+        MergeStreamSettings(&camera.message(), &overrides.message());
+    aos::Sender<CameraStreamSettings>::Builder builder =
+        senders_[i].MakeBuilder();
+    builder.CheckOk(builder.Send(aos::CopyFlatBuffer<CameraStreamSettings>(
+        &merged.message(), builder.fbb())));
   }
 }
 

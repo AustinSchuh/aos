@@ -15,8 +15,9 @@ namespace frc::vision {
 
 // Keeps every camera's exposure and gain: sends them on each /cameraN
 // CameraStreamSettings channel, which camera_reader follows, once a second.
-// camera_reader takes each message as all of its settings, so each is the
-// constants' settings whole, with the exposure and gain over them.
+// camera_reader takes each message as all of its settings, so each is that
+// camera's settings from the constants whole (frc::vision::StreamSettingsFor),
+// with the exposure and gain over them.
 //
 // One exposure and gain hold for every camera.  The page sets them with a
 // CameraStreamSettings on /camera_settings; they're saved to a file, so they
@@ -66,6 +67,8 @@ class ExposureAdjuster {
   std::optional<std::string> www_contents_;
   // Every camera's, as the configuration has them: /camera0, /camera1, ...
   std::vector<aos::Sender<CameraStreamSettings>> senders_;
+  // The camera each of senders_ is for.
+  std::vector<int> camera_numbers_;
   std::optional<uint32_t> exposure_100us_;
   std::optional<uint32_t> gain_;
 };
