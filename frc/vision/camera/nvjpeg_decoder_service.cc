@@ -90,19 +90,25 @@ void NvjpegDecoder::ProcessImage(const CameraImage &image) {
   }
   const uint32_t rows = static_cast<uint32_t>(image.rows());
   const uint32_t cols = static_cast<uint32_t>(image.cols());
-  const size_t gray_size = static_cast<size_t>(rows) * cols;
+  // MJPEG_COLOR keeps its color, as I420; MJPEG_MONO is just the gray.
+  const bool color = image.format() == ImageFormat::MJPEG_COLOR;
+  const size_t output_size = color ? NvMediaJpegDecoder::I420Size(cols, rows)
+                                   : static_cast<size_t>(rows) * cols;
 
   auto builder = camera_output_sender_.MakeBuilder();
   uint8_t *image_data_ptr = nullptr;
   flatbuffers::Offset<flatbuffers::Vector<uint8_t>> data_offset =
-      builder.fbb()->CreateUninitializedVector(gray_size, 1, &image_data_ptr);
+      builder.fbb()->CreateUninitializedVector(output_size, 1, &image_data_ptr);
 
   // On failure the builder is dropped without Send, like turbojpeg_decoder.
   // Realtime-safe: the decoder steps out of realtime itself where NVIDIA's
   // code allocates.
   const aos::Result<NvMediaJpegDecoder::ImageSize> decoded =
-      hw_decoder_.DecodeToGray(image.data()->data(), image.data()->size(),
-                               image_data_ptr, gray_size);
+      color
+          ? hw_decoder_.DecodeToI420(image.data()->data(), image.data()->size(),
+                                     image_data_ptr, output_size)
+          : hw_decoder_.DecodeToGray(image.data()->data(), image.data()->size(),
+                                     image_data_ptr, output_size);
   if (!decoded.has_value()) {
     ++failed_decodes_;
     // The status channel carries the reason (truncated to the message
@@ -131,6 +137,7 @@ void NvjpegDecoder::ProcessImage(const CameraImage &image) {
   }
   ++successful_decodes_;
 
+  // The Y plane comes first either way.
   CheckDecode(image, image_data_ptr, rows, cols);
 
   // Carry the camera image's UUID through to the decoded image.
@@ -149,7 +156,8 @@ void NvjpegDecoder::ProcessImage(const CameraImage &image) {
   }
   camera_image_builder.add_monotonic_timestamp_ns(
       image.monotonic_timestamp_ns());
-  camera_image_builder.add_format(frc::vision::ImageFormat::MONO8);
+  camera_image_builder.add_format(color ? frc::vision::ImageFormat::YUV420
+                                        : frc::vision::ImageFormat::MONO8);
 
   // AOS refuses a send that would exceed the output channel's configured
   // frequency and counts it in the timing report.  Drop that frame rather

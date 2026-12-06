@@ -1,6 +1,9 @@
 #include <string.h>
 
+#include <algorithm>
 #include <chrono>
+#include <cstring>
+#include <vector>
 
 #include "absl/flags/flag.h"
 #include "absl/log/absl_check.h"
@@ -83,19 +86,32 @@ class TurboJpegDecoder {
       }
     }
 
+    // MJPEG_COLOR keeps its color, as I420; MJPEG_MONO is just the gray.
+    const bool color = image.format() == ImageFormat::MJPEG_COLOR;
+    const size_t gray_size = static_cast<size_t>(width) * height;
+    const int chroma_width = (width + 1) / 2;
+    const int chroma_height = (height + 1) / 2;
+    const size_t output_size =
+        color
+            ? gray_size + 2 * static_cast<size_t>(chroma_width) * chroma_height
+            : gray_size;
+
     auto builder = camera_output_sender_.MakeBuilder();
 
     // Allocate space directly in the flatbuffer.
     uint8_t *image_data_ptr = nullptr;
     flatbuffers::Offset<flatbuffers::Vector<uint8_t>> data_offset =
-        builder.fbb()->CreateUninitializedVector(width * height, 1,
+        builder.fbb()->CreateUninitializedVector(output_size, 1,
                                                  &image_data_ptr);
 
     {
       aos::ScopedNotRealtime nrt;
-      if (tjDecompress2(handle_, image.data()->data(), image.data()->size(),
-                        image_data_ptr, width, 0 /* pitch */, height, TJPF_GRAY,
-                        0) != 0) {
+      const bool failed =
+          color ? !DecodeToI420(image, width, height, subsamp, image_data_ptr)
+                : tjDecompress2(handle_, image.data()->data(),
+                                image.data()->size(), image_data_ptr, width,
+                                0 /* pitch */, height, TJPF_GRAY, 0) != 0;
+      if (failed) {
         ++failed_decodes_;
         const char *const error = tjGetErrorStr();
         const size_t truncated_len =
@@ -124,7 +140,8 @@ class TurboJpegDecoder {
     }
     camera_image_builder.add_monotonic_timestamp_ns(
         image.monotonic_timestamp_ns());
-    camera_image_builder.add_format(frc::vision::ImageFormat::MONO8);
+    camera_image_builder.add_format(color ? frc::vision::ImageFormat::YUV420
+                                          : frc::vision::ImageFormat::MONO8);
 
     builder.CheckOk(builder.Send(camera_image_builder.Finish()));
 
@@ -135,6 +152,63 @@ class TurboJpegDecoder {
                         event_loop_->context().monotonic_event_time)
                         .count()
                  << "sec";
+  }
+
+  // Decodes the JPEG in |image| into |out| as I420.  The cameras send 4:2:2,
+  // whose chroma rows are averaged in pairs; 4:2:0 is copied, and a gray
+  // JPEG gets flat chroma.  Returns false, with tjGetErrorStr() saying why,
+  // if it fails.
+  bool DecodeToI420(const CameraImage &image, int width, int height,
+                    int subsamp, uint8_t *out) {
+    const int chroma_width = (width + 1) / 2;
+    const int chroma_height = (height + 1) / 2;
+    uint8_t *const u_out = out + static_cast<size_t>(width) * height;
+    uint8_t *const v_out =
+        u_out + static_cast<size_t>(chroma_width) * chroma_height;
+    if (subsamp == TJSAMP_GRAY) {
+      if (tjDecompress2(handle_, image.data()->data(), image.data()->size(),
+                        out, width, 0, height, TJPF_GRAY, 0) != 0) {
+        return false;
+      }
+      memset(u_out, 128, 2 * static_cast<size_t>(chroma_width) * chroma_height);
+      return true;
+    }
+    if (subsamp != TJSAMP_422 && subsamp != TJSAMP_420) {
+      return false;
+    }
+    const int plane_height = tjPlaneHeight(1, height, subsamp);
+    const size_t plane_size = static_cast<size_t>(chroma_width) * plane_height;
+    chroma_.resize(2 * plane_size);
+    unsigned char *planes[3] = {out, chroma_.data(),
+                                chroma_.data() + plane_size};
+    int strides[3] = {width, chroma_width, chroma_width};
+    if (tjDecompressToYUVPlanes(handle_, image.data()->data(),
+                                image.data()->size(), planes, width, strides,
+                                height, 0) != 0) {
+      return false;
+    }
+    for (int plane = 0; plane < 2; ++plane) {
+      const uint8_t *in = chroma_.data() + plane * plane_size;
+      uint8_t *const plane_out = plane == 0 ? u_out : v_out;
+      for (int row = 0; row < chroma_height; ++row) {
+        uint8_t *const row_out =
+            plane_out + static_cast<size_t>(row) * chroma_width;
+        if (plane_height == chroma_height) {
+          memcpy(row_out, in + static_cast<size_t>(row) * chroma_width,
+                 chroma_width);
+          continue;
+        }
+        const uint8_t *const first =
+            in + static_cast<size_t>(2 * row) * chroma_width;
+        const uint8_t *const second =
+            in + static_cast<size_t>(std::min(2 * row + 1, plane_height - 1)) *
+                     chroma_width;
+        for (int x = 0; x < chroma_width; ++x) {
+          row_out[x] = (first[x] + second[x] + 1) / 2;
+        }
+      }
+    }
+    return true;
   }
 
   void SendStatus() {
@@ -158,6 +232,8 @@ class TurboJpegDecoder {
 
   aos::EventLoop *event_loop_;
   tjhandle handle_;
+  // The decoded chroma before it's subsampled to 4:2:0.
+  std::vector<uint8_t> chroma_;
   aos::Sender<CameraImage> camera_output_sender_;
 
   aos::Sender<TurboJpegDecoderStatusStatic> status_sender_;

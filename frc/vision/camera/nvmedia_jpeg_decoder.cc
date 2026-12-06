@@ -231,6 +231,28 @@ class NvMediaJpegDecoder::Stream {
     return aos::Ok();
   }
 
+  // Copies the decoded chroma into |u_out| and |v_out|, each packed (width +
+  // 1) / 2 x (height + 1) / 2.  The surface interleaves them, U first.
+  aos::Status CopyChroma(uint8_t *u_out, uint8_t *v_out) const {
+    const uint32_t chroma_width = (width_ + 1) / 2;
+    const uint32_t chroma_height = (height_ + 1) / 2;
+    AOS_RETURN_IF_ERROR(
+        NvSciOk(NvSciBufObjFlushCpuCacheRange(
+                    surface_, chroma_offset_,
+                    static_cast<uint64_t>(chroma_pitch_) * chroma_height),
+                "NvSciBufObjFlushCpuCacheRange"));
+    for (uint32_t row = 0; row < chroma_height; ++row) {
+      const uint8_t *in = chroma_ + static_cast<size_t>(row) * chroma_pitch_;
+      uint8_t *u = u_out + static_cast<size_t>(row) * chroma_width;
+      uint8_t *v = v_out + static_cast<size_t>(row) * chroma_width;
+      for (uint32_t x = 0; x < chroma_width; ++x) {
+        u[x] = in[2 * x];
+        v[x] = in[2 * x + 1];
+      }
+    }
+    return aos::Ok();
+  }
+
  private:
   Stream(uint32_t width, uint32_t height) : width_(width), height_(height) {}
 
@@ -261,20 +283,24 @@ class NvMediaJpegDecoder::Stream {
         NvSciOk(NvSciBufAttrListGetAttrs(reconciled, layout_query, 2),
                 "NvSciBufAttrListGetAttrs");
     if (aos::IsOk(allocated)) {
-      // Plane 0 is Y.
+      // Plane 0 is Y, and plane 1 the interleaved chroma.
       luma_pitch_ = static_cast<const uint32_t *>(layout_query[0].value)[0];
       luma_offset_ = static_cast<const uint64_t *>(layout_query[1].value)[0];
+      chroma_pitch_ = static_cast<const uint32_t *>(layout_query[0].value)[1];
+      chroma_offset_ = static_cast<const uint64_t *>(layout_query[1].value)[1];
       allocated =
           NvSciOk(NvSciBufObjAlloc(reconciled, &surface_), "NvSciBufObjAlloc");
     }
     NvSciBufAttrListFree(reconciled);
     AOS_RETURN_IF_ERROR(allocated);
     ABSL_CHECK_GE(luma_pitch_, width_);
+    ABSL_CHECK_GE(chroma_pitch_, 2 * ((width_ + 1) / 2));
 
     const void *base = nullptr;
     AOS_RETURN_IF_ERROR(NvSciOk(NvSciBufObjGetConstCpuPtr(surface_, &base),
                                 "NvSciBufObjGetConstCpuPtr"));
     luma_ = static_cast<const uint8_t *>(base) + luma_offset_;
+    chroma_ = static_cast<const uint8_t *>(base) + chroma_offset_;
     AOS_RETURN_IF_ERROR(
         NvMediaOk(NvMediaIJPDRegisterNvSciBufObj(decoder_, surface_),
                   "NvMediaIJPDRegisterNvSciBufObj"));
@@ -396,6 +422,9 @@ class NvMediaJpegDecoder::Stream {
   const uint8_t *luma_ = nullptr;
   uint32_t luma_pitch_ = 0;
   uint64_t luma_offset_ = 0;
+  const uint8_t *chroma_ = nullptr;
+  uint32_t chroma_pitch_ = 0;
+  uint64_t chroma_offset_ = 0;
 };
 
 NvMediaJpegDecoder::NvMediaJpegDecoder(int engine)
@@ -427,9 +456,40 @@ NvMediaJpegDecoder::~NvMediaJpegDecoder() {
   stream_.reset();
 }
 
+size_t NvMediaJpegDecoder::I420Size(uint32_t width, uint32_t height) {
+  return static_cast<size_t>(width) * height +
+         2 * static_cast<size_t>((width + 1) / 2) * ((height + 1) / 2);
+}
+
 aos::Result<NvMediaJpegDecoder::ImageSize> NvMediaJpegDecoder::DecodeToGray(
     const uint8_t *jpeg_data, size_t jpeg_size, uint8_t *gray_out,
     size_t max_out_size) {
+  const aos::Result<ImageSize> decoded =
+      Decode(jpeg_data, jpeg_size, max_out_size, /*color=*/false);
+  AOS_RETURN_IF_ERROR(decoded);
+  const ImageSize size = *decoded;
+  AOS_RETURN_IF_ERROR(stream_->CopyLuma(gray_out));
+  return size;
+}
+
+aos::Result<NvMediaJpegDecoder::ImageSize> NvMediaJpegDecoder::DecodeToI420(
+    const uint8_t *jpeg_data, size_t jpeg_size, uint8_t *i420_out,
+    size_t max_out_size) {
+  const aos::Result<ImageSize> decoded =
+      Decode(jpeg_data, jpeg_size, max_out_size, /*color=*/true);
+  AOS_RETURN_IF_ERROR(decoded);
+  const ImageSize size = *decoded;
+  AOS_RETURN_IF_ERROR(stream_->CopyLuma(i420_out));
+  uint8_t *const u = i420_out + static_cast<size_t>(size.width) * size.height;
+  uint8_t *const v =
+      u + static_cast<size_t>((size.width + 1) / 2) * ((size.height + 1) / 2);
+  AOS_RETURN_IF_ERROR(stream_->CopyChroma(u, v));
+  return size;
+}
+
+aos::Result<NvMediaJpegDecoder::ImageSize> NvMediaJpegDecoder::Decode(
+    const uint8_t *jpeg_data, size_t jpeg_size, size_t max_out_size,
+    bool color) {
   // IJPD reads the bitstream through a non-const pointer but does not write
   // it.
   const NvMediaBitstreamBuffer bitstream = {const_cast<uint8_t *>(jpeg_data),
@@ -441,7 +501,8 @@ aos::Result<NvMediaJpegDecoder::ImageSize> NvMediaJpegDecoder::DecodeToGray(
                   static_cast<int>(jpeg_size))
         .MakeError();
   }
-  if (static_cast<size_t>(size.width) * size.height > max_out_size) {
+  if ((color ? I420Size(size.width, size.height)
+             : static_cast<size_t>(size.width) * size.height) > max_out_size) {
     return Format("%ux%u image does not fit in %d bytes", size.width,
                   size.height, static_cast<int>(max_out_size))
         .MakeError();
@@ -489,7 +550,6 @@ aos::Result<NvMediaJpegDecoder::ImageSize> NvMediaJpegDecoder::DecodeToGray(
     stream_.reset();
     return aos::MakeError(decoded.error());
   }
-  AOS_RETURN_IF_ERROR(stream_->CopyLuma(gray_out));
   return size;
 }
 
