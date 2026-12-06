@@ -75,6 +75,7 @@ cc_binary(
         "//frc/vision:camera_constants_fbs",
         "//frc/vision:camera_constants_list_fbs",
         "//frc/vision:field_side_exposure_adjuster_lib",
+        "//frc/vision:camera_settings_fbs",
         "//frc/vision:vision_fbs",
         "//frc/vision/calibration:calibration_server_lib",
         "//frc/vision/calibration:calibration_status_fbs",

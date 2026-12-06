@@ -18,7 +18,10 @@
 //   - cameras: each of --cameras shows a ChArUco board (the calibration
 //     server's default board), moving to a new pose every --pose_seconds, on
 //     /cameraN/gray; while calibration_server is focusing, five focus targets
-//     on a wall instead, going in and out of focus;
+//     on a wall instead, going in and out of focus; while it's tuning, two
+//     AprilTags, which, while the camera's settings ask for RAW, come as a
+//     KAYETON camera's raw Bayer frames on /cameraN, under warm light, at the
+//     analog gain set;
 //   - starter: answers StarterRpc for calibration_server by running it, and
 //     for the other applications by saying so; sends starter's Status.
 //
@@ -43,6 +46,7 @@
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_join.h"
 #include "absl/strings/str_split.h"
+#include "opencv2/aruco.hpp"
 #include "opencv2/calib3d.hpp"
 
 #include "aos/configuration.h"
@@ -60,6 +64,7 @@
 #include "frc/vision/calibration/focus_target.h"
 #include "frc/vision/camera_constants_generated.h"
 #include "frc/vision/camera_constants_list_generated.h"
+#include "frc/vision/camera_settings_generated.h"
 #include "frc/vision/field_side_exposure_adjuster_lib.h"
 #include "frc/vision/util/charuco_board.h"
 #include "frc/vision/vision_generated.h"
@@ -165,6 +170,35 @@ std::vector<cv::Mat> RenderFocusTargets(const std::vector<double> &sigmas) {
   return images;
 }
 
+// Two 36h11 AprilTags on a gray wall, as reflectance, 0 to 1: what a camera
+// being tuned looks at.
+cv::Mat RenderTagScene() {
+  cv::Mat scene(kHeight, kWidth, CV_32FC1, cv::Scalar(0.3));
+  for (const auto &[id, x, y, side] :
+       {std::array<int, 4>{3, 350, 400, 260}, {7, 1000, 600, 200}}) {
+    const int margin = side / 3;
+    scene(cv::Rect(x - margin, y - margin, side + 2 * margin,
+                   side + 2 * margin)) = 0.8;
+    cv::Mat marker;
+#if CV_VERSION_MINOR >= 9
+    cv::aruco::generateImageMarker(
+        cv::aruco::getPredefinedDictionary(cv::aruco::DICT_APRILTAG_36h11), id,
+        side, marker, 1);
+#else
+    cv::aruco::drawMarker(
+        cv::aruco::getPredefinedDictionary(cv::aruco::DICT_APRILTAG_36h11), id,
+        side, marker, 1);
+#endif
+    for (int r = 0; r < side; ++r) {
+      for (int c = 0; c < side; ++c) {
+        scene.at<float>(y + r, x + c) =
+            marker.at<uint8_t>(r, c) > 127 ? 0.8f : 0.04f;
+      }
+    }
+  }
+  return scene;
+}
+
 // The cameras: each sends the board, at the current pose, ten times a second;
 // or, while calibration_server is focusing, the focus targets, going in and
 // out of focus.
@@ -176,11 +210,18 @@ class FakeCameras {
         poses_(RenderPoses(16)),
         focus_(RenderFocusTargets(
             {3.0, 2.4, 1.8, 1.2, 0.8, 0.6, 0.8, 1.2, 1.8, 2.4})),
+        tag_scene_(RenderTagScene()),
         status_fetcher_(
             event_loop->MakeFetcher<calibration::Status>("/calibration")) {
+    tag_scene_.convertTo(tag_gray_, CV_8UC1, 255.0);
     for (int camera : cameras) {
       senders_.push_back(event_loop->MakeSender<CameraImage>(
           absl::StrCat("/camera", camera, "/gray")));
+      raw_senders_.push_back(
+          event_loop->MakeSender<CameraImage>(absl::StrCat("/camera", camera)));
+      settings_fetchers_.push_back(
+          event_loop->MakeFetcher<CameraStreamSettings>(
+              absl::StrCat("/camera", camera)));
     }
     aos::TimerHandler *frame = event_loop->AddTimer([this]() { Send(); });
     aos::TimerHandler *pose =
@@ -198,11 +239,23 @@ class FakeCameras {
     const bool focusing =
         status_fetcher_.get() != nullptr &&
         status_fetcher_->state() == calibration::SessionState::FOCUSING;
+    const bool tuning =
+        status_fetcher_.get() != nullptr &&
+        status_fetcher_->state() == calibration::SessionState::TUNING;
     // Turning through focus about every three seconds.
-    const cv::Mat &image =
-        focusing ? focus_[(frame_ / 3) % focus_.size()] : poses_[pose_];
+    const cv::Mat &image = tuning     ? tag_gray_
+                           : focusing ? focus_[(frame_ / 3) % focus_.size()]
+                                      : poses_[pose_];
     ++frame_;
-    for (aos::Sender<CameraImage> &sender : senders_) {
+    for (size_t i = 0; i < senders_.size(); ++i) {
+      settings_fetchers_[i].Fetch();
+      const CameraStreamSettings *settings = settings_fetchers_[i].get();
+      if (tuning && settings != nullptr && settings->has_kayeton() &&
+          settings->kayeton()->video_type() == KayetonVideoType::RAW) {
+        SendRaw(&raw_senders_[i], settings->kayeton()->analog_gain());
+        continue;
+      }
+      aos::Sender<CameraImage> &sender = senders_[i];
       auto builder = sender.MakeBuilder();
       const auto data = builder.fbb()->CreateVector(image.data, image.total());
       CameraImage::Builder message(*builder.fbb());
@@ -216,11 +269,49 @@ class FakeCameras {
     }
   }
 
+  // As a KAYETON camera streams raw, at its 1600x1200: GRBG, 10 bits in two
+  // bytes, black at 42, under light warmer than daylight, at `gain`.
+  void SendRaw(aos::Sender<CameraImage> *sender, double gain) {
+    constexpr int kRawHeight = 1200;
+    constexpr std::array<double, 3> kLight = {0.85, 1.0, 0.45};
+    auto builder = sender->MakeBuilder();
+    uint8_t *data;
+    const auto data_offset = builder.fbb()->CreateUninitializedVector(
+        2 * kWidth * kRawHeight, 1, &data);
+    for (int y = 0; y < kRawHeight; ++y) {
+      const float *row = tag_scene_.ptr<float>(y);
+      for (int x = 0; x < kWidth; ++x) {
+        const int channel = (y & 1) * 2 + (x & 1);
+        const double light = channel == 1   ? kLight[0]
+                             : channel == 2 ? kLight[2]
+                                            : kLight[1];
+        const int value = std::clamp(
+            static_cast<int>(std::lround(42 + 120 * gain * light * row[x] +
+                                         (x * 7 + y * 13 + frame_) % 3 - 1)),
+            0, 1023);
+        data[2 * (y * kWidth + x)] = value >> 2;
+        data[2 * (y * kWidth + x) + 1] = value & 3;
+      }
+    }
+    CameraImage::Builder message(*builder.fbb());
+    message.add_rows(kRawHeight);
+    message.add_cols(kWidth);
+    message.add_format(ImageFormat::BAYER_GRBG10);
+    message.add_data(data_offset);
+    message.add_monotonic_timestamp_ns(
+        event_loop_->monotonic_now().time_since_epoch().count());
+    builder.CheckOk(builder.Send(message.Finish()));
+  }
+
   aos::EventLoop *const event_loop_;
   const std::vector<cv::Mat> poses_;
   const std::vector<cv::Mat> focus_;
+  const cv::Mat tag_scene_;
+  cv::Mat tag_gray_;
   aos::Fetcher<calibration::Status> status_fetcher_;
   std::vector<aos::Sender<CameraImage>> senders_;
+  std::vector<aos::Sender<CameraImage>> raw_senders_;
+  std::vector<aos::Fetcher<CameraStreamSettings>> settings_fetchers_;
   size_t pose_ = 0;
   size_t frame_ = 0;
 };
@@ -426,6 +517,8 @@ int Main() {
   calibration_options.www_folder = (data_dir / "calibration").string();
   calibration_options.board_store =
       (state_dir / "calibration/boards.json").string();
+  calibration_options.camera_settings_file =
+      (state_dir / "camera_settings.json").string();
   FakeStarter starter(&factory, starter_loop.get(), node, calibration_options);
 
   // Its WebRTC can reach a browser on this machine by loopback, as in a test's
