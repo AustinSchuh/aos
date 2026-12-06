@@ -46,6 +46,41 @@ cc_library(
     ],
 )
 
+# Vendor controls for KAYETON UVC cameras; see kayeton_camera.h.
+cc_library(
+    name = "kayeton_camera",
+    srcs = ["kayeton_camera.cc"],
+    hdrs = ["kayeton_camera.h"],
+    target_compatible_with = ["@platforms//os:linux"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//aos/util:file",
+        "//aos/util:status",
+        "@com_google_absl//absl/log:absl_check",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/strings:str_format",
+        "@com_google_absl//absl/types:span",
+    ],
+)
+
+cc_test(
+    name = "kayeton_camera_test",
+    srcs = ["kayeton_camera_test.cc"],
+    data = [
+        "testdata/kayeton_ar0234_descriptors.bin",
+        "testdata/spca2630_descriptors.bin",
+    ],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":kayeton_camera",
+        "//aos/testing:googletest",
+        "//aos/testing:path",
+        "//aos/util:file",
+        "//aos/util:status",
+        "@com_google_absl//absl/strings",
+    ],
+)
+
 # Says which camera camera_reader has open, and what it's doing with it.
 cc_library(
     name = "camera_status",
