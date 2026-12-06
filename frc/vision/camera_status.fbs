@@ -64,6 +64,9 @@ table KayetonStatus {
   // Frames dropped since starting, while tables loaded or switching to or
   // from raw.
   frames_dropped:uint32 (id: 12);
+  // Whether the ISP's 2x gain in front of the tone curve is on (see
+  // KayetonIspSettings.color_double_gain).
+  double_gain:bool (id: 13);
 }
 
 table CameraStatus {

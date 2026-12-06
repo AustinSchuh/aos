@@ -141,6 +141,10 @@ class KayetonV4L2Reader : public V4L2ReaderBase {
   bool disable_sharpening_ = false;
   // True if the edge sharpening needs turning off again.
   bool sharpening_pending_ = false;
+  // Whether the config wants the ISP's 2x gain in color, and whether it
+  // needs writing (the firmware sets it at stream start).
+  bool double_gain_ = false;
+  bool double_gain_pending_ = false;
   std::optional<KayetonCamera::ColorMatrix> color_matrix_;
   // True if color_matrix_ needs writing.
   bool color_matrix_pending_ = false;
@@ -159,6 +163,7 @@ class KayetonV4L2Reader : public V4L2ReaderBase {
     std::optional<uint8_t> jpeg_quality;
     std::optional<KayetonCamera::NoiseFilter> noise_filter;
     bool sharpening_off = false;
+    bool double_gain = true;
     bool color_matrix = false;
     bool gamma_table = false;
   };

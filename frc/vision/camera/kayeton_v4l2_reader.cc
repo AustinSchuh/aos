@@ -272,6 +272,8 @@ void KayetonV4L2Reader::SetIspSettings(const KayetonIspSettings *settings) {
         kayeton_->SetVideoType(video_type == KayetonVideoType::MONO
                                    ? KayetonCamera::VideoType::kMono
                                    : KayetonCamera::VideoType::kColor));
+    // That turns the 2x gain on again for color.
+    double_gain_pending_ = true;
   }
   video_type_ = video_type;
   set_color(video_type != KayetonVideoType::MONO);
@@ -294,6 +296,12 @@ void KayetonV4L2Reader::SetIspSettings(const KayetonIspSettings *settings) {
     white_balance_ = white_balance;
   }
 
+  // What feeds the gamma table depends on the video type and the 2x gain.
+  const bool double_gain = settings != nullptr && settings->color_double_gain();
+  const KayetonCamera::ToneInput tone_input =
+      video_type == KayetonVideoType::MONO ? KayetonCamera::ToneInput::kMono
+      : double_gain ? KayetonCamera::ToneInput::kColorDoubleGain
+                    : KayetonCamera::ToneInput::kColor;
   std::optional<KayetonCamera::GammaTable> gamma_table;
   if (settings != nullptr) {
     ABSL_CHECK_LE(
@@ -305,14 +313,16 @@ void KayetonV4L2Reader::SetIspSettings(const KayetonIspSettings *settings) {
   }
   if (settings != nullptr && settings->has_linear_tone_gain()) {
     ABSL_CHECK_GT(settings->linear_tone_gain(), 0.0f);
-    gamma_table = KayetonCamera::LinearGammaTable(settings->linear_tone_gain());
+    gamma_table = KayetonCamera::LinearGammaTable(settings->linear_tone_gain(),
+                                                  tone_input);
   } else if (settings != nullptr && settings->has_srgb_tone_gain()) {
     ABSL_CHECK_GT(settings->srgb_tone_gain(), 0.0f);
-    gamma_table = KayetonCamera::SrgbGammaTable(settings->srgb_tone_gain());
+    gamma_table =
+        KayetonCamera::SrgbGammaTable(settings->srgb_tone_gain(), tone_input);
   } else if (settings != nullptr && settings->has_srgb_white_level()) {
     ABSL_CHECK_GT(settings->srgb_white_level(), 0.0f);
-    gamma_table =
-        KayetonCamera::SrgbGammaTable(255.0 / settings->srgb_white_level());
+    gamma_table = KayetonCamera::SrgbGammaTable(
+        255.0 / settings->srgb_white_level(), tone_input);
   } else if (settings != nullptr && settings->has_gamma_table()) {
     ABSL_CHECK_EQ(settings->gamma_table()->size(),
                   KayetonCamera::kGammaTableSize);
@@ -408,6 +418,11 @@ void KayetonV4L2Reader::SetIspSettings(const KayetonIspSettings *settings) {
   }
   disable_sharpening_ = disable_sharpening;
 
+  if (double_gain != double_gain_) {
+    double_gain_ = double_gain;
+    double_gain_pending_ = true;
+  }
+
   std::optional<KayetonCamera::ColorMatrix> color_matrix;
   if (settings != nullptr && settings->has_color_matrix()) {
     ABSL_CHECK_EQ(settings->color_matrix()->size(), 9u)
@@ -446,6 +461,8 @@ void KayetonV4L2Reader::ResetPendingAfterStreamOn() {
   jpeg_quality_pending_ = jpeg_quality_.has_value();
   noise_filter_pending_ = noise_filter_.has_value();
   sharpening_pending_ = disable_sharpening_;
+  // The firmware turns the 2x gain on for color as it starts streaming.
+  double_gain_pending_ = true;
   color_matrix_pending_ = color_matrix_.has_value();
   sensor_gains_pending_ = true;
   // Until they're written again, the camera's are the factory's.
@@ -499,6 +516,13 @@ bool KayetonV4L2Reader::ApplyPendingSettings(
     aos::CheckExpected(kayeton_->SetDigitalGain(digital_gain_));
     aos::CheckExpected(kayeton_->SetColorGains(color_gains_));
     sensor_gains_pending_ = false;
+  }
+  if (double_gain_pending_) {
+    // Mono has it off whatever; color as configured.
+    aos::CheckExpected(kayeton_->SetDoubleGain(
+        double_gain_ && video_type_ != KayetonVideoType::MONO));
+    double_gain_pending_ = false;
+    applied_.double_gain = double_gain_;
   }
   if (sharpening_pending_) {
     aos::CheckExpected(kayeton_->DisableSharpening());
@@ -558,6 +582,9 @@ flatbuffers::Offset<KayetonStatus> KayetonV4L2Reader::PackStatus(
     }
   }
   status.add_sharpening_off(applied_.sharpening_off);
+  status.add_double_gain(raw_ || video_type_ == KayetonVideoType::MONO
+                             ? false
+                             : applied_.double_gain);
   status.add_color_matrix_loaded(applied_.color_matrix);
   status.add_gamma_table_loaded(applied_.gamma_table);
   status.add_frames_dropped(frames_dropped_);

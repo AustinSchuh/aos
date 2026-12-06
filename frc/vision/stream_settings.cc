@@ -75,6 +75,8 @@ flatbuffers::Offset<KayetonIspSettings> MergeKayeton(
       pick([](const KayetonIspSettings &k) { return k.has_analog_gain(); });
   const KayetonIspSettings *digital_gain =
       pick([](const KayetonIspSettings &k) { return k.has_digital_gain(); });
+  const KayetonIspSettings *color_double_gain = pick(
+      [](const KayetonIspSettings &k) { return k.has_color_double_gain(); });
   const KayetonIspSettings *sensor_color_gains = pick(
       [](const KayetonIspSettings &k) { return k.has_sensor_color_gains(); });
 
@@ -130,6 +132,9 @@ flatbuffers::Offset<KayetonIspSettings> MergeKayeton(
   }
   if (digital_gain != nullptr) {
     builder.add_digital_gain(digital_gain->digital_gain());
+  }
+  if (color_double_gain != nullptr) {
+    builder.add_color_double_gain(color_double_gain->color_double_gain());
   }
   if (sensor_color_gains != nullptr) {
     builder.add_sensor_color_gains(sensor_color_gains_offset);

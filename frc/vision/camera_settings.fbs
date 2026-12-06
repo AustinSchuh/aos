@@ -127,6 +127,13 @@ table KayetonIspSettings {
   // digital_gain, and add no information over white_balance; they're for
   // experiments.  If not set, 1.0 (starting the stream resets them).
   sensor_color_gains:KayetonColorGains (id: 13);
+  // The ISP's 2x gain in front of its tone curve, which the firmware turns
+  // on in color (and off in mono): bit 0 of 0x90020130, set at every stream
+  // start and video type change.  It doubles the signal into a curve which
+  // tops out at ~950 of 1023, so with it, raw values more than ~460 above
+  // black (under half the sensor's range) clip whatever the gamma table.
+  // Off unless set; srgb_white_level sets the brightness instead.
+  color_double_gain:bool (id: 14);
 }
 
 table CameraStreamSettings {

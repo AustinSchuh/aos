@@ -527,6 +527,11 @@ aos::Status KayetonCamera::WriteMemory(uint32_t address, uint32_t value) {
   return Query(kUvcSetCur, &packet);
 }
 
+aos::Status KayetonCamera::SetDoubleGain(bool enable) {
+  return WriteMemory(kDoubleGainRegister,
+                     enable ? kDoubleGainFactory : kDoubleGainFactory & ~1u);
+}
+
 aos::Status KayetonCamera::LoadTable(uint32_t block_base, uint8_t type,
                                      absl::Span<const uint32_t> entries) {
   AOS_RETURN_IF_ERROR(WriteMemory(block_base + kTablePortControl,
@@ -544,8 +549,9 @@ aos::Status KayetonCamera::SetGammaTable(const GammaTable &table) {
   return LoadTable(kCdsp0Base, kGammaTableType, entries);
 }
 
-KayetonCamera::GammaTable KayetonCamera::LinearGammaTable(double gain) {
-  return ToneTable(gain, [](double linear) { return linear; });
+KayetonCamera::GammaTable KayetonCamera::LinearGammaTable(double gain,
+                                                          ToneInput input) {
+  return ToneTable(gain, [](double linear) { return linear; }, input);
 }
 
 double KayetonCamera::SrgbEncode(double linear) {
@@ -558,19 +564,24 @@ double KayetonCamera::SrgbDecode(double encoded) {
                             : std::pow((encoded + 0.055) / 1.055, 2.4);
 }
 
-KayetonCamera::GammaTable KayetonCamera::SrgbGammaTable(double gain) {
-  return ToneTable(gain, [](double linear) {
-    return 255.0 * SrgbEncode(std::clamp(linear / 255.0, 0.0, 1.0));
-  });
+KayetonCamera::GammaTable KayetonCamera::SrgbGammaTable(double gain,
+                                                        ToneInput input) {
+  return ToneTable(
+      gain,
+      [](double linear) {
+        return 255.0 * SrgbEncode(std::clamp(linear / 255.0, 0.0, 1.0));
+      },
+      input);
 }
 
 KayetonCamera::GammaTable KayetonCamera::ToneTable(double gain,
-                                                   double (*encode)(double)) {
+                                                   double (*encode)(double),
+                                                   ToneInput input) {
   // Measured (raw value above black, gamma table input) pairs for the curve
   // in front of the gamma table, from captures of the same scene in raw and
   // mono mode with a straight line gamma table.  Nothing in the scene landed
   // between raw 530 and 810.
-  static constexpr std::array<std::pair<double, double>, 31> kCurve = {{
+  static constexpr std::array<std::pair<double, double>, 31> kMonoCurve = {{
       {10, 43},   {30, 128},  {50, 216},  {70, 276},  {90, 318},  {110, 358},
       {130, 391}, {150, 416}, {170, 442}, {190, 466}, {210, 491}, {230, 506},
       {250, 529}, {270, 557}, {290, 571}, {310, 611}, {330, 638}, {350, 650},
@@ -578,6 +589,23 @@ KayetonCamera::GammaTable KayetonCamera::ToneTable(double gain,
       {490, 765}, {510, 775}, {530, 780}, {810, 942}, {830, 946}, {850, 947},
       {870, 950},
   }};
+  // The same in color, with the 2x gain off: an AprilTag's white ring, green
+  // (which the factory color matrix leaves ~1.0), raw from raw mode, against
+  // the gamma table input from an identity (and, below raw 63, a 4x) table,
+  // over shutter and analog gain; each point averaged with its neighbours.
+  static constexpr std::array<std::pair<double, double>, 27> kColorCurve = {{
+      {10, 39},   {14, 52},   {17, 66},    {21, 89},   {35, 127},  {42, 161},
+      {49, 188},  {63, 230},  {84, 284},   {105, 334}, {139, 386}, {181, 434},
+      {223, 481}, {279, 539}, {335, 598},  {390, 654}, {446, 704}, {502, 747},
+      {558, 784}, {613, 814}, {669, 839},  {725, 862}, {781, 884}, {836, 904},
+      {892, 919}, {948, 930}, {1004, 940},
+  }};
+  const absl::Span<const std::pair<double, double>> curve =
+      input == ToneInput::kMono
+          ? absl::Span<const std::pair<double, double>>(kMonoCurve)
+          : absl::Span<const std::pair<double, double>>(kColorCurve);
+  // The 2x gain doubles the raw value before the curve.
+  const double input_gain = input == ToneInput::kColorDoubleGain ? 2.0 : 1.0;
   // After the gamma table, the 8 bit output is
   // kPostGain * (c - kPostBlack) / 4.
   constexpr double kPostGain = 1.11;
@@ -585,26 +613,26 @@ KayetonCamera::GammaTable KayetonCamera::ToneTable(double gain,
 
   // Raw value which produces gamma table input c.
   const auto raw_for_input = [&](double c) {
-    if (c <= kCurve.front().second) {
-      return kCurve.front().first * c / kCurve.front().second;
+    if (c <= curve.front().second) {
+      return curve.front().first * c / curve.front().second;
     }
-    for (size_t i = 1; i < kCurve.size(); ++i) {
-      const auto [x0, y0] = kCurve[i - 1];
-      const auto [x1, y1] = kCurve[i];
+    for (size_t i = 1; i < curve.size(); ++i) {
+      const auto [x0, y0] = curve[i - 1];
+      const auto [x1, y1] = curve[i];
       if (c <= y1) {
         return y1 == y0 ? x1 : x0 + (c - y0) * (x1 - x0) / (y1 - y0);
       }
     }
     // Extrapolate with the slope over the last few points.
-    const auto [xa, ya] = kCurve[kCurve.size() - 5];
-    const auto [xb, yb] = kCurve.back();
+    const auto [xa, ya] = curve[curve.size() - 5];
+    const auto [xb, yb] = curve.back();
     return xb + (c - yb) * (xb - xa) / (yb - ya);
   };
 
   GammaTable table;
   uint16_t previous = 0;
   for (size_t i = 0; i < table.size(); ++i) {
-    const double output8 = encode(gain * raw_for_input(4.0 * i));
+    const double output8 = encode(gain * raw_for_input(4.0 * i) / input_gain);
     const double output = 4.0 * output8 / kPostGain + kPostBlack;
     const uint16_t value =
         static_cast<uint16_t>(std::clamp(std::lround(output), 0l, 1023l));

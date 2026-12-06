@@ -178,6 +178,22 @@ TEST(KayetonCameraTest, WriteMemory) {
                           0x07, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
 }
 
+// The 2x gain is bit 0 of 0x90020130; the rest is the register's factory
+// value.
+TEST(KayetonCameraTest, SetDoubleGain) {
+  FakeCamera fake;
+  KayetonCamera camera(3, fake.transport());
+  ASSERT_TRUE(aos::HasValue(camera.SetDoubleGain(false)));
+  ASSERT_TRUE(aos::HasValue(camera.SetDoubleGain(true)));
+  ASSERT_EQ(fake.sets.size(), 2u);
+  EXPECT_THAT(fake.sets[0],
+              ElementsAre(0x01, 0x01, 0x00, 0x00, 0x30, 0x01, 0x02, 0x90, 0x02,
+                          0x00, 0x44, 0x11, 0, 0, 0, 0, 0, 0, 0, 0));
+  EXPECT_THAT(fake.sets[1],
+              ElementsAre(0x01, 0x01, 0x00, 0x00, 0x30, 0x01, 0x02, 0x90, 0x03,
+                          0x00, 0x44, 0x11, 0, 0, 0, 0, 0, 0, 0, 0));
+}
+
 TEST(KayetonCameraTest, LoadTable) {
   FakeCamera fake;
   KayetonCamera camera(3, fake.transport());
@@ -520,6 +536,7 @@ TEST(KayetonCameraTest, SettingsAreRealtimeSafe) {
   ok(camera.SetJpegQuality(95));
   ok(camera.SetNoiseFilter(KayetonCamera::NoiseFilter::kOff));
   ok(camera.DisableSharpening());
+  ok(camera.SetDoubleGain(false));
   ok(camera.SetColorMatrix(KayetonCamera::kFactoryColorMatrix));
   {
     const aos::Result<double> gain = camera.SetAnalogGain(2.9);

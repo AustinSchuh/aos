@@ -99,7 +99,7 @@ TEST(MergeStreamSettingsTest, EitherMayBeMissing) {
 // teach MergeStreamSettings (and these counts) about it.
 TEST(MergeStreamSettingsTest, KnowsEveryField) {
   EXPECT_EQ(CameraStreamSettings::MiniReflectTypeTable()->num_elems, 11u);
-  EXPECT_EQ(KayetonIspSettings::MiniReflectTypeTable()->num_elems, 14u);
+  EXPECT_EQ(KayetonIspSettings::MiniReflectTypeTable()->num_elems, 15u);
   EXPECT_EQ(TimePerFrame::MiniReflectTypeTable()->num_elems, 2u);
 }
 

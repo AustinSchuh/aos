@@ -10,13 +10,13 @@
   "kayeton": {
     "video_type": "COLOR",
     "shutter_us": 1500,
-    "analog_gain": 4.0,
+    "analog_gain": 4.616,
     "white_balance": {
-      "red": 72,
+      "red": 73,
       "green": 64,
-      "blue": 166
+      "blue": 158
     },
-    "srgb_white_level": 1190,
+    "srgb_white_level": 841,
     "jpeg_quality": 95,
     "noise_filter": "OFF",
     "disable_sharpening": true
