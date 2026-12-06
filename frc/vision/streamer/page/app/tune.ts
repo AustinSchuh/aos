@@ -8,12 +8,14 @@ import {
   gainOfCode,
   histogramBars,
   NOISE_FILTERS,
+  parseTagIds,
   SATURATED,
   settingsJson,
   shutterText,
   stepCode,
   Tag,
   tagCast,
+  tagSheetUrl,
   tagWhiteOut,
   TuningSettings,
   TuningStatus,
@@ -82,6 +84,8 @@ export class TunePanel implements DoCheck {
   speedMps = 3;
   distanceM = 3;
   focalPx = 1100;
+  /** The tags to print, as typed. */
+  printIds = '1-4';
   private wasTuning = false;
 
   constructor(
@@ -381,6 +385,11 @@ export class TunePanel implements DoCheck {
   /** The brighter green's p99.9, as a fraction of the range. */
   greenUse(tag: Tag): number {
     return this.use(Math.max(tag.white[0].p999, tag.white[3].p999));
+  }
+
+  /** The sheets of the tags typed, to print. */
+  get printSheets(): {id: number; url: string}[] {
+    return parseTagIds(this.printIds).map((id) => ({id, url: tagSheetUrl(id)}));
   }
 
   trackTag(_index: number, tag: Tag): number {

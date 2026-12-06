@@ -38,11 +38,20 @@ stamp_json(
     name = "stamp",
 )
 
+# Every 36h11 AprilTag, one to a US letter sheet, to print from the Tune tab.
+genrule(
+    name = "apriltag_sheets",
+    outs = ["tags/apriltag_36h11_%d.pdf" % id for id in range(587)],
+    cmd = "$(location //frc/vision/calibration:apriltag_sheets) $(RULEDIR)/tags",
+    tools = ["//frc/vision/calibration:apriltag_sheets"],
+)
+
 # The page, as a directory named vision.
 copy_to_directory(
     name = "vision",
     srcs = [
         ":app",
+        ":apriltag_sheets",
         ":stamp",
     ],
     root_paths = [

@@ -1,3 +1,17 @@
+<ng-template #printTags>
+  <div class="tune-print">
+    <label>
+      Print tags, 36h11 IDs
+      <input type="text" [(ngModel)]="printIds" placeholder="3, 7 or 1-4" />
+    </label>
+    <a *ngFor="let s of printSheets" [href]="s.url" target="_blank">Tag {{ s.id }}</a>
+  </div>
+  <p class="guidance-why">
+    One to a US Letter sheet, at Actual size (100%): the black square is 165.1 mm
+    (6.5 in), as on the field. Keep the white margin around it.
+  </p>
+</ng-template>
+
 <section class="card tune-start" *ngIf="!running">
   <h2>Tune a camera's exposure and color</h2>
   <p>
@@ -29,6 +43,7 @@
     </button>
   </div>
   <p class="warn" *ngIf="calibration.error">{{ calibration.error }}</p>
+  <ng-container *ngTemplateOutlet="printTags"></ng-container>
 </section>
 
 <div class="focus-layout" *ngIf="running && calibration.status as status">
@@ -97,6 +112,7 @@
         outline, and its black border, between 0.78× and 0.94×, per Bayer
         channel, raw. Those rings are drawn on the picture.
       </p>
+      <ng-container *ngTemplateOutlet="printTags"></ng-container>
       <table class="tune-table" *ngIf="t.tags.length > 0">
         <tr>
           <th>Tag</th>

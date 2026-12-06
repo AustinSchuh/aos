@@ -1250,6 +1250,18 @@ main.tune .tune-live camera-tile {
   border-radius: 10px;
 }
 
+.tune-print {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px 12px;
+  margin-top: 12px;
+}
+
+.tune-print input {
+  width: 10em;
+}
+
 .tune-settings {
   color: var(--muted);
   font-size: 12px;

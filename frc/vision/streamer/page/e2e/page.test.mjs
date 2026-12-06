@@ -665,6 +665,25 @@ test("tuning: tags, gain, white balance, white level, verify, save, finish", asy
     `[...document.querySelectorAll('.tune-start option')].length === 2`,
     {what: "the cameras to pick from"},
   );
+  // Tags to print, a sheet each, beside the page.
+  await page.evaluate(`(() => {
+    const input = document.querySelector('.tune-print input');
+    input.value = '3, 7';
+    input.dispatchEvent(new Event('input'));
+  })()`);
+  await page.waitFor(
+    `[...document.querySelectorAll('.tune-print a')].map((a) => a.textContent.trim()).join() === 'Tag 3,Tag 7'`,
+    {what: "a link to each tag's sheet"},
+  );
+  const tagSheet = await page.evaluate(`(async () => {
+    const href = document.querySelectorAll('.tune-print a')[1].getAttribute('href');
+    const response = await fetch(href);
+    return {href, status: response.status, text: await response.text()};
+  })()`);
+  assert.equal(tagSheet.href, "tags/apriltag_36h11_7.pdf");
+  assert.equal(tagSheet.status, 200);
+  assert.match(tagSheet.text, /^%PDF-1\.4/);
+  assert.match(tagSheet.text, /AprilTag 36h11, ID 7/);
   await page.clickButton("Start tuning");
   await page.waitFor(
     `/^Tuning camera \\d+$/.test(document.querySelector('.tune-live h2')?.textContent.trim() ?? '')`,

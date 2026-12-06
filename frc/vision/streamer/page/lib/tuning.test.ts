@@ -7,12 +7,14 @@ import {
   histogramBars,
   motionBlurPx,
   parseSettings,
+  parseTagIds,
   parseTuning,
   settingsJson,
   srgbEncode,
   stepCode,
   Tag,
   tagCast,
+  tagSheetUrl,
   tagWhiteOut,
 } from './tuning.js';
 
@@ -168,4 +170,13 @@ test('motion blur, and ΔE in words', () => {
   assert.equal(deltaEWord(2), 'good');
   assert.equal(deltaEWord(4), 'close');
   assert.equal(deltaEWord(9), 'off');
+});
+
+test('tag IDs to print, from what was typed', () => {
+  assert.deepEqual(parseTagIds('3, 7'), [3, 7]);
+  assert.deepEqual(parseTagIds('1-4 2 9'), [1, 2, 3, 4, 9]);
+  assert.deepEqual(parseTagIds('x, -1, 586, 587, 999'), [586]);
+  assert.deepEqual(parseTagIds('0-100').length, 32);
+  assert.deepEqual(parseTagIds(''), []);
+  assert.equal(tagSheetUrl(7), 'tags/apriltag_36h11_7.pdf');
 });

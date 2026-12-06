@@ -134,6 +134,40 @@ cc_library(
 )
 
 cc_library(
+    name = "apriltag_sheet",
+    srcs = ["apriltag_sheet.cc"],
+    hdrs = ["apriltag_sheet.h"],
+    deps = [
+        ":letter_pdf",
+        "//third_party/apriltag",
+        "@com_google_absl//absl/log:absl_check",
+        "@com_google_absl//absl/strings:str_format",
+    ],
+)
+
+cc_test(
+    name = "apriltag_sheet_test",
+    srcs = ["apriltag_sheet_test.cc"],
+    deps = [
+        ":apriltag_sheet",
+        "//aos/testing:googletest",
+        "//third_party/apriltag",
+    ],
+)
+
+# Every 36h11 tag's sheet, for the vision page.
+cc_binary(
+    name = "apriltag_sheets",
+    srcs = ["apriltag_sheets_main.cc"],
+    visibility = ["//frc/vision/streamer/page:__pkg__"],
+    deps = [
+        ":apriltag_sheet",
+        "@com_google_absl//absl/log:absl_check",
+        "@com_google_absl//absl/strings",
+    ],
+)
+
+cc_library(
     name = "focus_target",
     srcs = ["focus_target.cc"],
     hdrs = ["focus_target.h"],

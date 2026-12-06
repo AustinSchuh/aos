@@ -354,3 +354,33 @@ export const COLOR_CHECKER: [number, number, number][] = [
   [85, 85, 85],
   [52, 52, 52],
 ];
+
+/** 36h11's tags, 0 to 586: the ones there are sheets of. */
+export const TAG_IDS = 587;
+
+/**
+ * The tag IDs in what was typed: numbers and ranges, "3, 7" or "1-4", each once, in order, at
+ * most 32 of them.  Anything else is skipped.
+ */
+export function parseTagIds(text: string): number[] {
+  const ids: number[] = [];
+  for (const part of text.split(/[\s,]+/)) {
+    const range = /^(\d+)(?:-(\d+))?$/.exec(part);
+    if (!range) {
+      continue;
+    }
+    const first = Number(range[1]);
+    const last = range[2] === undefined ? first : Number(range[2]);
+    for (let id = first; id <= last && id < TAG_IDS && ids.length < 32; ++id) {
+      if (!ids.includes(id)) {
+        ids.push(id);
+      }
+    }
+  }
+  return ids;
+}
+
+/** Where tag `id`'s sheet is, beside the page. */
+export function tagSheetUrl(id: number): string {
+  return `tags/apriltag_36h11_${id}.pdf`;
+}
