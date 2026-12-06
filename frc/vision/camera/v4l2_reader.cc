@@ -11,6 +11,7 @@
 
 #include "absl/flags/flag.h"
 #include "absl/log/absl_check.h"
+#include "absl/log/absl_log.h"
 
 #include "aos/uuid.h"
 
@@ -158,6 +159,7 @@ void V4L2ReaderBase::StreamOn() {
     buffers_[i].sender = event_loop_->MakeSender<CameraImage>(image_channel_);
     MarkBufferToBeEnqueued(i);
   }
+  got_good_frame_ = false;
   int type = multiplanar() ? V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE
                            : V4L2_BUF_TYPE_VIDEO_CAPTURE;
   ABSL_PCHECK(Ioctl(VIDIOC_STREAMON, &type) == 0);
@@ -407,6 +409,31 @@ V4L2ReaderBase::BufferInfo V4L2ReaderBase::DequeueBuffer() {
     ABSL_CHECK_EQ(ImageSize(), buffer.length);
     memory_size = buffer.length;
   }
+
+  // uvcvideo (with nodrop=1, the default) still delivers frames which the
+  // camera flagged as bad in its payload headers.  The usual cause is too
+  // little isochronous bandwidth: the camera then drops the end of the frame,
+  // which leaves a JPEG the decoder rejects.  Give the buffer straight back.
+  //
+  // The first frame after starting the stream is often flagged too, which is
+  // expected, so only complain about bad frames after a good one.
+  if (buffer.flags & V4L2_BUF_FLAG_ERROR) {
+    ++error_frames_;
+    ftrace_.FormatEvent("Dropped buffer %d flagged as an error", buffer.index);
+    if (!got_good_frame_) {
+      ABSL_LOG(INFO) << "Dropped a frame the driver flagged as bad while the "
+                        "stream was starting";
+    } else {
+      ABSL_LOG_EVERY_N_SEC(WARNING, 10)
+          << "Dropped a frame the driver flagged as bad (" << error_frames_
+          << " so far).  If this keeps happening, the camera probably "
+             "doesn't have enough USB bandwidth for its frame size and rate.";
+    }
+    MarkBufferToBeEnqueued(buffer.index);
+    return DequeueBuffer();
+  }
+  got_good_frame_ = true;
+
   ABSL_CHECK(buffer.flags & V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC);
   if (!absl::GetFlag(FLAGS_ignore_timestamps)) {
     // Require that we have good timestamp on images

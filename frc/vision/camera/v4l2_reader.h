@@ -192,8 +192,14 @@ class V4L2ReaderBase {
   };
 
   // Attempts to dequeue a buffer (nonblocking). Returns the index of the new
-  // buffer, or BufferInfo() if there wasn't a frame to dequeue.
+  // buffer, or BufferInfo() if there wasn't a frame to dequeue.  Frames the
+  // driver flagged with V4L2_BUF_FLAG_ERROR are requeued and skipped.
   BufferInfo DequeueBuffer();
+
+  // Number of frames dropped because the driver flagged them as errors.
+  int64_t error_frames_ = 0;
+  // True once a frame without the error flag has arrived since StreamOn.
+  bool got_good_frame_ = false;
 
   // The mmaped V4L2 buffers.
   std::array<Buffer, kNumberBuffers> buffers_;

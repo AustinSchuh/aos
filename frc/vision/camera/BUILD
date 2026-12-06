@@ -41,6 +41,8 @@ cc_library(
         "//frc/vision:camera_constants_fbs",
         "//frc/vision:vision_fbs",
         "@com_google_absl//absl/base",
+        "@com_google_absl//absl/log:absl_check",
+        "@com_google_absl//absl/log:absl_log",
     ],
 )
 
