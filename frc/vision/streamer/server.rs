@@ -295,15 +295,24 @@ pub fn serve(
                                 log::warn!("Camera {camera}: not a CameraImage");
                                 continue;
                             };
-                            if image.format() != vision::ImageFormat::MONO8 {
+                            // A YUV420 image's Y plane comes first, and is the gray
+                            // image.
+                            if image.format() != vision::ImageFormat::MONO8
+                                && image.format() != vision::ImageFormat::YUV420
+                            {
                                 continue;
                             }
-                            let Some(gray) = image.data() else {
+                            let Some(data) = image.data() else {
+                                continue;
+                            };
+                            let gray_size =
+                                image.cols().max(0) as usize * image.rows().max(0) as usize;
+                            let Some(gray) = data.bytes().get(..gray_size) else {
                                 continue;
                             };
                             streamer.borrow_mut().on_image(
                                 camera,
-                                gray.bytes(),
+                                gray,
                                 image.cols() as u32,
                                 image.rows() as u32,
                                 image.monotonic_timestamp_ns(),

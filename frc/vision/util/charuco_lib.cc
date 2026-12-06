@@ -205,6 +205,28 @@ ImageCallback::ImageCallback(
                 const cv::Size image_size(image.cols(), image.rows());
                 handle_image_(gray_image, eof);
               } break;
+              case vision::ImageFormat::YUV420: {
+                const cv::Size image_size(image.cols(), image.rows());
+                switch (format_) {
+                  case Format::GRAYSCALE: {
+                    // The Y plane comes first, and is the gray image.
+                    cv::Mat gray_image(image_size, CV_8UC1,
+                                       (void *)image.data()->data());
+                    handle_image_(gray_image, eof);
+                  } break;
+                  case Format::BGR: {
+                    ABSL_CHECK(image.cols() % 2 == 0 && image.rows() % 2 == 0)
+                        << ": OpenCV only converts even sized I420";
+                    cv::Mat i420(image.rows() * 3 / 2, image.cols(), CV_8UC1,
+                                 (void *)image.data()->data());
+                    cv::Mat bgr_image(image_size, CV_8UC3);
+                    cv::cvtColor(i420, bgr_image, cv::COLOR_YUV2BGR_I420);
+                    handle_image_(bgr_image, eof);
+                  } break;
+                  case Format::YUYV2:
+                    ABSL_LOG(FATAL) << "Can't hand a YUV420 image on as YUYV";
+                }
+              } break;
               case vision::ImageFormat::MONO16:
                 ABSL_LOG(FATAL) << "Unsupported image format MONO16";
                 break;

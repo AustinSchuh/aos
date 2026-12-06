@@ -201,9 +201,12 @@ void ApriltagDetector::HandleImage(const vision::CameraImage &image,
   const aos::monotonic_clock::time_point start_time =
       aos::monotonic_clock::now();
 
-  ABSL_CHECK(image.format() == image_format_)
-      << ": Image format doesn't match --image_format="
-      << absl::GetFlag(FLAGS_image_format);
+  // A YUV420 image's Y plane comes first, and is the MONO8 image.
+  ABSL_CHECK(image.format() == image_format_ ||
+             (image_format_ == vision::ImageFormat::MONO8 &&
+              image.format() == vision::ImageFormat::YUV420))
+      << ": Image format " << vision::EnumNameImageFormat(image.format())
+      << " doesn't match --image_format=" << absl::GetFlag(FLAGS_image_format);
   ABSL_CHECK(image.has_data());
   ABSL_CHECK_EQ(gpu_detector_.width(), static_cast<size_t>(image.cols()));
   ABSL_CHECK_EQ(gpu_detector_.height(), static_cast<size_t>(image.rows()));

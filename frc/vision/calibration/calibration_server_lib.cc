@@ -728,7 +728,10 @@ void CalibrationServer::Tick() {
 }
 
 void CalibrationServer::LookAtImage(const CameraImage &image) {
-  if (image.format() != ImageFormat::MONO8 || !image.has_data()) {
+  // A YUV420 image's Y plane comes first, and is the gray image.
+  if ((image.format() != ImageFormat::MONO8 &&
+       image.format() != ImageFormat::YUV420) ||
+      !image.has_data()) {
     verdict_ = FrameVerdict::NO_IMAGE;
     return;
   }
