@@ -198,6 +198,7 @@ cuda_library(
     ],
     visibility = ["//visibility:public"],
     deps = [
+        "//aos:realtime",
         ":cuda",
         ":decode_pool",
         ":distortion",

@@ -1,6 +1,7 @@
 #ifndef FRC_ORIN_GPU_APRILTAG_H_
 #define FRC_ORIN_GPU_APRILTAG_H_
 
+#include <array>
 #include <optional>
 #include <string>
 
@@ -72,11 +73,11 @@ class ApriltagDetector {
   // Computes the distortion effect on this detection taking the scaled average
   // delta between orig_corners (distorted corners) and corners (undistorted
   // corners).
-  double ComputeDistortionFactor(const std::vector<cv::Point2f> &orig_corners,
-                                 const std::vector<cv::Point2f> &corners);
+  double ComputeDistortionFactor(const std::array<cv::Point2f, 4> &orig_corners,
+                                 const std::array<cv::Point2f, 4> &corners);
 
   // Helper function to store detection points in vector of Point2f's.
-  std::vector<cv::Point2f> MakeCornerVector(const apriltag_detection_t *det);
+  std::array<cv::Point2f, 4> MakeCornerVector(const apriltag_detection_t *det);
 
   // Deletes the heap-allocated rotation and translation pointers in the given
   // pose.
@@ -109,6 +110,13 @@ class ApriltagDetector {
   aos::Sender<frc::vision::TargetMap> target_map_sender_;
   aos::Sender<foxglove::ImageAnnotations> image_annotations_sender_;
   size_t rejections_;
+
+  // HandleImage's, kept to not allocate each frame on the realtime thread:
+  // reserved for as many detections as the GPU detector can find.
+  std::vector<Detection> results_;
+  std::vector<flatbuffers::Offset<foxglove::PointsAnnotation>>
+      foxglove_corners_;
+  std::vector<flatbuffers::Offset<frc::vision::TargetPoseFbs>> target_poses_;
 };
 
 }  // namespace apriltag

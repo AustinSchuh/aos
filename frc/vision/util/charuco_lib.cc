@@ -4,6 +4,7 @@
 #include <functional>
 #include <string_view>
 
+#include "absl/container/inlined_vector.h"
 #include "absl/flags/declare.h"
 #include "absl/flags/flag.h"
 #include "absl/log/absl_check.h"
@@ -700,7 +701,9 @@ flatbuffers::Offset<foxglove::ImageAnnotations> BuildAnnotations(
   std::vector<flatbuffers::Offset<foxglove::PointsAnnotation>> rectangles;
   for (const std::vector<cv::Point2f> &rectangle : corners) {
     rectangles.push_back(BuildPointsAnnotation(
-        fbb, monotonic_now, rectangle, rgba_color, thickness, line_type));
+        fbb, monotonic_now, rectangle,
+        {rgba_color[0], rgba_color[1], rgba_color[2], rgba_color[3]}, thickness,
+        line_type));
   }
 
   const auto rectangles_offset = fbb->CreateVector(rectangles);
@@ -712,8 +715,8 @@ flatbuffers::Offset<foxglove::ImageAnnotations> BuildAnnotations(
 flatbuffers::Offset<foxglove::PointsAnnotation> BuildPointsAnnotation(
     flatbuffers::FlatBufferBuilder *fbb,
     const aos::monotonic_clock::time_point monotonic_now,
-    const std::vector<cv::Point2f> &corners,
-    const std::vector<double> rgba_color, const double thickness,
+    absl::Span<const cv::Point2f> corners,
+    const std::array<double, 4> &rgba_color, const double thickness,
     const foxglove::PointsAnnotationType line_type) {
   const struct timespec now_t = aos::time::to_timespec(monotonic_now);
   foxglove::Time time{static_cast<uint32_t>(now_t.tv_sec),
@@ -721,16 +724,18 @@ flatbuffers::Offset<foxglove::PointsAnnotation> BuildPointsAnnotation(
   const flatbuffers::Offset<foxglove::Color> color_offset =
       foxglove::CreateColor(*fbb, rgba_color[0], rgba_color[1], rgba_color[2],
                             rgba_color[3]);
-  std::vector<flatbuffers::Offset<foxglove::Point2>> points_offsets;
+  absl::InlinedVector<flatbuffers::Offset<foxglove::Point2>, 16> points_offsets;
   for (const cv::Point2f &point : corners) {
     points_offsets.push_back(foxglove::CreatePoint2(*fbb, point.x, point.y));
   }
   const flatbuffers::Offset<
       flatbuffers::Vector<flatbuffers::Offset<foxglove::Point2>>>
-      points_offset = fbb->CreateVector(points_offsets);
-  std::vector<flatbuffers::Offset<foxglove::Color>> color_offsets(
-      points_offsets.size(), color_offset);
-  auto colors_offset = fbb->CreateVector(color_offsets);
+      points_offset =
+          fbb->CreateVector(points_offsets.data(), points_offsets.size());
+  const absl::InlinedVector<flatbuffers::Offset<foxglove::Color>, 16>
+      color_offsets(points_offsets.size(), color_offset);
+  auto colors_offset =
+      fbb->CreateVector(color_offsets.data(), color_offsets.size());
   foxglove::PointsAnnotation::Builder points_builder(*fbb);
   points_builder.add_timestamp(&time);
   points_builder.add_type(line_type);

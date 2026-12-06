@@ -1,6 +1,7 @@
 #ifndef FRC_VISION_UTIL_CHARUCO_LIB_H_
 #define FRC_VISION_UTIL_CHARUCO_LIB_H_
 
+#include <array>
 #include <functional>
 #include <string_view>
 
@@ -236,13 +237,12 @@ flatbuffers::Offset<foxglove::ImageAnnotations> BuildAnnotations(
         foxglove::PointsAnnotationType::POINTS);
 
 // Creates a PointsAnnotation to build up ImageAnnotations with different
-// types
+// types.  Doesn't allocate for up to 16 corners, so realtime code can use it.
 flatbuffers::Offset<foxglove::PointsAnnotation> BuildPointsAnnotation(
     flatbuffers::FlatBufferBuilder *fbb,
     const aos::monotonic_clock::time_point monotonic_now,
-    const std::vector<cv::Point2f> &corners,
-    const std::vector<double> rgba_color = std::vector<double>{0.0, 1.0, 0.0,
-                                                               1.0},
+    absl::Span<const cv::Point2f> corners,
+    const std::array<double, 4> &rgba_color = {0.0, 1.0, 0.0, 1.0},
     const double thickness = 5,
     const foxglove::PointsAnnotationType line_type =
         foxglove::PointsAnnotationType::POINTS);

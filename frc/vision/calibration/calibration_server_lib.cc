@@ -108,11 +108,11 @@ flatbuffers::Offset<foxglove::ImageAnnotations> BuildCalibrationAnnotations(
   // The corners first: their timestamp is the overlay's.
   annotations.push_back(BuildPointsAnnotation(
       fbb, time, detection.corners,
-      detection.pose_valid ? std::vector<double>{0.0, 0.85, 0.9, 1.0}
-                           : std::vector<double>{1.0, 0.8, 0.0, 1.0},
+      detection.pose_valid ? std::array<double, 4>{0.0, 0.85, 0.9, 1.0}
+                           : std::array<double, 4>{1.0, 0.8, 0.0, 1.0},
       6.0, foxglove::PointsAnnotationType::POINTS));
   if (target.has_value()) {
-    const std::vector<double> yellow = {1.0, 0.82, 0.4, 1.0};
+    const std::array<double, 4> yellow = {1.0, 0.82, 0.4, 1.0};
     if (on_target) {
       annotations.push_back(BuildPointsAnnotation(
           fbb, time, std::vector<cv::Point2f>(target->begin(), target->end()),
@@ -993,8 +993,9 @@ void CalibrationServer::LookForFocus(const cv::Mat &gray,
       }
       annotations.push_back(BuildPointsAnnotation(
           builder.fbb(), time, circle,
-          *target.blur_px <= limit ? std::vector<double>{0.24, 0.81, 0.43, 1.0}
-                                   : std::vector<double>{1.0, 0.82, 0.4, 1.0},
+          *target.blur_px <= limit
+              ? std::array<double, 4>{0.24, 0.81, 0.43, 1.0}
+              : std::array<double, 4>{1.0, 0.82, 0.4, 1.0},
           9.0, foxglove::PointsAnnotationType::LINE_LOOP));
     }
   }
