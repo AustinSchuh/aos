@@ -36,9 +36,23 @@ pub struct Flags {
     /// What to encode the cameras with.
     #[arg(long, value_enum, default_value_t = Codec::H264)]
     pub codec: Codec,
-    /// The encoder's target, in kbit/s, for each camera: four cameras are 2.4 Mbit/s a viewer.
+    /// The encoder's target, in kbit/s, for each camera in a grid: four cameras are 2.4 Mbit/s
+    /// a viewer.
     #[arg(long, default_value_t = 600)]
     pub bitrate_kbps: u32,
+    /// The encoder's target, in kbit/s, for one camera shown alone.
+    #[arg(long, default_value_t = 6000)]
+    pub single_bitrate_kbps: u32,
+    /// x264's quantizer while a camera is tuned (lower is better, 0 lossless): ~25 Mbit/s for
+    /// 1600x1200 at 10 fps, which needs Ethernet.
+    #[arg(long, default_value_t = 14)]
+    pub tune_quantizer: u32,
+    /// VP8's bitrate, in kbit/s, while a camera is tuned (with --codec=vp8).
+    #[arg(long, default_value_t = 25000)]
+    pub tune_bitrate_kbps: u32,
+    /// Stream at most this many frames a second of a camera being tuned.
+    #[arg(long, default_value_t = 10.0)]
+    pub tune_max_fps: f64,
     /// Stream at most this many frames a second of each camera.
     #[arg(long, default_value_t = 30.0)]
     pub max_fps: f64,
@@ -145,8 +159,10 @@ async fn session(stream: TcpStream, id: u64, streamer: Shared) {
             _ => continue,
         };
         let result = match FromBrowser::parse(text.as_str()) {
-            Ok(FromBrowser::Watch { cameras }) => {
-                streamer.borrow_mut().watch(id, cameras, to_browser.clone())
+            Ok(FromBrowser::Watch { cameras, quality }) => {
+                streamer
+                    .borrow_mut()
+                    .watch(id, cameras, quality, to_browser.clone())
             }
             Ok(FromBrowser::Answer { sdp }) => streamer.borrow().answer(id, &sdp),
             Ok(FromBrowser::Ice {
@@ -179,6 +195,9 @@ pub fn serve(
             settings: Settings {
                 codec: flags.codec,
                 bitrate_kbps: flags.bitrate_kbps,
+                single_bitrate_kbps: flags.single_bitrate_kbps,
+                tune_quantizer: flags.tune_quantizer,
+                tune_bitrate_kbps: flags.tune_bitrate_kbps,
                 keyframe_interval: (2.0 * flags.max_fps).round() as u32,
                 min_port: flags.min_port,
                 max_port: flags.max_port,
@@ -192,6 +211,7 @@ pub fn serve(
             },
             half_size: flags.half_size,
             max_fps: flags.max_fps,
+            tune_max_fps: flags.tune_max_fps,
             join: JoinOptions {
                 max_wait_ns: flags.overlay_wait_ms * 1_000_000,
                 // A detector quiet for a second has stopped; don't hold the video for it.

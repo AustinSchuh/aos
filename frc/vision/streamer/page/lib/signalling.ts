@@ -7,8 +7,15 @@ export type FromStreamer =
   | {type: 'ice'; candidate: string; sdpMLineIndex: number}
   | {type: 'error'; message: string};
 
+/**
+ * How the page shows the cameras it watches, so how camera_streamer encodes them: several small
+ * ('grid'), one filling the page ('single', full size and a bigger bitrate), or one being tuned
+ * ('tune', full size and nearly lossless at a few frames a second).
+ */
+export type StreamQuality = 'grid' | 'single' | 'tune';
+
 export type ToStreamer =
-  | {type: 'watch'; cameras: number[]}
+  | {type: 'watch'; cameras: number[]; quality?: StreamQuality}
   | {type: 'answer'; sdp: string}
   | {type: 'ice'; candidate: string; sdpMLineIndex: number};
 

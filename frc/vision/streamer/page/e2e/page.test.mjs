@@ -277,6 +277,37 @@ test("the feeds play each camera's video, from camera_streamer", async () => {
   await screenshot("feeds");
 });
 
+test("a camera clicked shows alone, at full size, until clicked again", async () => {
+  await page.waitFor(`document.querySelectorAll('camera-tile').length === 2`, {
+    what: "both tiles",
+  });
+  await page.evaluate(`document.querySelectorAll('camera-tile')[1].click()`);
+  // Only camera 2, now 1600x1304: camera_streamer's single-camera quality.
+  const size = await page.waitFor(
+    `(() => {
+      const videos = [...document.querySelectorAll('video')];
+      if (videos.length !== 1 || videos[0].videoWidth !== 1600 ||
+          videos[0].currentTime === 0) {
+        return null;
+      }
+      return [document.querySelector('.tile-name').textContent.trim(),
+              videos[0].videoWidth, videos[0].videoHeight];
+    })()`,
+    {what: "camera 2 alone at full size", timeoutMs: 30000},
+  );
+  assert.deepEqual(size, ["Camera 2", 1600, 1304]);
+  await screenshot("feeds-solo");
+  await page.evaluate(`document.querySelector('camera-tile').click()`);
+  await page.waitFor(
+    `(() => {
+      const videos = [...document.querySelectorAll('video')];
+      return videos.length === 2 &&
+          videos.every((v) => v.videoWidth === 800 && v.currentTime > 0);
+    })()`,
+    {what: "both cameras at half size again", timeoutMs: 30000},
+  );
+});
+
 test("every tab shows its own view", async () => {
   const views = {
     Feeds: "main.feeds",

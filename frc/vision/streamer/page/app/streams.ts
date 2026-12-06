@@ -5,6 +5,7 @@ import {
   FromStreamer,
   parseFromStreamer,
   rejectsEveryTrack,
+  StreamQuality,
   ToStreamer,
 } from '../lib/signalling.js';
 import {
@@ -30,8 +31,9 @@ export interface CameraVideo {
  * only show at the next unrelated event.
  *
  * The cameras' video from camera_streamer: one WebRTC peer connection carrying every camera,
- * set up over wss://<robot>/cameras/ws.  Watches every camera while `watching`, and none
- * otherwise, so a hidden page costs the robot nothing.
+ * set up over wss://<robot>/cameras/ws.  Watches the cameras of the view (every camera, unless
+ * a tab picks some, at the quality it shows them at) while `watching`, and none otherwise, so a
+ * hidden page costs the robot nothing.
  */
 @Injectable({providedIn: 'root'})
 export class CameraStreams implements OnDestroy {
@@ -46,6 +48,11 @@ export class CameraStreams implements OnDestroy {
   /** The cameras the current offer carries, in m-line order. */
   private offerCameras: number[] = [];
   private watching = true;
+  /** The cameras to watch (null for all of them), and how they're shown. */
+  private view: {cameras: number[] | null; quality: StreamQuality} = {
+    cameras: null,
+    quality: 'grid',
+  };
   private readonly windows = new Map<number, RateWindow>();
   private readonly watches = new Map<number, FrameWatch>();
   private readonly statsTimer: ReturnType<typeof setInterval>;
@@ -86,6 +93,18 @@ export class CameraStreams implements OnDestroy {
     this.sendWatch();
   }
 
+  /**
+   * Which cameras to have camera_streamer send (null for every camera), and how they're shown.
+   * A new view brings a new session.
+   */
+  setView(cameras: number[] | null, quality: StreamQuality): void {
+    if (JSON.stringify({cameras, quality}) === JSON.stringify(this.view)) {
+      return;
+    }
+    this.view = {cameras, quality};
+    this.sendWatch();
+  }
+
   videoFor(camera: number): CameraVideo {
     let video = this.video.get(camera);
     if (!video) {
@@ -108,7 +127,14 @@ export class CameraStreams implements OnDestroy {
   }
 
   private sendWatch(): void {
-    this.send({type: 'watch', cameras: this.watching ? this.cameras : []});
+    const cameras = (this.view.cameras ?? this.cameras).filter((camera) =>
+      this.cameras.includes(camera),
+    );
+    this.send({
+      type: 'watch',
+      cameras: this.watching ? cameras : [],
+      quality: this.view.quality,
+    });
   }
 
   private connect(): void {

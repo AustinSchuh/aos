@@ -19,6 +19,8 @@ type Tab = 'feeds' | 'focus' | 'calibrate' | 'settings' | 'field' | 'starter';
 })
 export class App implements OnInit {
   tab: Tab = 'feeds';
+  /** The one camera Feeds shows filling the page, or null for all of them. */
+  solo: number | null = null;
   readonly node = NODE;
   /** What the page, and the robot's programs deployed with it, were built from. */
   stamp: Stamp | null = null;
@@ -61,6 +63,12 @@ export class App implements OnInit {
     this.updateWatching();
   }
 
+  /** Shows `camera` alone in Feeds, at full size, or all of them again. */
+  toggleSolo(camera: number): void {
+    this.solo = this.solo === camera ? null : camera;
+    this.updateWatching();
+  }
+
   /**
    * Stream while the page is visible, whichever tab shows, so going back to the feeds doesn't
    * set up the connection again; only a hidden page stops it.  Poll only for the feeds.
@@ -69,6 +77,11 @@ export class App implements OnInit {
   updateWatching(): void {
     const visible = document.visibilityState === 'visible';
     this.streams.setWatching(visible);
+    if (this.tab === 'feeds' && this.solo !== null) {
+      this.streams.setView([this.solo], 'single');
+    } else {
+      this.streams.setView(null, 'grid');
+    }
     this.robot.setPolling(visible && this.tab === 'feeds');
     this.robot.setWatchingSettings(visible && this.tab === 'settings');
     this.calibration.setActive(

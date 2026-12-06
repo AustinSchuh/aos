@@ -76,14 +76,22 @@
   <button type="button" (click)="cancelCalibration()">Cancel</button>
 </div>
 
-<main class="feeds" *ngIf="tab === 'feeds'">
-  <camera-tile
-    *ngFor="let camera of cameras"
-    [camera]="camera"
-    [stream]="streams.videoFor(camera).stream"
-    [stoppedMs]="streams.videoFor(camera).stoppedMs"
-    [line]="line(camera)"
-  ></camera-tile>
+<main class="feeds" [class.solo]="solo !== null" *ngIf="tab === 'feeds'">
+  <ng-container *ngFor="let camera of cameras">
+    <camera-tile
+      *ngIf="solo === null || solo === camera"
+      [camera]="camera"
+      [stream]="streams.videoFor(camera).stream"
+      [stoppedMs]="streams.videoFor(camera).stoppedMs"
+      [line]="line(camera)"
+      (click)="toggleSolo(camera)"
+      [title]="
+        solo === null
+          ? 'Show camera ' + camera + ' alone, full size'
+          : 'Back to every camera'
+      "
+    ></camera-tile>
+  </ng-container>
 </main>
 
 <main class="focus" *ngIf="tab === 'focus'">

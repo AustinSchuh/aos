@@ -111,6 +111,18 @@ main.feeds {
   padding: 8px;
 }
 
+main.feeds camera-tile {
+  cursor: zoom-in;
+}
+
+main.feeds.solo {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+main.feeds.solo camera-tile {
+  cursor: zoom-out;
+}
+
 camera-tile {
   display: flex;
   flex-direction: column;

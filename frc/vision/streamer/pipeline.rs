@@ -31,7 +31,7 @@ use gstreamer_video as gst_video;
 use gstreamer_webrtc as gst_webrtc;
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::signalling::ToBrowser;
+use crate::signalling::{Quality, ToBrowser};
 
 /// What the cameras are encoded with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
@@ -46,8 +46,13 @@ pub enum Codec {
 #[derive(Clone, Debug)]
 pub struct Settings {
     pub codec: Codec,
-    /// The encoder's target, in kbit/s, for each camera.
+    /// The encoder's target, in kbit/s, for each camera shown in a grid.
     pub bitrate_kbps: u32,
+    /// The encoder's target, in kbit/s, for one camera shown alone.
+    pub single_bitrate_kbps: u32,
+    /// x264's quantizer for tuning (lower is better; 0 is lossless), and VP8's bitrate there.
+    pub tune_quantizer: u32,
+    pub tune_bitrate_kbps: u32,
     /// A keyframe at least this often, in frames.
     pub keyframe_interval: u32,
     /// The UDP ports WebRTC may use, inclusive.
@@ -56,6 +61,20 @@ pub struct Settings {
     /// The addresses to gather ICE candidates on, or none for libnice's own: every interface's
     /// but loopback's.
     pub ice_addresses: Vec<String>,
+}
+
+/// H.264 Main's profile-level-id (RFC 6184) for `size` frames: the lowest level whose frame
+/// size limit (Table A-1, in 16x16 macroblocks) holds them, which is the level x264 picks.
+/// 1600x1200 is 7500 macroblocks, past level 3.1's 3600; 1600x1304 is 8200, past 4.0's 8192.
+fn h264_profile_level_id(size: (u32, u32)) -> &'static str {
+    let macroblocks = size.0.div_ceil(16) * size.1.div_ceil(16);
+    match macroblocks {
+        0..=3600 => "4d001f",   // 3.1
+        3601..=8192 => "4d0028", // 4.0
+        8193..=8704 => "4d002a", // 4.2
+        8193..=22080 => "4d0032", // 5.0
+        _ => "4d0033",          // 5.1
+    }
 }
 
 fn element(factory: &str) -> anyhow::Result<gst::Element> {
@@ -74,6 +93,7 @@ struct Encoder {
     tee: gst::Element,
     elements: Vec<gst::Element>,
     size: (u32, u32),
+    quality: Quality,
 }
 
 /// One camera's branch of a session: from its encoder's tee into the session's webrtcbin.
@@ -150,9 +170,19 @@ impl Pipeline {
         self.encoders.get(&camera).map(|encoder| encoder.size)
     }
 
-    /// Starts an encoder for `camera`'s `size` frames, replacing any it had.  Sessions using the
-    /// old one must be restarted.
-    pub fn start_encoder(&mut self, camera: u32, size: (u32, u32)) -> anyhow::Result<()> {
+    /// The quality `camera`'s encoder is set up for, if it has one.
+    pub fn encoder_quality(&self, camera: u32) -> Option<Quality> {
+        self.encoders.get(&camera).map(|encoder| encoder.quality)
+    }
+
+    /// Starts an encoder for `camera`'s `size` frames at `quality`, replacing any it had.
+    /// Sessions using the old one must be restarted.
+    pub fn start_encoder(
+        &mut self,
+        camera: u32,
+        size: (u32, u32),
+        quality: Quality,
+    ) -> anyhow::Result<()> {
         self.stop_encoder(camera);
         let info = gst_video::VideoInfo::builder(gst_video::VideoFormat::I420, size.0, size.1)
             // The frames come when the camera's do; nothing downstream needs a rate.
@@ -178,8 +208,28 @@ impl Pipeline {
                 // latency.  Not High: Chrome's WebRTC doesn't offer to decode it, and its 8x8
                 // transforms gain almost nothing here (SSIM 0.844 rather than 0.842 at
                 // 600 kbit/s).
-                encoder.set_property_from_str("speed-preset", "superfast");
-                encoder.set_property("bitrate", self.settings.bitrate_kbps);
+                match quality {
+                    Quality::Grid | Quality::Single => {
+                        encoder.set_property_from_str("speed-preset", "superfast");
+                        encoder.set_property(
+                            "bitrate",
+                            if quality == Quality::Grid {
+                                self.settings.bitrate_kbps
+                            } else {
+                                self.settings.single_bitrate_kbps
+                            },
+                        );
+                    }
+                    Quality::Tune => {
+                        // At a few frames a second there's time to encode for quality: a fixed
+                        // low quantizer, so noise and fine edges come through as the camera saw
+                        // them, whatever the bitrate.  medium takes ~160 ms of one Orin Nano
+                        // core for a 1600x1200 frame of pure noise.
+                        encoder.set_property_from_str("speed-preset", "medium");
+                        encoder.set_property_from_str("pass", "qual");
+                        encoder.set_property("quantizer", self.settings.tune_quantizer);
+                    }
+                }
                 encoder.set_property("key-int-max", self.settings.keyframe_interval);
                 encoder.set_property("bframes", 0u32);
                 (
@@ -197,10 +247,14 @@ impl Pipeline {
                 encoder.set_property("lag-in-frames", 0i32);
                 encoder.set_property_from_str("end-usage", "cbr");
                 encoder.set_property("cpu-used", 8i32);
+                let kbps = match quality {
+                    Quality::Grid => self.settings.bitrate_kbps,
+                    Quality::Single => self.settings.single_bitrate_kbps,
+                    Quality::Tune => self.settings.tune_bitrate_kbps,
+                };
                 encoder.set_property(
                     "target-bitrate",
-                    i32::try_from(self.settings.bitrate_kbps.saturating_mul(1000))
-                        .unwrap_or(i32::MAX),
+                    i32::try_from(kbps.saturating_mul(1000)).unwrap_or(i32::MAX),
                 );
                 encoder.set_property(
                     "keyframe-max-dist",
@@ -229,6 +283,7 @@ impl Pipeline {
                 tee,
                 elements,
                 size,
+                quality,
             },
         );
         Ok(())
@@ -489,10 +544,11 @@ impl Pipeline {
                     payloader,
                     rtp_caps
                         .field("encoding-name", "H264")
-                        // Say what the encoder makes, Main at level 3.1, in the offer.  Without
-                        // it a browser assumes constrained baseline (RFC 6184), and may pick a
-                        // decoder that can't do CABAC.
-                        .field("profile-level-id", "4d001f")
+                        // Say what the encoder makes, Main at the level its size needs, in the
+                        // offer.  Without it a browser assumes constrained baseline (RFC 6184),
+                        // and may pick a decoder that can't do CABAC.  It has to be the level
+                        // x264 puts in the stream, or the payloader won't negotiate.
+                        .field("profile-level-id", h264_profile_level_id(encoder.size))
                         .field("packetization-mode", "1"),
                 )
             }
@@ -733,6 +789,15 @@ mod tests {
             sent.push(message);
         }
         sent
+    }
+
+    #[test]
+    fn h264_level_follows_the_size() {
+        assert_eq!(super::h264_profile_level_id((800, 600)), "4d001f");
+        assert_eq!(super::h264_profile_level_id((1280, 720)), "4d001f");
+        assert_eq!(super::h264_profile_level_id((1600, 1200)), "4d0028");
+        assert_eq!(super::h264_profile_level_id((1600, 1304)), "4d002a");
+        assert_eq!(super::h264_profile_level_id((2560, 1440)), "4d0032");
     }
 
     #[test]

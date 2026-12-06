@@ -9,7 +9,7 @@ use crate::frame;
 use crate::join::{Join, JoinOptions, Ready};
 use crate::overlay::Overlay;
 use crate::pipeline::{Pipeline, Session, Settings};
-use crate::signalling::ToBrowser;
+use crate::signalling::{Quality, ToBrowser};
 use crate::tag_box::{self, Intrinsics};
 
 /// Who a viewer is: one websocket session.
@@ -19,10 +19,12 @@ pub type ViewerId = u64;
 #[derive(Clone, Debug)]
 pub struct Options {
     pub settings: Settings,
-    /// Halve each side of the camera image before encoding.
+    /// Halve each side of the camera image before encoding, for a grid.
     pub half_size: bool,
     /// Send at most this many frames a second of each camera; the rest are skipped.
     pub max_fps: f64,
+    /// The same, while one camera is being tuned: quality over frame rate.
+    pub tune_max_fps: f64,
     /// How long a frame waits for its overlays, and when a detector counts as gone.
     pub join: JoinOptions,
     /// How long a session waits for all its cameras' first frames before starting with the
@@ -53,6 +55,8 @@ struct Camera {
 struct Viewer {
     /// The cameras it asked to watch, in the order it asked.
     wanted: Vec<u32>,
+    /// How it shows them.
+    quality: Quality,
     to_browser: UnboundedSender<ToBrowser>,
     session: Option<Session>,
     /// When it started waiting for its cameras' encoders.
@@ -99,17 +103,25 @@ impl Streamer {
     }
 
     fn watched(&self, camera: u32) -> bool {
-        self.viewers
-            .values()
-            .any(|viewer| viewer.wanted.contains(&camera))
+        self.quality(camera).is_some()
     }
 
-    /// Viewer `id` wants to watch `cameras`, replacing whatever it watched.  Its offer comes once
-    /// they have frames.
+    /// The best quality any viewer of `camera` wants, or `None` if nobody watches it.
+    fn quality(&self, camera: u32) -> Option<Quality> {
+        self.viewers
+            .values()
+            .filter(|viewer| viewer.wanted.contains(&camera))
+            .map(|viewer| viewer.quality)
+            .max()
+    }
+
+    /// Viewer `id` wants to watch `cameras`, shown at `quality`, replacing whatever it watched.
+    /// Its offer comes once they have frames.
     pub fn watch(
         &mut self,
         id: ViewerId,
         cameras: Vec<u32>,
+        quality: Quality,
         to_browser: UnboundedSender<ToBrowser>,
     ) -> anyhow::Result<()> {
         if let Some(missing) = cameras
@@ -123,6 +135,7 @@ impl Streamer {
             id,
             Viewer {
                 wanted: cameras,
+                quality,
                 to_browser,
                 session: None,
                 waiting_since_ns: None,
@@ -272,23 +285,34 @@ impl Streamer {
         capture_ns: i64,
         now_ns: i64,
     ) {
-        if !self.cameras.contains_key(&camera) || !self.watched(camera) {
+        if !self.cameras.contains_key(&camera) {
             return;
         }
-        let min_interval_ns = (1e9 / self.options.max_fps) as i64;
+        let Some(quality) = self.quality(camera) else {
+            return;
+        };
+        let max_fps = if quality == Quality::Tune {
+            self.options.tune_max_fps
+        } else {
+            self.options.max_fps
+        };
+        let min_interval_ns = (1e9 / max_fps) as i64;
         if let Some(last) = self.cameras[&camera].last_sent_ns {
             // A little slack, so a camera at exactly max_fps isn't halved by jitter.
             if capture_ns - last < min_interval_ns * 9 / 10 {
                 return;
             }
         }
-        let size = frame::stream_size(cols, rows, self.options.half_size);
+        let half = self.options.half_size && quality == Quality::Grid;
+        let size = frame::stream_size(cols, rows, half);
         if size.0 == 0 || size.1 == 0 {
             return;
         }
-        if self.pipeline.encoder_size(camera) != Some(size) {
-            // First frame, or the camera changed size: a new encoder, and new sessions for
-            // everyone watching it.
+        if self.pipeline.encoder_size(camera) != Some(size)
+            || self.pipeline.encoder_quality(camera) != Some(quality)
+        {
+            // First frame, the camera changed size, or someone wants it at another quality: a
+            // new encoder, and new sessions for everyone watching it.
             let ids: Vec<ViewerId> = self
                 .viewers
                 .iter()
@@ -306,15 +330,19 @@ impl Streamer {
                     viewer.waiting_since_ns = None;
                 }
             }
-            if let Err(error) = self.pipeline.start_encoder(camera, size) {
+            if let Err(error) = self.pipeline.start_encoder(camera, size, quality) {
                 log::error!("Couldn't start camera {camera}'s encoder: {error:#}");
                 return;
             }
-            log::info!("Encoding camera {camera} at {}x{}", size.0, size.1);
+            log::info!(
+                "Encoding camera {camera} at {}x{}, {quality:?} quality",
+                size.0,
+                size.1
+            );
         }
 
         let mut i420 = Vec::new();
-        frame::to_i420(gray, chroma, cols, rows, self.options.half_size, &mut i420);
+        frame::to_i420(gray, chroma, cols, rows, half, &mut i420);
         let state = self.cameras.get_mut(&camera).expect("Checked");
         state.scale = size.0 as f64 / cols as f64;
         state.last_sent_ns = Some(capture_ns);
