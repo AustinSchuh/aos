@@ -1,0 +1,295 @@
+#include "frc/vision/calibration/tuning.h"
+
+#include <cmath>
+#include <random>
+
+#include "gtest/gtest.h"
+#include "opencv2/aruco.hpp"
+#include "opencv2/imgproc.hpp"
+
+namespace frc::vision::tuning::testing {
+namespace {
+
+constexpr int kCols = 1600;
+constexpr int kRows = 1200;
+// Warm light: the sensor's red, green and blue see this much of white.
+constexpr std::array<double, 3> kLight = {0.85, 1.0, 0.45};
+// Raw values above black for a white (reflectance 1) surface, per unit light.
+constexpr double kScale = 600;
+constexpr double kTagWhite = 0.8;
+constexpr double kTagBlack = 0.04;
+// The sensor's colors overlap: what each of its channels sees of linear red,
+// green and blue light.
+constexpr std::array<std::array<double, 3>, 3> kSensor = {{
+    {0.78, 0.18, 0.04},
+    {0.12, 0.80, 0.08},
+    {0.02, 0.13, 0.85},
+}};
+
+// A scene in linear reflectance, drawn into, then seen as raw Bayer.
+struct Scene {
+  cv::Mat rgb{kRows, kCols, CV_32FC3, cv::Scalar(0.3, 0.3, 0.3)};
+
+  // A 36h11 tag `side` px across its black square, on a white square, its
+  // top left black corner at (x, y).
+  void Tag(int id, int x, int y, int side) {
+    const int margin = side / 3;
+    cv::rectangle(
+        rgb,
+        cv::Rect(x - margin, y - margin, side + 2 * margin, side + 2 * margin),
+        cv::Scalar::all(kTagWhite), cv::FILLED);
+#if CV_VERSION_MINOR >= 9
+    const cv::aruco::Dictionary dictionary =
+        cv::aruco::getPredefinedDictionary(cv::aruco::DICT_APRILTAG_36h11);
+    cv::Mat marker;
+    cv::aruco::generateImageMarker(dictionary, id, side, marker, 1);
+#else
+    const cv::Ptr<cv::aruco::Dictionary> dictionary =
+        cv::aruco::getPredefinedDictionary(cv::aruco::DICT_APRILTAG_36h11);
+    cv::Mat marker;
+    cv::aruco::drawMarker(dictionary, id, side, marker, 1);
+#endif
+    for (int r = 0; r < side; ++r) {
+      for (int c = 0; c < side; ++c) {
+        const float v = marker.at<uint8_t>(r, c) > 127 ? kTagWhite : kTagBlack;
+        rgb.at<cv::Vec3f>(y + r, x + c) = cv::Vec3f(v, v, v);
+      }
+    }
+  }
+
+  // The chart: 6 x 4 patches `patch` px across, with dark gaps, from (x, y).
+  void Chart(int x, int y, int patch) {
+    const int gap = patch / 5;
+    cv::rectangle(rgb,
+                  cv::Rect(x - gap, y - gap, 6 * (patch + gap) + gap,
+                           4 * (patch + gap) + gap),
+                  cv::Scalar::all(0.02), cv::FILLED);
+    for (int p = 0; p < 24; ++p) {
+      const auto &srgb = kColorChecker[p];
+      // Stored BGR.
+      const cv::Scalar color(SrgbDecode(srgb[2] / 255.0),
+                             SrgbDecode(srgb[1] / 255.0),
+                             SrgbDecode(srgb[0] / 255.0));
+      cv::rectangle(rgb,
+                    cv::Rect(x + (p % 6) * (patch + gap),
+                             y + (p / 6) * (patch + gap), patch, patch),
+                    color, cv::FILLED);
+    }
+  }
+
+  // The raw image: light, the sensor's mixing, gain, black 42, a little
+  // noise, clipped at 1023.
+  std::vector<uint8_t> Raw(double gain) const {
+    std::mt19937 random(1);
+    std::normal_distribution<double> noise(0, 0.8);
+    std::vector<uint8_t> data(2 * kCols * kRows);
+    for (int y = 0; y < kRows; ++y) {
+      for (int x = 0; x < kCols; ++x) {
+        const cv::Vec3f bgr = rgb.at<cv::Vec3f>(y, x);
+        const std::array<double, 3> light = {
+            bgr[2] * kLight[0], bgr[1] * kLight[1], bgr[0] * kLight[2]};
+        const int channel = (y & 1) * 2 + (x & 1);
+        const int c = channel == kR ? 0 : channel == kB ? 2 : 1;
+        const double seen = kSensor[c][0] * light[0] +
+                            kSensor[c][1] * light[1] + kSensor[c][2] * light[2];
+        const int value = static_cast<int>(std::clamp(
+            std::lround(kDefaultBlack + kScale * gain * seen + noise(random)),
+            0L, 1023L));
+        data[2 * (y * kCols + x)] = value >> 2;
+        data[2 * (y * kCols + x) + 1] = value & 3;
+      }
+    }
+    return data;
+  }
+};
+
+// What a neutral of reflectance `r` reads in each channel, above black.
+std::array<double, 3> Neutral(double r, double gain) {
+  std::array<double, 3> out;
+  for (int c = 0; c < 3; ++c) {
+    out[c] = 0;
+    for (int i = 0; i < 3; ++i) out[c] += kSensor[c][i] * kLight[i];
+    out[c] *= kScale * gain * r;
+  }
+  return out;
+}
+
+class TuningTest : public ::testing::Test {
+ protected:
+  TuningTest() {
+    scene_.Tag(3, 200, 200, 160);
+    scene_.Tag(7, 1200, 300, 120);
+    scene_.Chart(500, 650, 90);
+    raw_ = scene_.Raw(1.0);
+  }
+
+  Bayer bayer() const { return Bayer{raw_.data(), kCols, kRows}; }
+
+  std::vector<TagMeasurement> MeasuredTags() const {
+    std::vector<TagMeasurement> out;
+    for (const Tag &tag :
+         FindTags(HalfGray(bayer(), kDefaultBlack, 600), 2.0)) {
+      out.push_back(MeasureTag(bayer(), tag));
+    }
+    return out;
+  }
+
+  Scene scene_;
+  std::vector<uint8_t> raw_;
+};
+
+TEST_F(TuningTest, FindsTags) {
+  std::vector<Tag> tags = FindTags(HalfGray(bayer(), kDefaultBlack, 600), 2.0);
+  ASSERT_EQ(tags.size(), 2u);
+  std::sort(tags.begin(), tags.end(),
+            [](const Tag &a, const Tag &b) { return a.id < b.id; });
+  EXPECT_EQ(tags[0].id, 3);
+  EXPECT_EQ(tags[1].id, 7);
+  // The black square's corners, to a pixel, found at half size.
+  EXPECT_NEAR(tags[0].corners[0].x, 199.5, 1.0);
+  EXPECT_NEAR(tags[0].corners[0].y, 199.5, 1.0);
+  EXPECT_NEAR(tags[0].corners[2].x, 359.5, 1.0);
+  EXPECT_NEAR(tags[0].corners[2].y, 359.5, 1.0);
+}
+
+// The white ring and black border read what the light and sensor make them,
+// per channel.
+TEST_F(TuningTest, MeasuresTags) {
+  const std::vector<TagMeasurement> tags = MeasuredTags();
+  ASSERT_EQ(tags.size(), 2u);
+  const std::array<double, 3> white = Neutral(kTagWhite, 1.0);
+  const std::array<double, 3> black = Neutral(kTagBlack, 1.0);
+  for (const TagMeasurement &tag : tags) {
+    EXPECT_NEAR(tag.white[kR].mean - kDefaultBlack, white[0], 1.0);
+    EXPECT_NEAR(tag.white[kGr].mean - kDefaultBlack, white[1], 1.0);
+    EXPECT_NEAR(tag.white[kGb].mean - kDefaultBlack, white[1], 1.0);
+    EXPECT_NEAR(tag.white[kB].mean - kDefaultBlack, white[2], 1.0);
+    EXPECT_NEAR(tag.black[kGr].mean - kDefaultBlack, black[1], 1.0);
+    EXPECT_EQ(tag.white[kGr].saturated, 0);
+    EXPECT_GT(tag.white[kGr].count, 500u);
+  }
+}
+
+// White balance makes the tags' white neutral: 64 * green / that channel.
+TEST_F(TuningTest, SolvesWhiteBalance) {
+  const std::optional<std::array<int, 3>> wb =
+      SolveWhiteBalance(MeasuredTags(), kDefaultBlack);
+  ASSERT_TRUE(wb.has_value());
+  const std::array<double, 3> white = Neutral(kTagWhite, 1.0);
+  EXPECT_EQ((*wb)[1], 64);
+  EXPECT_NEAR((*wb)[0], 64 * white[1] / white[0], 1.0);
+  EXPECT_NEAR((*wb)[2], 64 * white[1] / white[2], 1.0);
+}
+
+// The most gain keeps the brightest channel's tag white at 70%.
+TEST_F(TuningTest, MostGain) {
+  const std::vector<TagMeasurement> tags = MeasuredTags();
+  const std::optional<int> code = MostGainCode(tags, kDefaultBlack, 1.0, 0.7);
+  ASSERT_TRUE(code.has_value());
+  const double gain = AnalogGainOfCode(*code);
+  EXPECT_LE(TagWhiteFraction(tags, kDefaultBlack, 1.0, gain), 0.7);
+  // And the next step up is over.
+  double next = 100;
+  for (int c = 0; c < 64; ++c) {
+    if (AnalogGainOfCode(c) > gain) next = std::min(next, AnalogGainOfCode(c));
+  }
+  EXPECT_GT(TagWhiteFraction(tags, kDefaultBlack, 1.0, next), 0.7);
+
+  // Measured at that gain, the prediction holds.
+  const std::vector<uint8_t> raw = scene_.Raw(gain);
+  std::vector<TagMeasurement> at_gain;
+  for (const TagMeasurement &tag : tags) {
+    at_gain.push_back(MeasureTag(Bayer{raw.data(), kCols, kRows}, tag.tag));
+  }
+  EXPECT_NEAR(TagWhiteFraction(at_gain, kDefaultBlack, gain, gain),
+              TagWhiteFraction(tags, kDefaultBlack, 1.0, gain), 0.01);
+}
+
+TEST(AnalogGainTest, Codes) {
+  EXPECT_EQ(AnalogGainOfCode(0x00), 1.0);
+  EXPECT_EQ(AnalogGainOfCode(0x10), 2.0);
+  EXPECT_EQ(AnalogGainOfCode(0x20), 4.0);
+  EXPECT_NEAR(AnalogGainOfCode(0x3f), 8 * 1.822, 1e-9);
+  EXPECT_EQ(AnalogGainCodeOf(4.0), 0x20);
+  EXPECT_EQ(AnalogGainCodeOf(2.9), 0x1a);
+}
+
+// The white level puts the brightest tag's white at 205 out of 255.
+TEST_F(TuningTest, SolvesWhiteLevel) {
+  const std::vector<TagMeasurement> tags = MeasuredTags();
+  const std::array<int, 3> wb = *SolveWhiteBalance(tags, kDefaultBlack);
+  const std::optional<double> level =
+      SolveWhiteLevel(tags, kDefaultBlack, wb, 205);
+  ASSERT_TRUE(level.has_value());
+  const double green = Neutral(kTagWhite, 1.0)[1];
+  EXPECT_NEAR(255 * SrgbEncode(green / *level), 205, 1.0);
+}
+
+// The color matrix undoes the sensor's mixing, so the chart comes out as its
+// reference.
+TEST_F(TuningTest, FitsColorMatrix) {
+  std::vector<std::array<double, 3>> camera, reference;
+  std::vector<double> weights;
+  for (int p = 0; p < 24; ++p) {
+    std::array<double, 3> linear;
+    for (int c = 0; c < 3; ++c)
+      linear[c] = SrgbDecode(kColorChecker[p][c] / 255.0);
+    // White balanced: light divided back out, the sensor's mixing left in.
+    std::array<double, 3> seen{};
+    for (int c = 0; c < 3; ++c) {
+      for (int i = 0; i < 3; ++i) seen[c] += kSensor[c][i] * linear[i];
+    }
+    camera.push_back(seen);
+    reference.push_back(linear);
+    weights.push_back(p >= 18 ? 4 : 1);
+  }
+  const ColorMatrix m = FitColorMatrix(camera, reference, weights);
+  const cv::Matx33d sensor(kSensor[0][0], kSensor[0][1], kSensor[0][2],
+                           kSensor[1][0], kSensor[1][1], kSensor[1][2],
+                           kSensor[2][0], kSensor[2][1], kSensor[2][2]);
+  const cv::Matx33d expected = sensor.inv();
+  for (int i = 0; i < 3; ++i) {
+    for (int j = 0; j < 3; ++j) EXPECT_NEAR(m[i][j], expected(i, j), 1e-6);
+  }
+}
+
+TEST_F(TuningTest, FindsAndMeasuresTheChart) {
+  const std::array<double, 3> white = Neutral(kTagWhite, 1.0);
+  const std::array<int, 3> wb = {
+      static_cast<int>(std::lround(64 * white[1] / white[0])), 64,
+      static_cast<int>(std::lround(64 * white[1] / white[2]))};
+  const cv::Mat color = HalfColor(bayer(), kDefaultBlack, 650, wb);
+  const std::optional<Chart> chart = FindChart(color, 2.0);
+  ASSERT_TRUE(chart.has_value());
+  // Patch 0's middle, and the white patch's.
+  const auto middle = [&](int p) {
+    cv::Point2f m(0, 0);
+    for (const cv::Point2f &c : chart->patches[p]) m += c;
+    return m * 0.25f;
+  };
+  // To within a seventh of the patches' spacing: the detector's outline takes
+  // in some of the chart's border, and patches are measured over their middle
+  // 40%, which stays inside them.
+  const int pitch = 90 + 18;
+  EXPECT_NEAR(middle(0).x, 500 + 45, pitch / 7.0);
+  EXPECT_NEAR(middle(0).y, 650 + 45, pitch / 7.0);
+  EXPECT_NEAR(middle(18).x, 500 + 45, pitch / 7.0);
+  EXPECT_NEAR(middle(18).y, 650 + 3 * pitch + 45, pitch / 7.0);
+  // The white patch reads what the sensor sees of the reference white.
+  const std::vector<std::array<double, 3>> patches =
+      MeasurePatches(bayer(), *chart, kDefaultBlack);
+  ASSERT_EQ(patches.size(), 24u);
+  const std::array<double, 3> chart_white =
+      Neutral(SrgbDecode(243 / 255.0), 1.0);
+  EXPECT_NEAR(patches[18][1], chart_white[1], 2.0);
+  EXPECT_NEAR(patches[18][2], chart_white[2], 2.0);
+}
+
+TEST(DeltaETest, Differences) {
+  EXPECT_NEAR(DeltaE({128, 128, 128}, {128, 128, 128}), 0, 1e-9);
+  // White against black is the whole lightness range.
+  EXPECT_NEAR(DeltaE({255, 255, 255}, {0, 0, 0}), 100, 0.1);
+}
+
+}  // namespace
+}  // namespace frc::vision::tuning::testing

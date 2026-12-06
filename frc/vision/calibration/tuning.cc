@@ -1,0 +1,432 @@
+#include "frc/vision/calibration/tuning.h"
+
+#include "frc/vision/camera/kayeton_camera.h"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+
+#include "absl/log/absl_check.h"
+#include "opencv2/aruco.hpp"
+#include "opencv2/imgproc.hpp"
+#include "opencv2/mcc.hpp"
+
+namespace frc::vision::tuning {
+namespace {
+
+// The fine steps within each of the analog gain's octaves, as measured on the
+// AR0234 (see KayetonCamera::kFineAnalogGains).
+// The camera's own table, as measured.
+constexpr const std::array<double, 16> &kFineGains =
+    KayetonCamera::kFineAnalogGains;
+
+// Each 2x2 block's channels, above black.
+struct Block {
+  double r, g, b;
+};
+
+Block BlockAt(const Bayer &bayer, int x, int y, double black) {
+  return Block{
+      .r = bayer.At(2 * x + 1, 2 * y) - black,
+      .g = 0.5 * (bayer.At(2 * x, 2 * y) + bayer.At(2 * x + 1, 2 * y + 1)) -
+           black,
+      .b = bayer.At(2 * x, 2 * y + 1) - black,
+  };
+}
+
+// `corners` scaled by `factor` about their mean.
+std::vector<cv::Point2f> Scaled(const std::array<cv::Point2f, 4> &corners,
+                                double factor) {
+  cv::Point2f middle(0, 0);
+  for (const cv::Point2f &c : corners) middle += c;
+  middle *= 0.25f;
+  std::vector<cv::Point2f> out;
+  for (const cv::Point2f &c : corners) {
+    out.push_back(middle + (c - middle) * static_cast<float>(factor));
+  }
+  return out;
+}
+
+bool Inside(const std::vector<cv::Point2f> &polygon, cv::Point2f p) {
+  return cv::pointPolygonTest(polygon, p, false) >= 0;
+}
+
+void Finish(ChannelStats *stats) {
+  if (stats->count == 0) return;
+  uint64_t sum = 0, saturated = 0, seen = 0;
+  for (int v = 0; v < kLevels; ++v) {
+    sum += static_cast<uint64_t>(v) * stats->histogram[v];
+    if (v >= kSaturated) saturated += stats->histogram[v];
+  }
+  stats->mean = static_cast<double>(sum) / stats->count;
+  stats->saturated = static_cast<double>(saturated) / stats->count;
+  const uint64_t target = static_cast<uint64_t>(
+      std::ceil(0.999 * static_cast<double>(stats->count)));
+  for (int v = 0; v < kLevels; ++v) {
+    seen += stats->histogram[v];
+    if (seen >= target) {
+      stats->p999 = v;
+      break;
+    }
+  }
+}
+
+// Red, green (the mean of Gr and Gb) and blue of channel stats, above black.
+std::array<double, 3> Rgb(const std::array<ChannelStats, 4> &stats,
+                          double black) {
+  return {stats[kR].mean - black,
+          0.5 * (stats[kGr].mean + stats[kGb].mean) - black,
+          stats[kB].mean - black};
+}
+
+}  // namespace
+
+cv::Mat HalfGray(const Bayer &bayer, double black, double white) {
+  cv::Mat gray(bayer.rows / 2, bayer.cols / 2, CV_8UC1);
+  for (int y = 0; y < gray.rows; ++y) {
+    for (int x = 0; x < gray.cols; ++x) {
+      const Block block = BlockAt(bayer, x, y, black);
+      const double v =
+          std::clamp((block.r + 2 * block.g + block.b) / 4 / white, 0.0, 1.0);
+      gray.at<uint8_t>(y, x) =
+          static_cast<uint8_t>(std::lround(255 * std::sqrt(v)));
+    }
+  }
+  return gray;
+}
+
+cv::Mat HalfColor(const Bayer &bayer, double black, double white,
+                  const std::array<int, 3> &white_balance) {
+  cv::Mat bgr(bayer.rows / 2, bayer.cols / 2, CV_8UC3);
+  for (int y = 0; y < bgr.rows; ++y) {
+    for (int x = 0; x < bgr.cols; ++x) {
+      const Block block = BlockAt(bayer, x, y, black);
+      const auto encode = [&](double v, int gain) {
+        return static_cast<uint8_t>(std::lround(
+            255 * SrgbEncode(std::clamp(v * gain / 64.0 / white, 0.0, 1.0))));
+      };
+      bgr.at<cv::Vec3b>(y, x) = cv::Vec3b(encode(block.b, white_balance[2]),
+                                          encode(block.g, white_balance[1]),
+                                          encode(block.r, white_balance[0]));
+    }
+  }
+  return bgr;
+}
+
+std::vector<Tag> FindTags(const cv::Mat &gray, double scale) {
+#if CV_VERSION_MINOR >= 9
+  const cv::Ptr<cv::aruco::Dictionary> dictionary =
+      cv::makePtr<cv::aruco::Dictionary>(
+          cv::aruco::getPredefinedDictionary(cv::aruco::DICT_APRILTAG_36h11));
+#else
+  const cv::Ptr<cv::aruco::Dictionary> dictionary =
+      cv::aruco::getPredefinedDictionary(cv::aruco::DICT_APRILTAG_36h11);
+#endif
+  cv::Ptr<cv::aruco::DetectorParameters> parameters =
+      cv::makePtr<cv::aruco::DetectorParameters>();
+  parameters->cornerRefinementMethod = cv::aruco::CORNER_REFINE_APRILTAG;
+  std::vector<int> ids;
+  std::vector<std::vector<cv::Point2f>> corners;
+  cv::aruco::detectMarkers(gray, dictionary, corners, ids, parameters);
+  std::vector<Tag> tags;
+  for (size_t i = 0; i < ids.size(); ++i) {
+    Tag tag;
+    tag.id = ids[i];
+    for (int k = 0; k < 4; ++k) {
+      // Half size pixel centers are at 2x + 0.5 in full size ones.
+      tag.corners[k] = corners[i][k] * static_cast<float>(scale) +
+                       cv::Point2f(0.5f * (scale - 1), 0.5f * (scale - 1));
+    }
+    tags.push_back(tag);
+  }
+  return tags;
+}
+
+TagMeasurement MeasureTag(const Bayer &bayer, const Tag &tag) {
+  TagMeasurement m;
+  m.tag = tag;
+  for (int k = 0; k < 4; ++k) {
+    m.side_px += cv::norm(tag.corners[k] - tag.corners[(k + 1) % 4]) / 4;
+  }
+  const std::vector<cv::Point2f> ring_in = Scaled(tag.corners, 1.06);
+  const std::vector<cv::Point2f> ring_out = Scaled(tag.corners, 1.18);
+  // A 36h11 tag's black border is its outer eighth each side (0.75x to 1x
+  // of the outline); its middle, clear of the edges either side.
+  const std::vector<cv::Point2f> black_out = Scaled(tag.corners, 0.94);
+  const std::vector<cv::Point2f> black_in = Scaled(tag.corners, 0.78);
+  const cv::Rect box =
+      cv::boundingRect(ring_out) & cv::Rect(0, 0, bayer.cols, bayer.rows);
+  for (int y = box.y; y < box.y + box.height; ++y) {
+    for (int x = box.x; x < box.x + box.width; ++x) {
+      const cv::Point2f p(x, y);
+      const int channel = (y & 1) * 2 + (x & 1);
+      ChannelStats *stats = nullptr;
+      if (Inside(ring_out, p) && !Inside(ring_in, p)) {
+        stats = &m.white[channel];
+      } else if (Inside(black_out, p) && !Inside(black_in, p)) {
+        stats = &m.black[channel];
+      }
+      if (stats == nullptr) continue;
+      ++stats->histogram[bayer.At(x, y)];
+      ++stats->count;
+    }
+  }
+  for (ChannelStats &stats : m.white) Finish(&stats);
+  for (ChannelStats &stats : m.black) Finish(&stats);
+  return m;
+}
+
+double AnalogGainOfCode(int code) {
+  ABSL_CHECK(code >= 0 && code < 64) << code;
+  return (1 << (code >> 4)) * kFineGains[code & 15];
+}
+
+int AnalogGainCodeOf(double gain) {
+  int best = 0;
+  for (int code = 0; code < 64; ++code) {
+    if (std::abs(AnalogGainOfCode(code) - gain) <
+        std::abs(AnalogGainOfCode(best) - gain)) {
+      best = code;
+    }
+  }
+  return best;
+}
+
+double TagWhiteFraction(const std::vector<TagMeasurement> &tags, double black,
+                        double measured_gain, double gain) {
+  double most = 0;
+  for (const TagMeasurement &tag : tags) {
+    for (int c = 0; c < 4; ++c) {
+      const double above = (tag.white[c].p999 - black) * gain / measured_gain;
+      most = std::max(most, above / (kSaturated - black));
+    }
+  }
+  return std::min(most, 1.0);
+}
+
+std::optional<int> MostGainCode(const std::vector<TagMeasurement> &tags,
+                                double black, double measured_gain,
+                                double target) {
+  if (tags.empty()) return std::nullopt;
+  int best = 0;
+  for (int code = 0; code < 64; ++code) {
+    // The codes aren't all increasing (two fine steps are both 1.0).
+    if (TagWhiteFraction(tags, black, measured_gain, AnalogGainOfCode(code)) <=
+            target &&
+        AnalogGainOfCode(code) >= AnalogGainOfCode(best)) {
+      best = code;
+    }
+  }
+  return best;
+}
+
+std::optional<std::array<int, 3>> SolveWhiteBalance(
+    const std::vector<TagMeasurement> &tags, double black) {
+  // Fit red = k_r * green over the tags, pixel weighted: k_r = sum(w g r) /
+  // sum(w r r).
+  double num_r = 0, den_r = 0, num_b = 0, den_b = 0;
+  for (const TagMeasurement &tag : tags) {
+    const bool clipped =
+        std::any_of(tag.white.begin(), tag.white.end(),
+                    [](const ChannelStats &s) { return s.saturated > 0.05; });
+    if (clipped || tag.white[kGr].count == 0) continue;
+    const std::array<double, 3> rgb = Rgb(tag.white, black);
+    if (rgb[0] <= 0 || rgb[1] <= 0 || rgb[2] <= 0) continue;
+    const double w = static_cast<double>(tag.white[kGr].count);
+    num_r += w * rgb[1] * rgb[0];
+    den_r += w * rgb[0] * rgb[0];
+    num_b += w * rgb[1] * rgb[2];
+    den_b += w * rgb[2] * rgb[2];
+  }
+  if (den_r <= 0 || den_b <= 0) return std::nullopt;
+  const auto code = [](double gain) {
+    return static_cast<int>(std::clamp(std::lround(64 * gain), 1L, 511L));
+  };
+  return std::array<int, 3>{code(num_r / den_r), 64, code(num_b / den_b)};
+}
+
+std::optional<double> SolveWhiteLevel(const std::vector<TagMeasurement> &tags,
+                                      double black,
+                                      const std::array<int, 3> &white_balance,
+                                      double target_out) {
+  double brightest = 0;
+  for (const TagMeasurement &tag : tags) {
+    const std::array<double, 3> rgb = Rgb(tag.white, black);
+    for (int c = 0; c < 3; ++c) {
+      brightest = std::max(brightest, rgb[c] * white_balance[c] / 64.0);
+    }
+  }
+  if (brightest <= 0) return std::nullopt;
+  return brightest / SrgbDecode(target_out / 255.0);
+}
+
+double SrgbEncode(double linear) {
+  linear = std::clamp(linear, 0.0, 1.0);
+  return linear <= 0.0031308 ? 12.92 * linear
+                             : 1.055 * std::pow(linear, 1 / 2.4) - 0.055;
+}
+
+double SrgbDecode(double encoded) {
+  encoded = std::clamp(encoded, 0.0, 1.0);
+  return encoded <= 0.04045 ? encoded / 12.92
+                            : std::pow((encoded + 0.055) / 1.055, 2.4);
+}
+
+const std::array<std::array<uint8_t, 3>, 24> kColorChecker = {{
+    {115, 82, 68},   {194, 150, 130}, {98, 122, 157},  {87, 108, 67},
+    {133, 128, 177}, {103, 189, 170}, {214, 126, 44},  {80, 91, 166},
+    {193, 90, 99},   {94, 60, 108},   {157, 188, 64},  {224, 163, 46},
+    {56, 61, 150},   {70, 148, 73},   {175, 54, 60},   {231, 199, 31},
+    {187, 86, 149},  {8, 133, 161},   {243, 243, 242}, {200, 200, 200},
+    {160, 160, 160}, {122, 122, 121}, {85, 85, 85},    {52, 52, 52},
+}};
+
+ColorMatrix FitColorMatrix(const std::vector<std::array<double, 3>> &camera,
+                           const std::vector<std::array<double, 3>> &reference,
+                           const std::vector<double> &weights) {
+  ABSL_CHECK_EQ(camera.size(), reference.size());
+  ABSL_CHECK_EQ(camera.size(), weights.size());
+  // Each output row independently: minimize sum w (m . x - ref)^2.
+  cv::Matx33d a = cv::Matx33d::zeros();
+  for (size_t k = 0; k < camera.size(); ++k) {
+    for (int i = 0; i < 3; ++i) {
+      for (int j = 0; j < 3; ++j) {
+        a(i, j) += weights[k] * camera[k][i] * camera[k][j];
+      }
+    }
+  }
+  const cv::Matx33d inverse = a.inv(cv::DECOMP_SVD);
+  ColorMatrix m{};
+  for (int row = 0; row < 3; ++row) {
+    cv::Vec3d b(0, 0, 0);
+    for (size_t k = 0; k < camera.size(); ++k) {
+      for (int i = 0; i < 3; ++i) {
+        b[i] += weights[k] * camera[k][i] * reference[k][row];
+      }
+    }
+    const cv::Vec3d solved = inverse * b;
+    for (int i = 0; i < 3; ++i) m[row][i] = solved[i];
+  }
+  return m;
+}
+
+std::optional<Chart> FindChart(const cv::Mat &bgr, double scale) {
+  cv::Ptr<cv::mcc::CCheckerDetector> detector =
+      cv::mcc::CCheckerDetector::create();
+  if (!detector->process(bgr, cv::mcc::TYPECHART::MCC24, 1)) {
+    return std::nullopt;
+  }
+  const std::vector<cv::Ptr<cv::mcc::CChecker>> checkers =
+      detector->getListColorChecker();
+  if (checkers.empty()) return std::nullopt;
+  // The chart's corners; its 6 x 4 patches are laid out between them.  Not
+  // every OpenCV says which corner is which, so try each way round and keep
+  // the one whose bottom row is a gray scale, white to black.
+  const std::vector<cv::Point2f> box = checkers[0]->getBox();
+  if (box.size() != 4) return std::nullopt;
+  std::optional<Chart> best;
+  double best_score = std::numeric_limits<double>::infinity();
+  for (int turn = 0; turn < 4; ++turn) {
+    for (bool flip : {false, true}) {
+      std::vector<cv::Point2f> corners(4);
+      for (int k = 0; k < 4; ++k) {
+        const int index = flip ? (turn + 4 - k) % 4 : (turn + k) % 4;
+        corners[k] = box[index];
+      }
+      const cv::Matx33d h = cv::getPerspectiveTransform(
+          std::vector<cv::Point2f>{{0, 0}, {6, 0}, {6, 4}, {0, 4}}, corners);
+      const auto at = [&](double u, double v) {
+        const cv::Vec3d p = h * cv::Vec3d(u, v, 1);
+        return cv::Point2f(p[0] / p[2], p[1] / p[2]);
+      };
+      Chart chart;
+      std::array<cv::Vec3d, 24> colors;
+      for (int p = 0; p < 24; ++p) {
+        const double u = p % 6, v = p / 6;
+        // Each patch is most of its cell.
+        chart.patches[p] = {at(u + 0.15, v + 0.15), at(u + 0.85, v + 0.15),
+                            at(u + 0.85, v + 0.85), at(u + 0.15, v + 0.85)};
+        const cv::Point2f middle = at(u + 0.5, v + 0.5);
+        const cv::Rect window =
+            cv::Rect(cv::Point(middle) - cv::Point(2, 2), cv::Size(5, 5)) &
+            cv::Rect(0, 0, bgr.cols, bgr.rows);
+        if (window.empty()) {
+          colors[p] = cv::Vec3d(0, 0, 0);
+          continue;
+        }
+        const cv::Scalar mean = cv::mean(bgr(window));
+        colors[p] = cv::Vec3d(mean[0], mean[1], mean[2]);
+      }
+      // A gray scale: each of the last row's patches gray, and darker than
+      // the one before.
+      double score = 0;
+      for (int p = 18; p < 24; ++p) {
+        const cv::Vec3d c = colors[p];
+        const double gray = (c[0] + c[1] + c[2]) / 3;
+        score += std::abs(c[0] - gray) + std::abs(c[1] - gray) +
+                 std::abs(c[2] - gray);
+        if (p > 18) {
+          const cv::Vec3d last = colors[p - 1];
+          const double last_gray = (last[0] + last[1] + last[2]) / 3;
+          score += std::max(0.0, gray - last_gray + 5) * 4;
+        }
+      }
+      if (score < best_score) {
+        best_score = score;
+        for (auto &patch : chart.patches) {
+          for (cv::Point2f &c : patch) {
+            c = c * static_cast<float>(scale) +
+                cv::Point2f(0.5f * (scale - 1), 0.5f * (scale - 1));
+          }
+        }
+        best = chart;
+      }
+    }
+  }
+  return best;
+}
+
+std::vector<std::array<double, 3>> MeasurePatches(const Bayer &bayer,
+                                                  const Chart &chart,
+                                                  double black) {
+  std::vector<std::array<double, 3>> out;
+  for (const std::array<cv::Point2f, 4> &patch : chart.patches) {
+    const std::vector<cv::Point2f> middle = Scaled(patch, 0.4);
+    const cv::Rect box =
+        cv::boundingRect(middle) & cv::Rect(0, 0, bayer.cols, bayer.rows);
+    std::array<double, 4> sum{};
+    std::array<int, 4> count{};
+    for (int y = box.y; y < box.y + box.height; ++y) {
+      for (int x = box.x; x < box.x + box.width; ++x) {
+        if (!Inside(middle, cv::Point2f(x, y))) continue;
+        const int channel = (y & 1) * 2 + (x & 1);
+        sum[channel] += bayer.At(x, y);
+        ++count[channel];
+      }
+    }
+    const auto mean = [&](int c) {
+      return count[c] == 0 ? 0.0 : sum[c] / count[c] - black;
+    };
+    out.push_back({mean(kR), 0.5 * (mean(kGr) + mean(kGb)), mean(kB)});
+  }
+  return out;
+}
+
+double DeltaE(const std::array<double, 3> &a, const std::array<double, 3> &b) {
+  const auto lab = [](const std::array<double, 3> &rgb) {
+    const double r = SrgbDecode(rgb[0] / 255), g = SrgbDecode(rgb[1] / 255),
+                 bl = SrgbDecode(rgb[2] / 255);
+    const double x = (0.4124 * r + 0.3576 * g + 0.1805 * bl) / 0.95047;
+    const double y = 0.2126 * r + 0.7152 * g + 0.0722 * bl;
+    const double z = (0.0193 * r + 0.1192 * g + 0.9505 * bl) / 1.08883;
+    const auto f = [](double t) {
+      return t > 0.008856 ? std::cbrt(t) : 7.787 * t + 16.0 / 116;
+    };
+    return std::array<double, 3>{116 * f(y) - 16, 500 * (f(x) - f(y)),
+                                 200 * (f(y) - f(z))};
+  };
+  const std::array<double, 3> p = lab(a), q = lab(b);
+  return std::hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+}
+
+}  // namespace frc::vision::tuning

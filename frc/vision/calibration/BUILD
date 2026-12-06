@@ -71,6 +71,32 @@ cc_test(
     ],
 )
 
+# What the Tune tab measures and solves from a camera's raw Bayer images; see
+# tuning.h.
+cc_library(
+    name = "tuning",
+    srcs = ["tuning.cc"],
+    hdrs = ["tuning.h"],
+    target_compatible_with = ["@platforms//os:linux"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//frc/vision/camera:kayeton_camera",
+        "//third_party:opencv",
+        "@com_google_absl//absl/log:absl_check",
+    ],
+)
+
+cc_test(
+    name = "tuning_test",
+    srcs = ["tuning_test.cc"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":tuning",
+        "//aos/testing:googletest",
+        "//third_party:opencv",
+    ],
+)
+
 cc_library(
     name = "focus_target",
     srcs = ["focus_target.cc"],
