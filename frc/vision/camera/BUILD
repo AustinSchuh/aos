@@ -63,6 +63,28 @@ cc_library(
     ],
 )
 
+# Inspects and sets a KAYETON camera's vendor settings, measures its raw
+# sensor levels for tuning, and stores its intrinsics on it.
+cc_binary(
+    name = "kayeton_camera_cli",
+    srcs = ["kayeton_camera_cli.cc"],
+    target_compatible_with = ["@platforms//os:linux"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":kayeton_camera",
+        ":stored_intrinsics",
+        "//aos:init",
+        "//aos:json_to_flatbuffer",
+        "//aos/scoped:scoped_fd",
+        "//aos/util:status",
+        "//frc/vision:calibration_fbs",
+        "@com_google_absl//absl/flags:flag",
+        "@com_google_absl//absl/log:absl_check",
+        "@com_google_absl//absl/log:absl_log",
+        "@com_google_absl//absl/strings",
+    ],
+)
+
 # A camera's intrinsics, stored in a KAYETON camera's flash.
 cc_library(
     name = "stored_intrinsics",
