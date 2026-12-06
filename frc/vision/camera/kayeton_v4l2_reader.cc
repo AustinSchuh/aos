@@ -122,19 +122,18 @@ void KayetonV4L2Reader::SetFormat(bool raw) {
     setfps.parm.capture.timeperframe.denominator =
         stream_settings_->frame_period()->denominator();
   } else {
-    ABSL_LOG(INFO) << "No frame_period set; using 60 fps.";
+    ABSL_VLOG(1) << "No frame_period set; using 60 fps.";
     setfps.parm.capture.timeperframe.numerator = 1;
     setfps.parm.capture.timeperframe.denominator = 60;
   }
   ABSL_PCHECK(Ioctl(VIDIOC_S_PARM, &setfps) == 0);
-  ABSL_LOG(INFO) << (raw ? "Raw" : "Processed") << " at "
-                 << setfps.parm.capture.timeperframe.numerator << "/"
-                 << setfps.parm.capture.timeperframe.denominator
-                 << " s a frame";
+  ABSL_VLOG(1) << (raw ? "Raw" : "Processed") << " at "
+               << setfps.parm.capture.timeperframe.numerator << "/"
+               << setfps.parm.capture.timeperframe.denominator << " s a frame";
 }
 
 void KayetonV4L2Reader::SetRaw(bool raw) {
-  ABSL_LOG(INFO) << (raw ? "Switching to raw" : "Switching back from raw");
+  ABSL_VLOG(1) << (raw ? "Switching to raw" : "Switching back from raw");
   const auto change = [this, raw]() {
     aos::CheckExpected(
         kayeton_->SetVideoType(raw ? KayetonCamera::VideoType::kRaw
@@ -168,6 +167,7 @@ void KayetonV4L2Reader::OnImageReady() {
   // ReadLatestImage to requeue.
   if (ApplyPendingSettings(aos::monotonic_clock::time_point(
           std::chrono::nanoseconds(LatestImage().monotonic_timestamp_ns())))) {
+    ++frames_dropped_;
     return;
   }
   SendLatestImage();
@@ -176,10 +176,14 @@ void KayetonV4L2Reader::OnImageReady() {
 void KayetonV4L2Reader::SetExposure(size_t duration) {
   if (duration == 0) {
     UseAutoExposure();
+    // That hands the shutter and gain to the ISP.
+    applied_shutter_us_.reset();
+    sensor_gains_pending_ = true;
     return;
   }
   EnsureManualExposure();
   aos::CheckExpected(kayeton_->SetSensorShutterUs(duration * 100));
+  applied_shutter_us_ = duration * 100;
 }
 
 void KayetonV4L2Reader::SetGain(size_t gain) {
@@ -187,9 +191,9 @@ void KayetonV4L2Reader::SetGain(size_t gain) {
       aos::CheckExpected(kayeton_->SensorGain());
   const uint32_t clamped = std::clamp<size_t>(gain, range.min, range.max);
   if (clamped != gain) {
-    ABSL_LOG(INFO) << "Clamping gain " << gain << " to " << clamped
-                   << ", the camera supports " << range.min << " to "
-                   << range.max;
+    ABSL_VLOG(1) << "Clamping gain " << gain << " to " << clamped
+                 << ", the camera supports " << range.min << " to "
+                 << range.max;
   }
   aos::CheckExpected(kayeton_->SetSensorGain(clamped));
   gain_ = clamped;
@@ -214,12 +218,13 @@ void KayetonV4L2Reader::EnsureManualExposure() {
       aos::CheckExpected(kayeton_->SensorGain());
   aos::CheckExpected(kayeton_->SetSensorGain(gain_.value_or(range.min)));
   sensor_gains_pending_ = true;
+  applied_shutter_us_.reset();
 }
 
-void KayetonV4L2Reader::SetControl(uint32_t id, int32_t value,
+bool KayetonV4L2Reader::SetControl(uint32_t id, int32_t value,
                                    std::optional<int32_t> *last) {
   if (*last == value) {
-    return;
+    return false;
   }
   v4l2_control control;
   control.id = id;
@@ -228,11 +233,14 @@ void KayetonV4L2Reader::SetControl(uint32_t id, int32_t value,
       << ": Failed to set V4L2 control 0x" << std::hex << id << " to "
       << std::dec << value;
   *last = value;
+  return true;
 }
 
 void KayetonV4L2Reader::SetImageSettings(const CameraStreamSettings &settings) {
-  if (settings.has_sharpness()) {
-    SetControl(V4L2_CID_SHARPNESS, settings.sharpness(), &sharpness_);
+  if (settings.has_sharpness() &&
+      SetControl(V4L2_CID_SHARPNESS, settings.sharpness(), &sharpness_)) {
+    // That put the edge gains back.
+    sharpening_pending_ = disable_sharpening_;
   }
   if (settings.has_brightness()) {
     SetControl(V4L2_CID_BRIGHTNESS, settings.brightness(), &brightness_);
@@ -340,18 +348,20 @@ void KayetonV4L2Reader::SetIspSettings(const KayetonIspSettings *settings) {
   }
   if (noise_filter_ != noise_filter) {
     if (!noise_filter.has_value() && noise_filter_.has_value()) {
-      ABSL_LOG(WARNING) << "The factory noise filter comes back when "
-                           "streaming restarts.";
+      ABSL_VLOG(1) << "The factory noise filter comes back when "
+                      "streaming restarts.";
     }
     noise_filter_pending_ = noise_filter.has_value();
     noise_filter_ = noise_filter;
   }
 
-  // shutter_us overrides exposure_100us, which SetExposure has just applied
-  // (or auto exposure, if it isn't set), so write it every time.
-  if (settings != nullptr && settings->has_shutter_us()) {
+  // shutter_us overrides exposure_100us, which SetExposure writes (and notes
+  // in applied_shutter_us_), so write it whenever it isn't what's there.
+  if (settings != nullptr && settings->has_shutter_us() &&
+      applied_shutter_us_ != settings->shutter_us()) {
     EnsureManualExposure();
     aos::CheckExpected(kayeton_->SetSensorShutterUs(settings->shutter_us()));
+    applied_shutter_us_ = settings->shutter_us();
   }
 
   // Sensor gains.  SetSensorGain and EnsureManualExposure (above, and in
@@ -376,21 +386,27 @@ void KayetonV4L2Reader::SetIspSettings(const KayetonIspSettings *settings) {
         .green = settings->sensor_color_gains()->green(),
         .blue = settings->sensor_color_gains()->blue()};
   }
-  analog_gain_ = analog_gain;
-  digital_gain_ = digital_gain;
-  color_gains_ = color_gains;
-  sensor_gains_pending_ = true;
+  if (analog_gain_ != analog_gain || digital_gain_ != digital_gain ||
+      !(color_gains_ == color_gains)) {
+    analog_gain_ = analog_gain;
+    digital_gain_ = digital_gain;
+    color_gains_ = color_gains;
+    sensor_gains_pending_ = true;
+  }
 
-  // Writing the UVC sharpness control (above) puts the edge gains back, so
-  // turn them off again whenever the settings are applied.
+  // Writing the UVC sharpness control puts the edge gains back, so
+  // SetImageSettings turns them off again when it writes it, as does
+  // starting the stream; otherwise only a change needs writing.
   const bool disable_sharpening =
       settings != nullptr && settings->disable_sharpening();
+  if (disable_sharpening && !disable_sharpening_) {
+    sharpening_pending_ = true;
+  }
   if (disable_sharpening_ && !disable_sharpening) {
-    ABSL_LOG(WARNING) << "Sharpening comes back when the sharpness control is "
-                         "written or streaming restarts.";
+    ABSL_VLOG(1) << "Sharpening comes back when the sharpness control is "
+                    "written or streaming restarts.";
   }
   disable_sharpening_ = disable_sharpening;
-  sharpening_pending_ = disable_sharpening;
 
   std::optional<KayetonCamera::ColorMatrix> color_matrix;
   if (settings != nullptr && settings->has_color_matrix()) {
@@ -402,8 +418,8 @@ void KayetonV4L2Reader::SetIspSettings(const KayetonIspSettings *settings) {
   }
   if (color_matrix_ != color_matrix) {
     if (!color_matrix.has_value() && color_matrix_.has_value()) {
-      ABSL_LOG(WARNING) << "The factory colour matrix comes back when "
-                           "streaming restarts.";
+      ABSL_VLOG(1) << "The factory colour matrix comes back when "
+                      "streaming restarts.";
     }
     color_matrix_pending_ = color_matrix.has_value();
     color_matrix_ = color_matrix;
@@ -413,8 +429,8 @@ void KayetonV4L2Reader::SetIspSettings(const KayetonIspSettings *settings) {
     if (gamma_table.has_value()) {
       gamma_table_pending_ = true;
     } else if (gamma_table_.has_value()) {
-      ABSL_LOG(WARNING) << "The factory gamma table comes back when streaming "
-                           "restarts.";
+      ABSL_VLOG(1) << "The factory gamma table comes back when streaming "
+                      "restarts.";
       gamma_table_pending_ = false;
     }
     gamma_table_ = gamma_table;
@@ -432,6 +448,8 @@ void KayetonV4L2Reader::ResetPendingAfterStreamOn() {
   sharpening_pending_ = disable_sharpening_;
   color_matrix_pending_ = color_matrix_.has_value();
   sensor_gains_pending_ = true;
+  // Until they're written again, the camera's are the factory's.
+  applied_ = Applied();
 }
 
 bool KayetonV4L2Reader::ApplyPendingSettings(
@@ -444,7 +462,8 @@ bool KayetonV4L2Reader::ApplyPendingSettings(
     // leaving raw (starting the stream reloads them); the sensor's do.
     if (sensor_gains_pending_) {
       if (analog_gain_.has_value()) {
-        aos::CheckExpected(kayeton_->SetAnalogGain(*analog_gain_));
+        applied_analog_gain_ =
+            aos::CheckExpected(kayeton_->SetAnalogGain(*analog_gain_));
       }
       aos::CheckExpected(kayeton_->SetDigitalGain(digital_gain_));
       aos::CheckExpected(kayeton_->SetColorGains(color_gains_));
@@ -456,22 +475,24 @@ bool KayetonV4L2Reader::ApplyPendingSettings(
     // Doesn't corrupt frames, so nothing to drop.
     aos::CheckExpected(kayeton_->SetJpegQuality(*jpeg_quality_));
     jpeg_quality_pending_ = false;
-    ABSL_LOG(INFO) << "Set the KAYETON JPEG quality to "
-                   << static_cast<int>(*jpeg_quality_);
+    applied_.jpeg_quality = jpeg_quality_;
+    ABSL_VLOG(1) << "Set the KAYETON JPEG quality to "
+                 << static_cast<int>(*jpeg_quality_);
   }
   if (noise_filter_pending_) {
     aos::CheckExpected(kayeton_->SetNoiseFilter(*noise_filter_));
     noise_filter_pending_ = false;
-    ABSL_LOG(INFO) << "Set the KAYETON noise filter to "
-                   << static_cast<int>(*noise_filter_);
+    applied_.noise_filter = noise_filter_;
+    ABSL_VLOG(1) << "Set the KAYETON noise filter to "
+                 << static_cast<int>(*noise_filter_);
   }
   if (sensor_gains_pending_) {
     if (analog_gain_.has_value()) {
       const double actual =
           aos::CheckExpected(kayeton_->SetAnalogGain(*analog_gain_));
       if (applied_analog_gain_ != actual) {
-        ABSL_LOG(INFO) << "Set the sensor analog gain to " << actual
-                       << " (asked for " << *analog_gain_ << ")";
+        ABSL_VLOG(1) << "Set the sensor analog gain to " << actual
+                     << " (asked for " << *analog_gain_ << ")";
         applied_analog_gain_ = actual;
       }
     }
@@ -482,22 +503,65 @@ bool KayetonV4L2Reader::ApplyPendingSettings(
   if (sharpening_pending_) {
     aos::CheckExpected(kayeton_->DisableSharpening());
     sharpening_pending_ = false;
-    ABSL_LOG(INFO) << "Turned the KAYETON edge sharpening off";
+    applied_.sharpening_off = true;
+    ABSL_VLOG(1) << "Turned the KAYETON edge sharpening off";
   }
   if (color_matrix_pending_) {
     aos::CheckExpected(kayeton_->SetColorMatrix(*color_matrix_));
     color_matrix_pending_ = false;
-    ABSL_LOG(INFO) << "Set the KAYETON colour matrix";
+    applied_.color_matrix = true;
+    ABSL_VLOG(1) << "Set the KAYETON colour matrix";
   }
   if (gamma_table_pending_) {
     ABSL_CHECK(gamma_table_.has_value());
     aos::CheckExpected(kayeton_->SetGammaTable(*gamma_table_));
     gamma_table_pending_ = false;
+    applied_.gamma_table = true;
     drop_frames_until_ = aos::monotonic_clock::now() + kSettleTime;
-    ABSL_LOG(INFO) << "Loaded the KAYETON gamma table";
+    ABSL_VLOG(1) << "Loaded the KAYETON gamma table";
     return true;
   }
   return monotonic_eof < drop_frames_until_;
+}
+
+flatbuffers::Offset<KayetonStatus> KayetonV4L2Reader::PackStatus(
+    flatbuffers::FlatBufferBuilder *fbb) const {
+  KayetonStatus::Builder status(*fbb);
+  status.add_video_type(raw_ ? KayetonVideoType::RAW
+                             : video_type_.value_or(KayetonVideoType::COLOR));
+  if (applied_shutter_us_.has_value()) {
+    status.add_shutter_us(*applied_shutter_us_);
+  }
+  if (applied_analog_gain_.has_value()) {
+    status.add_analog_gain(*applied_analog_gain_);
+  }
+  status.add_digital_gain(digital_gain_);
+  if (white_balance_.has_value() && white_balance_->has_value()) {
+    status.add_white_balance_red((*white_balance_)->red);
+    status.add_white_balance_green((*white_balance_)->green);
+    status.add_white_balance_blue((*white_balance_)->blue);
+  }
+  if (applied_.jpeg_quality.has_value()) {
+    status.add_jpeg_quality(*applied_.jpeg_quality);
+  }
+  if (applied_.noise_filter.has_value()) {
+    switch (*applied_.noise_filter) {
+      case KayetonCamera::NoiseFilter::kOff:
+        status.add_noise_filter(KayetonNoiseFilter::OFF);
+        break;
+      case KayetonCamera::NoiseFilter::kMedium:
+        status.add_noise_filter(KayetonNoiseFilter::MEDIUM);
+        break;
+      case KayetonCamera::NoiseFilter::kFull:
+        status.add_noise_filter(KayetonNoiseFilter::FULL);
+        break;
+    }
+  }
+  status.add_sharpening_off(applied_.sharpening_off);
+  status.add_color_matrix_loaded(applied_.color_matrix);
+  status.add_gamma_table_loaded(applied_.gamma_table);
+  status.add_frames_dropped(frames_dropped_);
+  return status.Finish();
 }
 
 }  // namespace frc::vision

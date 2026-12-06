@@ -72,6 +72,7 @@ cc_library(
     target_compatible_with = ["@platforms//os:linux"],
     visibility = ["//visibility:public"],
     deps = [
+        "//frc/vision:camera_status_fbs",
         ":kayeton_camera",
         ":stored_intrinsics",
         ":v4l2_reader",
@@ -151,6 +152,7 @@ cc_test(
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
         ":kayeton_camera",
+        "//aos:realtime",
         "//aos/testing:googletest",
         "//aos/testing:path",
         "//aos/util:file",

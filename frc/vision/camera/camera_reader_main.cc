@@ -101,6 +101,12 @@ void CameraReaderMain() {
   // A KAYETON camera says from its video type; others from what they are.
   if (kayeton_reader == nullptr) {
     v4l2_reader->set_color(IsColor(status_sender.model()));
+  } else {
+    // What it's applied goes in the status, not the log.
+    status_sender.set_kayeton_status(
+        [kayeton_reader](flatbuffers::FlatBufferBuilder *fbb) {
+          return kayeton_reader->PackStatus(fbb);
+        });
   }
   ABSL_LOG(INFO) << "Images are " << (v4l2_reader->color() ? "color" : "mono");
 

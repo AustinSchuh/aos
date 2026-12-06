@@ -122,7 +122,7 @@ void V4L2ReaderBase::StreamOn() {
       cols_ = format.fmt.pix_mp.width;
       rows_ = format.fmt.pix_mp.height;
       image_size_ = AlignImageSize(format.fmt.pix_mp.plane_fmt[0].sizeimage);
-      ABSL_LOG(INFO) << "Format is " << cols_ << ", " << rows_;
+      ABSL_VLOG(1) << "Format is " << cols_ << ", " << rows_;
       if (format.fmt.pix_mp.pixelformat == V4L2_PIX_FMT_MJPEG) {
         ABSL_CHECK_EQ(
             static_cast<int>(format.fmt.pix_mp.plane_fmt[0].bytesperline), 0);
@@ -141,7 +141,7 @@ void V4L2ReaderBase::StreamOn() {
       cols_ = format.fmt.pix.width;
       rows_ = format.fmt.pix.height;
       image_size_ = AlignImageSize(format.fmt.pix.sizeimage);
-      ABSL_LOG(INFO) << "Format is " << cols_ << ", " << rows_;
+      ABSL_VLOG(1) << "Format is " << cols_ << ", " << rows_;
       if (format.fmt.pix.pixelformat == V4L2_PIX_FMT_MJPEG) {
         ABSL_CHECK_EQ(static_cast<int>(format.fmt.pix.bytesperline), 0);
         format_ = ImageFormat::MJPEG_MONO;

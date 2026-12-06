@@ -38,6 +38,34 @@ table CameraControl {
 // What camera_reader has open, and what it's doing with it: sent once a second
 // on the camera's channel, beside its CameraImages and the
 // CameraStreamSettings that ask for its exposure and gain.
+// What a KAYETON camera has been given, as it stands.  Starting the stream
+// reloads the factory's tables, filters and sensor gains, which camera_reader
+// then writes again; until then they read as the factory's.
+table KayetonStatus {
+  // What its images are now.
+  video_type:KayetonVideoType (id: 0);
+  // The sensor shutter, and the analog gain step written (the nearest to the
+  // one asked for); absent if never set.
+  shutter_us:uint32 = null (id: 1);
+  analog_gain:double = null (id: 2);
+  digital_gain:double (id: 3);
+  // The ISP's white balance gains (64 is 1.0); absent for auto.
+  white_balance_red:uint32 = null (id: 4);
+  white_balance_green:uint32 = null (id: 5);
+  white_balance_blue:uint32 = null (id: 6);
+  // Absent: the factory's.
+  jpeg_quality:ubyte = null (id: 7);
+  noise_filter:KayetonNoiseFilter = null (id: 8);
+  // Whether the edge sharpening is off, and the color matrix and gamma table
+  // are ours rather than the factory's.
+  sharpening_off:bool (id: 9);
+  color_matrix_loaded:bool (id: 10);
+  gamma_table_loaded:bool (id: 11);
+  // Frames dropped since starting, while tables loaded or switching to or
+  // from raw.
+  frames_dropped:uint32 (id: 12);
+}
+
 table CameraStatus {
   // The device camera_reader opened, as it was given, like "/dev/videoa".
   device:string (id: 0);
@@ -81,6 +109,8 @@ table CameraStatus {
   // covers nothing.
   frames:uint32 (id: 19);
   period_ns:int64 (id: 20);
+  // For a KAYETON camera, what it's been given.
+  kayeton:KayetonStatus (id: 21);
 }
 
 root_type CameraStatus;

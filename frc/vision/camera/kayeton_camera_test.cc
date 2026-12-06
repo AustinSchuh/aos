@@ -11,6 +11,7 @@
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 
+#include "aos/realtime.h"
 #include "aos/testing/path.h"
 #include "aos/util/file.h"
 #include "aos/util/status.h"
@@ -487,6 +488,52 @@ TEST(KayetonCameraTest, SetRejectsGetter) {
   EXPECT_THAT(ErrorMessage(camera.Set(0x18, {})),
               HasSubstr("Invalid argument"));
   EXPECT_TRUE(fake.sets.empty());
+}
+
+// Everything camera_reader writes while it runs, on its realtime thread, is
+// done without allocating: any malloc under ScopedRealtime aborts the test.
+TEST(KayetonCameraTest, SettingsAreRealtimeSafe) {
+  int queries = 0;
+  // Unlike FakeCamera, doesn't allocate: GET_CUR reads back zeros.
+  KayetonCamera camera(3, [&queries](struct uvc_xu_control_query *query) {
+    ++queries;
+    if (query->query == 0x81) {
+      std::memset(query->data, 0, query->size);
+    }
+    return 0;
+  });
+  const KayetonCamera::GammaTable gamma =
+      KayetonCamera::SrgbGammaTable(255.0 / 1000);
+  aos::ScopedRealtime realtime;
+  const auto ok = [](const aos::Status &status) {
+    if (!status.has_value()) {
+      aos::ScopedNotRealtime not_realtime;
+      ADD_FAILURE() << status.error();
+    }
+  };
+  ok(camera.SetVideoType(KayetonCamera::VideoType::kRaw));
+  ok(camera.SetVideoType(KayetonCamera::VideoType::kColor));
+  ok(camera.SetSensorShutterUs(1500));
+  ok(camera.SetSensorGain(4));
+  ok(camera.SetWhiteBalanceGain({.red = 300, .green = 256, .blue = 600}));
+  ok(camera.SetGammaTable(gamma));
+  ok(camera.SetJpegQuality(95));
+  ok(camera.SetNoiseFilter(KayetonCamera::NoiseFilter::kOff));
+  ok(camera.DisableSharpening());
+  ok(camera.SetColorMatrix(KayetonCamera::kFactoryColorMatrix));
+  {
+    const aos::Result<double> gain = camera.SetAnalogGain(2.9);
+    if (!gain.has_value()) {
+      aos::ScopedNotRealtime not_realtime;
+      ADD_FAILURE() << gain.error();
+    }
+  }
+  ok(camera.SetDigitalGain(1.0));
+  ok(camera.SetColorGains({.red = 1.1, .green = 1.0, .blue = 1.3}));
+  {
+    aos::ScopedNotRealtime not_realtime;
+    EXPECT_GT(queries, 0);
+  }
 }
 
 }  // namespace
