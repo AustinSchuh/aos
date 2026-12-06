@@ -118,7 +118,7 @@
       "name": "/camera0",
       "type": "frc.vision.CameraStreamSettings",
       "source_node": "orin",
-      "max_size": 128,
+      "max_size": 2048,
       "frequency": 10
     },
     {
@@ -199,7 +199,7 @@
       "name": "/camera1",
       "type": "frc.vision.CameraStreamSettings",
       "source_node": "orin",
-      "max_size": 128,
+      "max_size": 2048,
       "frequency": 10
     },
     {
@@ -259,7 +259,7 @@
       "name": "/camera2",
       "type": "frc.vision.CameraStreamSettings",
       "source_node": "orin",
-      "max_size": 128,
+      "max_size": 2048,
       "frequency": 10
     },
     {
@@ -319,7 +319,7 @@
       "name": "/camera3",
       "type": "frc.vision.CameraStreamSettings",
       "source_node": "orin",
-      "max_size": 128,
+      "max_size": 2048,
       "frequency": 10
     },
     {

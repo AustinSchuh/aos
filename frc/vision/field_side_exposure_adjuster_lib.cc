@@ -203,19 +203,28 @@ void ExposureAdjuster::Send() {
   if (!exposure.has_value() && !gain.has_value()) {
     return;
   }
+  // Every field set is sent, 0 included: an exposure of 0 is auto.
+  flatbuffers::FlatBufferBuilder fbb;
+  fbb.ForceDefaults(true);
+  CameraStreamSettings::Builder overrides_builder(fbb);
+  if (exposure.has_value()) {
+    overrides_builder.add_exposure_100us(*exposure);
+  }
+  if (gain.has_value()) {
+    overrides_builder.add_gain(*gain);
+  }
+  fbb.Finish(overrides_builder.Finish());
+  const aos::FlatbufferDetachedBuffer<CameraStreamSettings> overrides(
+      fbb.Release());
+  // camera_reader takes each message as the whole of the settings, so send
+  // the constants' with the exposure and gain over them, not the exposure
+  // and gain alone, or the rest (a camera's image processing settings) go
+  // back to the camera's defaults.
   for (aos::Sender<CameraStreamSettings> &sender : senders_) {
     aos::Sender<CameraStreamSettings>::Builder builder = sender.MakeBuilder();
-    // Every field set is sent, 0 included: an exposure of 0 is auto.
     builder.fbb()->ForceDefaults(true);
-    CameraStreamSettings::Builder settings =
-        builder.MakeBuilder<CameraStreamSettings>();
-    if (exposure.has_value()) {
-      settings.add_exposure_100us(*exposure);
-    }
-    if (gain.has_value()) {
-      settings.add_gain(*gain);
-    }
-    builder.CheckOk(builder.Send(settings.Finish()));
+    builder.CheckOk(builder.Send(aos::MergeFlatBuffers<CameraStreamSettings>(
+        defaults, &overrides.message(), builder.fbb())));
   }
 }
 

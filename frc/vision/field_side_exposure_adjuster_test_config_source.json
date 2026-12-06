@@ -17,13 +17,13 @@
     {
       "name": "/camera0",
       "type": "frc.vision.CameraStreamSettings",
-      "max_size": 128,
+      "max_size": 2048,
       "frequency": 10
     },
     {
       "name": "/camera1",
       "type": "frc.vision.CameraStreamSettings",
-      "max_size": 128,
+      "max_size": 2048,
       "frequency": 10
     }
   ],

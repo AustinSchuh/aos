@@ -112,6 +112,7 @@ TEST_F(ExposureAdjusterTest, SendsTheConstants) {
   Start();
   RunFor(std::chrono::milliseconds(1500));
   ASSERT_TRUE(camera0_.Fetch());
+  EXPECT_EQ(camera0_->image_width(), 1600u);
   EXPECT_EQ(camera0_->exposure_100us(), 60u);
   EXPECT_EQ(camera0_->gain(), 1u);
   // Nothing of the robot's own to check in.
@@ -189,7 +190,11 @@ TEST_F(ExposureAdjusterTest, OffersWhatsSavedAndForgetsIt) {
   EXPECT_EQ(offered.message().image_height(), 1304u);
   EXPECT_EQ(offered.message().exposure_100us(), 25u);
   EXPECT_EQ(offered.message().gain(), 1u);
+  // The cameras get all of the constants' settings, not just the exposure
+  // and gain, since camera_reader takes each message as the whole of them.
   ASSERT_TRUE(camera0_.Fetch());
+  EXPECT_EQ(camera0_->image_width(), 1600u);
+  EXPECT_EQ(camera0_->image_height(), 1304u);
   EXPECT_EQ(camera0_->exposure_100us(), 25u);
   EXPECT_EQ(camera0_->gain(), 1u);
 
