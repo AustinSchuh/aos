@@ -63,6 +63,38 @@ cc_library(
     ],
 )
 
+# A camera's intrinsics, stored in a KAYETON camera's flash.
+cc_library(
+    name = "stored_intrinsics",
+    srcs = ["stored_intrinsics.cc"],
+    hdrs = ["stored_intrinsics.h"],
+    target_compatible_with = ["@platforms//os:linux"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":kayeton_camera",
+        "//aos:flatbuffer_merge",
+        "//aos:flatbuffers",
+        "//aos/util:status",
+        "//frc/vision:calibration_fbs",
+        "@com_google_absl//absl/crc:crc32c",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/types:span",
+    ],
+)
+
+cc_test(
+    name = "stored_intrinsics_test",
+    srcs = ["stored_intrinsics_test.cc"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":stored_intrinsics",
+        "//aos:json_to_flatbuffer",
+        "//aos/testing:googletest",
+        "//aos/util:status",
+        "@com_google_absl//absl/strings",
+    ],
+)
+
 cc_test(
     name = "kayeton_camera_test",
     srcs = ["kayeton_camera_test.cc"],
