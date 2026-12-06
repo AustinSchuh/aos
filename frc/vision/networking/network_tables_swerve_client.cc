@@ -33,6 +33,7 @@
 #include "frc/vision/field_map/udp_status_static.h"
 #include "frc/vision/game_piece_locations_static.h"
 #include "frc/vision/pose2d_static.h"
+#include "frc/vision/require_realtime.h"
 #include "frc/vision/target_map_generated.h"
 #include "networktables/BooleanTopic.h"
 #include "networktables/DoubleArrayTopic.h"
@@ -291,7 +292,8 @@ int Main() {
   frc::constants::WaitForConstants<frc::vision::TargetMap>(&config.message());
 
   aos::ShmEventLoop event_loop(&config.message());
-  event_loop.SetRuntimeRealtimePriority(1);
+  // Realtime, at the priority the config gives it.
+  RequireRealtime(&event_loop);
 
   frc::constants::ConstantsFetcher<TargetMap> target_map_fetcher(&event_loop);
 

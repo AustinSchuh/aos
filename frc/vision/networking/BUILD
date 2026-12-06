@@ -74,6 +74,7 @@ cc_binary(
     ],
     visibility = ["//visibility:public"],
     deps = [
+        "//frc/vision:require_realtime",
         "//aos:configuration",
         "//aos:init",
         "//aos:json_to_flatbuffer",

@@ -16,6 +16,7 @@
 #include "aos/events/shm_event_loop.h"
 #include "aos/init.h"
 #include "aos/realtime.h"
+#include "frc/vision/require_realtime.h"
 #include "frc/vision/turbojpeg_decoder_status_static.h"
 #include "frc/vision/vision_generated.h"
 #include "turbojpeg.h"
@@ -258,7 +259,8 @@ int Main() {
 
   aos::ShmEventLoop event_loop(&config.message());
 
-  event_loop.SetRuntimeRealtimePriority(5);
+  // Realtime, at the priority the config gives it.
+  RequireRealtime(&event_loop);
 
   TurboJpegDecoder turbo_jpeg_decoder(&event_loop);
 

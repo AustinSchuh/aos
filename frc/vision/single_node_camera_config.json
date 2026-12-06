@@ -444,6 +444,8 @@
   "applications": [
     {
       "name": "camera_reader0",
+      "scheduling_policy": "SCHEDULER_FIFO",
+      "priority": 25,
       "executable_name": "camera_reader",
       "args": ["--ignore_timestamps", "--viddevice=/dev/videoa", "--isp_latency_ms=0"],
       "maps": [{
@@ -458,6 +460,8 @@
     },
     {
       "name": "camera_reader1",
+      "scheduling_policy": "SCHEDULER_FIFO",
+      "priority": 25,
       "executable_name": "camera_reader",
       "args": ["--ignore_timestamps", "--viddevice=/dev/videob", "--isp_latency_ms=0"],
       "maps": [{
@@ -472,6 +476,8 @@
     },
     {
       "name": "camera_reader2",
+      "scheduling_policy": "SCHEDULER_FIFO",
+      "priority": 25,
       "executable_name": "camera_reader",
       "args": ["--ignore_timestamps", "--viddevice=/dev/videoc", "--isp_latency_ms=0"],
       "maps": [{
@@ -486,6 +492,8 @@
     },
     {
       "name": "camera_reader3",
+      "scheduling_policy": "SCHEDULER_FIFO",
+      "priority": 25,
       "executable_name": "camera_reader",
       "args": ["--ignore_timestamps", "--viddevice=/dev/videod", "--isp_latency_ms=0"],
       "maps": [{
@@ -515,6 +523,8 @@
     },
     {
       "name": "nvjpeg_decoder0",
+      "scheduling_policy": "SCHEDULER_FIFO",
+      "priority": 5,
       "executable_name": "nvjpeg_decoder",
       "args": ["--nvjpg_engine=0"],
       "maps": [{
@@ -537,6 +547,8 @@
     },
     {
       "name": "nvjpeg_decoder1",
+      "scheduling_policy": "SCHEDULER_FIFO",
+      "priority": 5,
       "executable_name": "nvjpeg_decoder",
       "args": ["--skip=2", "--nvjpg_engine=1"],
       "maps": [{
@@ -559,6 +571,8 @@
     },
     {
       "name": "nvjpeg_decoder2",
+      "scheduling_policy": "SCHEDULER_FIFO",
+      "priority": 5,
       "executable_name": "nvjpeg_decoder",
       "args": ["--nvjpg_engine=0"],
       "maps": [{
@@ -581,6 +595,8 @@
     },
     {
       "name": "nvjpeg_decoder3",
+      "scheduling_policy": "SCHEDULER_FIFO",
+      "priority": 5,
       "executable_name": "nvjpeg_decoder",
       "args": ["--nvjpg_engine=1"],
       "maps": [{
@@ -603,30 +619,40 @@
     },
     {
       "name": "apriltag_detector0",
+      "scheduling_policy": "SCHEDULER_FIFO",
+      "priority": 21,
       "executable_name": "apriltag_detector",
-      "args": ["--channel", "/camera0/gray", "--image_format=MONO8", "--min_white_black_diff=20", "--max_image_age_ms=55", "--pixel_border=25"],
+      "args": ["--channel", "/camera0/gray", "--image_format=MONO8", "--min_white_black_diff=20", "--max_image_age_ms=55", "--pixel_border=25", "--skip_locking_memory"],
       "nodes": ["orin"]
     },
     {
       "name": "apriltag_detector1",
+      "scheduling_policy": "SCHEDULER_FIFO",
+      "priority": 21,
       "executable_name": "apriltag_detector",
-      "args": ["--channel", "/camera1/gray", "--image_format=MONO8", "--min_white_black_diff=20", "--max_image_age_ms=55", "--pixel_border=25"],
+      "args": ["--channel", "/camera1/gray", "--image_format=MONO8", "--min_white_black_diff=20", "--max_image_age_ms=55", "--pixel_border=25", "--skip_locking_memory"],
       "nodes": ["orin"]
     },
     {
       "name": "apriltag_detector2",
+      "scheduling_policy": "SCHEDULER_FIFO",
+      "priority": 21,
       "executable_name": "apriltag_detector",
-      "args": ["--channel", "/camera2/gray", "--image_format=MONO8", "--min_white_black_diff=20", "--max_image_age_ms=55", "--pixel_border=25"],
+      "args": ["--channel", "/camera2/gray", "--image_format=MONO8", "--min_white_black_diff=20", "--max_image_age_ms=55", "--pixel_border=25", "--skip_locking_memory"],
       "nodes": ["orin"]
     },
     {
       "name": "apriltag_detector3",
+      "scheduling_policy": "SCHEDULER_FIFO",
+      "priority": 21,
       "executable_name": "apriltag_detector",
-      "args": ["--channel", "/camera3/gray", "--image_format=MONO8", "--min_white_black_diff=20", "--max_image_age_ms=55", "--pixel_border=25"],
+      "args": ["--channel", "/camera3/gray", "--image_format=MONO8", "--min_white_black_diff=20", "--max_image_age_ms=55", "--pixel_border=25", "--skip_locking_memory"],
       "nodes": ["orin"]
     },
     {
       "name": "network_tables_swerve_client",
+      "scheduling_policy": "SCHEDULER_FIFO",
+      "priority": 1,
       "nodes": ["orin"]
     },
     {
@@ -696,11 +722,15 @@
     },
     {
       "name": "localizer_main",
+      "scheduling_policy": "SCHEDULER_FIFO",
+      "priority": 10,
       "args": ["--max_implied_teleop_yaw_error=90"],
       "nodes": [ "orin" ]
     },
     {
       "name": "yolo",
+      "scheduling_policy": "SCHEDULER_FIFO",
+      "priority": 6,
       "autostart": true,
       /*"args": ["--engine_path=/home/pi/bin/best416x.engine", "--nodie_on_malloc"],*/
       /*"args": ["--engine_path=/home/pi/bin/reexported29.engine", "--nodie_on_malloc", "--skip=0"],*/
@@ -709,6 +739,8 @@
     },
     {
       "name": "game_piece_mapper",
+      "scheduling_policy": "SCHEDULER_FIFO",
+      "priority": 6,
       "autostart": true,
       "args": ["--nodie_on_malloc"],
       "nodes": [ "orin" ]

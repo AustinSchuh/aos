@@ -225,6 +225,7 @@ cc_binary(
     srcs = ["turbojpeg_decoder.cc"],
     visibility = ["//visibility:public"],
     deps = [
+        "//frc/vision:require_realtime",
         "//aos:configuration",
         "//aos:init",
         "//aos/containers:inlined_vector",
@@ -402,6 +403,7 @@ cc_binary(
     ],
     visibility = ["//visibility:public"],
     deps = [
+        "//frc/vision:require_realtime",
         ":nvjpeg_decoder_service",
         "//aos:configuration",
         "//aos:init",
@@ -533,6 +535,7 @@ cc_binary(
     target_compatible_with = ["@platforms//os:linux"],
     visibility = ["//visibility:public"],
     deps = [
+        "//frc/vision:require_realtime",
         "//frc/vision:stream_settings",
         ":camera_status",
         ":kayeton_v4l2_reader",

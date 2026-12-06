@@ -132,6 +132,7 @@ cc_binary(
     target_compatible_with = ["@platforms//os:linux"],
     visibility = ["//visibility:public"],
     deps = [
+        "//frc/vision:require_realtime",
         ":localizer",
         "//aos:init",
         "//aos/events:shm_event_loop",

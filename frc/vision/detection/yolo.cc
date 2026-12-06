@@ -19,6 +19,7 @@
 #include "frc/orin/resize_normalize.h"
 #include "frc/vision/camera/cuda_camera_image_callback.h"
 #include "frc/vision/coral_detection_static.h"
+#include "frc/vision/require_realtime.h"
 #include "frc/vision/util/charuco_lib.h"
 #include "frc/vision/vision_generated.h"
 
@@ -481,7 +482,8 @@ void Main() {
       aos::configuration::ReadConfig(absl::GetFlag(FLAGS_config));
 
   aos::ShmEventLoop event_loop(&config.message());
-  event_loop.SetRuntimeRealtimePriority(6);
+  // Realtime, at the priority the config gives it.
+  frc::vision::RequireRealtime(&event_loop);
 
   YoloApplication yolo(&event_loop, absl::GetFlag(FLAGS_engine_path));
 

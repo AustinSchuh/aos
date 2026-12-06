@@ -7,6 +7,7 @@
 #include "aos/events/shm_event_loop.h"
 #include "aos/init.h"
 #include "frc/vision/camera/nvjpeg_decoder_service.h"
+#include "frc/vision/require_realtime.h"
 
 ABSL_FLAG(std::string, config, "aos_config.json",
           "File path of aos configuration");
@@ -19,7 +20,8 @@ int Main() {
 
   aos::ShmEventLoop event_loop(&config.message());
 
-  event_loop.SetRuntimeRealtimePriority(5);
+  // Realtime, at the priority the config gives it.
+  RequireRealtime(&event_loop);
 
   NvjpegDecoder nvjpeg_decoder(&event_loop);
 

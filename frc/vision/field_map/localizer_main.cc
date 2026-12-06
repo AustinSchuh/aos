@@ -4,6 +4,7 @@
 #include "aos/init.h"
 #include "frc/constants/constants_sender_lib.h"
 #include "frc/vision/field_map/localizer.h"
+#include "frc/vision/require_realtime.h"
 
 ABSL_FLAG(std::string, config, "aos_config.json",
           "Path to the config file to use.");
@@ -20,6 +21,8 @@ int main(int argc, char *argv[]) {
 
   aos::ShmEventLoop event_loop(&config.message());
   frc::vision::swerve_localizer::Localizer localizer(&event_loop);
+  // Realtime, at the priority the config gives it: below the IMU reader's.
+  frc::vision::RequireRealtime(&event_loop);
 
   event_loop.Run();
 

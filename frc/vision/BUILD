@@ -236,6 +236,20 @@ flatbuffer_rust_module_library(
 
 # A camera's stream settings: the robot's defaults with its own over them.
 cc_library(
+    name = "require_realtime",
+    srcs = ["require_realtime.cc"],
+    hdrs = ["require_realtime.h"],
+    target_compatible_with = ["@platforms//os:linux"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//aos:realtime",
+        "//aos/events:event_loop",
+        "@com_google_absl//absl/flags:flag",
+        "@com_google_absl//absl/log:check",
+    ],
+)
+
+cc_library(
     name = "stream_settings",
     srcs = ["stream_settings.cc"],
     hdrs = ["stream_settings.h"],
@@ -382,6 +396,7 @@ cc_binary(
     ],
     visibility = ["//visibility:public"],
     deps = [
+        ":require_realtime",
         ":camera_constants_fbs",
         ":coral_detection_fbs",
         ":game_piece_locations_fbs",

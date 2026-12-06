@@ -65,6 +65,7 @@ cuda_library(
         "//frc/orin:gpu_apriltag_lib",
         "//frc/vision:camera_constants_fbs",
         "//frc/vision/calibration:calibration_validator",
+        "//frc/vision:require_realtime",
         "//third_party:cudart",
         "//third_party/apriltag",
         "@com_github_nvidia_cccl//:cccl",
@@ -91,6 +92,7 @@ cc_binary(
     target_compatible_with = ["//tools/platforms/gpu:nvidia"],
     visibility = ["//visibility:public"],
     deps = [
+        "//frc/vision:require_realtime",
         "//aos:configuration",
         "//aos:init",
         "//aos/events:shm_event_loop",

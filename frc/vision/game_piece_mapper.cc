@@ -12,6 +12,7 @@
 #include "frc/vision/camera_constants_generated.h"
 #include "frc/vision/coral_detection_static.h"
 #include "frc/vision/game_piece_locations_static.h"
+#include "frc/vision/require_realtime.h"
 
 ABSL_FLAG(std::string, config, "aos_config.json",
           "File path of aos configuration");
@@ -176,7 +177,8 @@ void Main() {
   frc::constants::WaitForConstants<CameraConstants>(&config.message());
 
   aos::ShmEventLoop event_loop(&config.message());
-  event_loop.SetRuntimeRealtimePriority(6);
+  // Realtime, at the priority the config gives it.
+  RequireRealtime(&event_loop);
 
   GamePieceMapper game_piece_mapper(&event_loop);
 
