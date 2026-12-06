@@ -7,8 +7,9 @@
     finish.
   </p>
   <p class="warn" *ngIf="calibration.running">
-    Camera {{ calibration.status?.camera }} is being calibrated: finish on the
-    Calibrate tab first.
+    Camera {{ calibration.status?.camera }} is being
+    {{ calibration.tuning ? 'tuned: finish on the Tune' : 'calibrated: finish on the Calibrate' }}
+    tab first.
   </p>
   <div class="row">
     <label>

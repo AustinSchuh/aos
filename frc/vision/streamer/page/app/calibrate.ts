@@ -108,9 +108,13 @@ export class CalibratePanel {
     readonly streams: CameraStreams,
   ) {}
 
-  /** Calibrating, that is: a focusing session shows on the Focus tab. */
+  /** Calibrating, that is: focusing and tuning sessions show on their own tabs. */
   get running(): boolean {
-    return this.calibration.running && !this.calibration.focusing;
+    return (
+      this.calibration.running &&
+      !this.calibration.focusing &&
+      !this.calibration.tuning
+    );
   }
 
   get session(): Session | null {

@@ -16,6 +16,7 @@ LIB_SRCS = [
     "rates.ts",
     "signalling.ts",
     "stamp.ts",
+    "tuning.ts",
 ]
 
 ts_project(

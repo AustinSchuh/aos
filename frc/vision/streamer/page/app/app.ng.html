@@ -38,6 +38,13 @@
     </button>
     <button
       type="button"
+      [class.active]="tab === 'tune'"
+      (click)="show('tune')"
+    >
+      Tune
+    </button>
+    <button
+      type="button"
       [class.active]="tab === 'field'"
       (click)="show('field')"
     >
@@ -58,19 +65,10 @@
   </span>
 </header>
 
-<div
-  class="banner"
-  *ngIf="
-    calibration.running &&
-    tab !== (calibration.focusing ? 'focus' : 'calibrate')
-  "
->
-  {{ calibration.focusing ? 'Focusing' : 'Calibrating' }} camera {{
-  calibration.status?.camera }}: AprilTag detection is off.
-  <button
-    type="button"
-    (click)="show(calibration.focusing ? 'focus' : 'calibrate')"
-  >
+<div class="banner" *ngIf="calibration.running && tab !== sessionTab">
+  {{ sessionWord }} camera {{ calibration.status?.camera }}: AprilTag detection
+  is off.
+  <button type="button" (click)="show(sessionTab)">
     Resume
   </button>
   <button type="button" (click)="cancelCalibration()">Cancel</button>
@@ -100,6 +98,10 @@
 
 <main class="calibrate" *ngIf="tab === 'calibrate'">
   <calibrate-panel [cameras]="cameras"></calibrate-panel>
+</main>
+
+<main class="tune" *ngIf="tab === 'tune'">
+  <tune-panel [cameras]="cameras" (viewChange)="updateWatching()"></tune-panel>
 </main>
 
 <main class="settings" *ngIf="tab === 'settings'">

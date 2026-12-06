@@ -11,6 +11,7 @@ import {FocusPanel} from './focus';
 import {IntrinsicsCard} from './intrinsics_card';
 import {LensCard} from './lens_card';
 import {SamplesView} from './samples_view';
+import {TunePanel} from './tune';
 import {ValidationGridView} from './validation_grid';
 
 @NgModule({
@@ -24,6 +25,7 @@ import {ValidationGridView} from './validation_grid';
     IntrinsicsCard,
     LensCard,
     SamplesView,
+    TunePanel,
     ValidationGridView,
   ],
   imports: [BrowserModule, FormsModule],

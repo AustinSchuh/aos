@@ -7,7 +7,14 @@ import {CalibrationSession} from './calibration';
 import {NODE, Robot} from './robot';
 import {CameraStreams} from './streams';
 
-type Tab = 'feeds' | 'focus' | 'calibrate' | 'settings' | 'field' | 'starter';
+type Tab =
+  | 'feeds'
+  | 'focus'
+  | 'calibrate'
+  | 'tune'
+  | 'settings'
+  | 'field'
+  | 'starter';
 
 /**
  * The vision page: the cameras' feeds, and their settings and calibrations; and, embedded, the
@@ -77,7 +84,13 @@ export class App implements OnInit {
   updateWatching(): void {
     const visible = document.visibilityState === 'visible';
     this.streams.setWatching(visible);
-    if (this.tab === 'feeds' && this.solo !== null) {
+    const tuned = this.calibration.tuning
+      ? (this.calibration.status?.camera ?? null)
+      : null;
+    if (this.tab === 'tune' && tuned !== null) {
+      // The camera being tuned, alone, at the best quality: see camera_streamer.
+      this.streams.setView([tuned], 'tune');
+    } else if (this.tab === 'feeds' && this.solo !== null) {
       this.streams.setView([this.solo], 'single');
     } else {
       this.streams.setView(null, 'grid');
@@ -85,8 +98,28 @@ export class App implements OnInit {
     this.robot.setPolling(visible && this.tab === 'feeds');
     this.robot.setWatchingSettings(visible && this.tab === 'settings');
     this.calibration.setActive(
-      visible && (this.tab === 'calibrate' || this.tab === 'focus'),
+      visible &&
+        (this.tab === 'calibrate' ||
+          this.tab === 'focus' ||
+          this.tab === 'tune'),
     );
+  }
+
+  /** The tab the running session belongs on. */
+  get sessionTab(): Tab {
+    return this.calibration.focusing
+      ? 'focus'
+      : this.calibration.tuning
+        ? 'tune'
+        : 'calibrate';
+  }
+
+  get sessionWord(): string {
+    return this.calibration.focusing
+      ? 'Focusing'
+      : this.calibration.tuning
+        ? 'Tuning'
+        : 'Calibrating';
   }
 
   cancelCalibration(): void {

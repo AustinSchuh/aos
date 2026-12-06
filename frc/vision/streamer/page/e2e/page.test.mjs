@@ -315,6 +315,7 @@ test("every tab shows its own view", async () => {
   const views = {
     Feeds: "main.feeds",
     Calibrate: "main.calibrate",
+    Tune: "main.tune",
     Settings: "main.settings",
     Field: 'main.embed iframe[src="/field.html"]',
     Starter: 'main.embed iframe[src="/starter.html"]',
@@ -653,6 +654,109 @@ test("focusing: lens, print, the blur and the best, the corners, cancel", async 
   await page.clickButton("Cancel");
   await page.waitFor(`document.querySelector('.focus-start') !== null`, {
     what: "the session to end again",
+    timeoutMs: 20000,
+  });
+});
+
+test("tuning: tags, gain, white balance, white level, verify, save, finish", async () => {
+  await tab("Tune");
+  await page.waitFor(
+    `[...document.querySelectorAll('.tune-start option')].length === 2`,
+    {what: "the cameras to pick from"},
+  );
+  await page.clickButton("Start tuning");
+  await page.waitFor(
+    `/^Tuning camera \\d+$/.test(document.querySelector('.tune-live h2')?.textContent.trim() ?? '')`,
+    {what: "the tuning session", timeoutMs: 20000},
+  );
+  const camera = Number(
+    (await page.text(".tune-live h2")).trim().split(" ").pop(),
+  );
+  // The simulated camera's two tags, found in its raw frames.
+  await page.waitFor(
+    `document.querySelectorAll('.tune-table tr').length === 3`,
+    {what: "the two tags", timeoutMs: 20000},
+  );
+  await screenshot("tune-tags");
+
+  // Each button waits while the last command is sent: click once it's back.
+  const click = async (label) => {
+    await page.waitFor(
+      `[...document.querySelectorAll('button')].some((b) => b.textContent.trim() === ${JSON.stringify(label)} && !b.disabled)`,
+      {what: `${label}, enabled`, timeoutMs: 10000},
+    );
+    await page.clickButton(label);
+  };
+  const rail = (n) =>
+    page.evaluate(
+      `[...document.querySelectorAll('.focus-rail button')][${n}].click()`,
+    );
+  const guidance = () => page.text(".tune-step .guidance");
+
+  // The gain, from the tags: their white at most 70% of the range.
+  await rail(3);
+  await page.waitFor(`document.querySelector('.tune-histogram polyline') !== null`, {
+    what: "the tags' histogram",
+  });
+  await click("Set from the tags");
+  await page.waitFor(
+    `(() => {
+      const m = /uses (\\d+)%/.exec(document.querySelector('.tune-step .guidance')?.textContent ?? '');
+      return m !== null && +m[1] >= 55 && +m[1] <= 71;
+    })()`,
+    {what: "tag white at about 70%", timeoutMs: 10000},
+  );
+  await screenshot("tune-gain");
+
+  // White balance: from identity, where the warm light shows, to neutral.
+  await rail(4);
+  await click("Back to identity");
+  await page.waitFor(
+    `/blue 0\\.[3-5]/.test(document.querySelector('.tune-step .guidance-why')?.textContent ?? '')`,
+    {what: "the warm light, unbalanced", timeoutMs: 10000},
+  );
+  await click("Solve from the tags");
+  await page.waitFor(
+    `/red (0\\.9[89]|1\\.0[0-2])\\d*, blue (0\\.9[89]|1\\.0[0-2])/.test(document.querySelector('.tune-step .guidance-why')?.textContent ?? '')`,
+    {what: "tag white neutral", timeoutMs: 10000},
+  );
+  await screenshot("tune-white-balance");
+
+  // White level: tag white at 205.
+  await rail(5);
+  await click("Set from the tags");
+  await page.waitFor(
+    `/comes out at 20[3-7]/.test(document.querySelector('.tune-step .guidance')?.textContent ?? '')`,
+    {what: "tag white at 205", timeoutMs: 10000},
+  );
+
+  // Verify, on the processed picture, then save.
+  await rail(8);
+  await page.waitFor(
+    `(() => {
+      const dd = document.querySelector('.tune-step dd');
+      return dd !== null && parseInt(dd.textContent) >= 20;
+    })()`,
+    {what: "frames verified", timeoutMs: 30000},
+  );
+  await screenshot("tune-verify");
+  await click(`Save camera ${camera}`);
+  await page.waitFor(
+    `/Saved/.test([...document.querySelectorAll('.tune-step button')].map((b) => b.textContent).join(' '))`,
+    {what: "saved", timeoutMs: 10000},
+  );
+  const saved = JSON.parse(
+    fs.readFileSync(path.join(stateDir, "camera_settings.json"), "utf8"),
+  );
+  assert.ok(saved.robot.kayeton.analog_gain > 1);
+  const own = saved.cameras.find((c) => c.camera_number === camera);
+  assert.ok(own, `camera ${camera}'s own settings`);
+  assert.equal(own.settings.kayeton.white_balance.green, 64);
+  assert.ok(own.settings.kayeton.white_balance.blue > 120);
+
+  await click("Finish");
+  await page.waitFor(`document.querySelector('.tune-start') !== null`, {
+    what: "the session to end",
     timeoutMs: 20000,
   });
 });

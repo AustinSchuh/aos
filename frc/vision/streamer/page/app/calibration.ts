@@ -93,11 +93,11 @@ export class CalibrationSession implements OnDestroy {
       this.timer = null;
     }
     try {
-      // Its only vectors are the 8 numbers of each outline.
+      // Its longest vector is tuning's histogram, 192 bins.
       const status = await latest(
         '/calibration',
         'frc.vision.calibration.Status',
-        8,
+        256,
       );
       if (status !== null) {
         const parsed = parseStatus(status.message);
@@ -168,7 +168,7 @@ export class CalibrationSession implements OnDestroy {
    */
   start(
     camera: number,
-    options: {targetCaptures?: number; focus?: boolean} = {},
+    options: {targetCaptures?: number; focus?: boolean; tune?: boolean} = {},
   ): Promise<boolean> {
     // A new session's Session must be fetched, whatever its sequence.
     this.fetchedSequence = -1;
@@ -180,7 +180,13 @@ export class CalibrationSession implements OnDestroy {
         ? {target_captures: options.targetCaptures}
         : {}),
       ...(options.focus ? {focus: true} : {}),
+      ...(options.tune ? {tune: true} : {}),
     });
+  }
+
+  /** A tuning session is running. */
+  get tuning(): boolean {
+    return this.running && this.status?.state === 'TUNING';
   }
 
   /** A focusing session is running. */

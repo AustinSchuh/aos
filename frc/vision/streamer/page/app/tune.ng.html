@@ -1,0 +1,491 @@
+<section class="card tune-start" *ngIf="!running">
+  <h2>Tune a camera's exposure and color</h2>
+  <p>
+    One camera at a time, where it will look: its AprilTags set the robot's
+    analog gain, the camera's white balance and white level; a 24 patch color
+    chart, if you hold one up, fits its color. The shutter and gain are the
+    robot's, shared by every camera; the rest is this camera's. Starting stops
+    AprilTag detection until you finish.
+  </p>
+  <p class="warn" *ngIf="calibration.running">
+    Camera {{ calibration.status?.camera }} is being
+    {{ calibration.focusing ? 'focused: finish on the Focus' : 'calibrated:
+    finish on the Calibrate' }} tab first.
+  </p>
+  <div class="row">
+    <label>
+      Camera
+      <select [ngModel]="cameraChoice" (ngModelChange)="camera = +$event">
+        <option *ngFor="let c of cameras" [ngValue]="c">Camera {{ c }}</option>
+      </select>
+    </label>
+    <button
+      type="button"
+      class="primary"
+      (click)="start()"
+      [disabled]="calibration.busy || cameraChoice === null || calibration.running"
+    >
+      Start tuning
+    </button>
+  </div>
+  <p class="warn" *ngIf="calibration.error">{{ calibration.error }}</p>
+</section>
+
+<div class="focus-layout" *ngIf="running && calibration.status as status">
+  <ol class="focus-rail">
+    <li *ngFor="let s of steps">
+      <button
+        type="button"
+        [class.on]="step === s.key"
+        [class.done]="done.has(s.key)"
+        (click)="go(s.key)"
+      >
+        {{ s.name }}
+        <small>{{ s.sub }}</small>
+      </button>
+    </li>
+  </ol>
+
+  <section class="card tune-live">
+    <div class="calibrate-head">
+      <h2>Tuning camera {{ status.camera }}</h2>
+      <span class="spacer"></span>
+      <button
+        type="button"
+        (click)="auto()"
+        [disabled]="calibration.busy || !tuning?.tags?.length"
+        title="Gain, white balance and white level from the tags; color too, if a chart was captured"
+      >
+        Auto
+      </button>
+      <button type="button" (click)="finish()" [disabled]="calibration.busy">
+        Finish
+      </button>
+      <button type="button" (click)="cancel()" [disabled]="calibration.busy">
+        Cancel
+      </button>
+    </div>
+    <p class="tune-settings">{{ settingsLine }}</p>
+    <camera-tile
+      [camera]="status.camera"
+      [stream]="stream(status.camera)"
+      [stoppedMs]="stoppedMs(status.camera)"
+      [line]="
+        (tuning?.raw ? 'Raw, processed here' : 'Processed by the camera') +
+        ' · ' +
+        (tuning?.tags?.length ?? 0) +
+        ' tags'
+      "
+    ></camera-tile>
+    <p class="warn" *ngIf="calibration.error || status.error">
+      {{ calibration.error || status.error }}
+    </p>
+  </section>
+
+  <section class="card tune-step" *ngIf="tuning as t">
+    <!-- Tags -->
+    <ng-container *ngIf="step === 'tags'">
+      <h2>Tags where it will see them</h2>
+      <p class="guidance" [class.warn]="t.tags.length === 0">
+        {{ t.tags.length === 0 ? 'No tags found: put two or three where this
+        camera will see them on the field, at the distances that matter.' :
+        t.tags.length + (t.tags.length === 1 ? ' tag' : ' tags') + ' found.
+        Gain, white balance and white level are set from them.' }}
+      </p>
+      <p class="guidance-why">
+        Each tag is measured on its white ring, between 1.06× and 1.18× of its
+        outline, and its black border, between 0.78× and 0.94×, per Bayer
+        channel, raw. Those rings are drawn on the picture.
+      </p>
+      <table class="tune-table" *ngIf="t.tags.length > 0">
+        <tr>
+          <th>Tag</th>
+          <th>Side</th>
+          <th>White R</th>
+          <th>White G</th>
+          <th>White B</th>
+          <th>Black G</th>
+        </tr>
+        <tr *ngFor="let tag of t.tags; trackBy: trackTag">
+          <td>{{ tag.id }}</td>
+          <td>{{ tag.sidePx | number: '1.0-0' }} px</td>
+          <td>{{ use(tag.white[1].p999) | percent: '1.0-0' }}</td>
+          <td>{{ greenUse(tag) | percent: '1.0-0' }}</td>
+          <td>{{ use(tag.white[2].p999) | percent: '1.0-0' }}</td>
+          <td>{{ (tag.black[0].mean + tag.black[3].mean) / 2 | number: '1.0-0' }}</td>
+        </tr>
+      </table>
+      <p class="guidance-why" *ngIf="t.tags.length > 0">
+        White is each channel's 99.9th percentile, as a share of the sensor's
+        range above black; black is the raw mean.
+      </p>
+    </ng-container>
+
+    <!-- Shutter -->
+    <ng-container *ngIf="step === 'shutter'">
+      <h2>Shutter: the robot's</h2>
+      <p class="guidance">
+        Short enough that tags don't smear while the robot moves; every camera
+        uses it.
+      </p>
+      <div class="row">
+        <label>
+          Shutter, ms
+          <input
+            type="number"
+            min="0.1"
+            max="16"
+            step="0.1"
+            [ngModel]="shutterMs"
+            (change)="setShutterMs(+$any($event.target).value)"
+          />
+        </label>
+        <label>
+          Robot speed, m/s
+          <input type="number" min="0" step="0.5" [(ngModel)]="speedMps" />
+        </label>
+        <label>
+          Tag distance, m
+          <input type="number" min="0.5" step="0.5" [(ngModel)]="distanceM" />
+        </label>
+        <label>
+          Focal length, px
+          <input type="number" min="100" step="50" [(ngModel)]="focalPx" />
+        </label>
+      </div>
+      <p class="guidance-why">
+        At {{ speedMps }} m/s, a tag {{ distanceM }} m away smears
+        <b>{{ blurPx | number: '1.1-1' }} px</b> in
+        {{ shutterText(t.settings.shutterUs) }}. Under a pixel or two keeps
+        corners sharp; a longer shutter needs less gain, so less noise.
+      </p>
+    </ng-container>
+
+    <!-- Black -->
+    <ng-container *ngIf="step === 'black'">
+      <h2>Black level</h2>
+      <p class="guidance">
+        {{ t.blackMeasured ? 'Measured: ' + (t.black | number: '1.1-1') + ',
+        read noise ' + (t.readNoise | number: '1.2-2') + ' DN.' : 'Using ' +
+        defaultBlack + ', as the AR0234 measured. Optional: cover the lens to
+        measure this one.' }}
+      </p>
+      <div class="row">
+        <button
+          type="button"
+          (click)="action('MEASURE_BLACK')"
+          [disabled]="calibration.busy"
+        >
+          Lens covered: measure
+        </button>
+        <button
+          type="button"
+          (click)="action('FORGET_BLACK')"
+          [disabled]="calibration.busy || !t.blackMeasured"
+        >
+          Use {{ defaultBlack }} instead
+        </button>
+      </div>
+      <p class="guidance-why">
+        Black is the mean of a dark frame; the read noise is from the
+        difference of two, at the gain set now.
+      </p>
+    </ng-container>
+
+    <!-- Analog gain -->
+    <ng-container *ngIf="step === 'gain'">
+      <h2>Analog gain: the robot's</h2>
+      <div class="row tune-gain">
+        <button type="button" (click)="stepGain(-1)" [disabled]="calibration.busy">
+          −
+        </button>
+        <span class="tune-big">{{ gain(t.settings.analogGainCode) | number: '1.2-2' }}×</span>
+        <button type="button" (click)="stepGain(1)" [disabled]="calibration.busy">
+          +
+        </button>
+        <button
+          type="button"
+          class="primary"
+          (click)="action('SOLVE_GAIN')"
+          [disabled]="calibration.busy || t.tags.length === 0"
+        >
+          Set from the tags
+        </button>
+      </div>
+      <p class="guidance" [class.warn]="whiteUse > gainTarget + 0.05">
+        Tag white uses <b>{{ whiteUse | percent: '1.0-0' }}</b> of the range in
+        its brightest channel; aim for at most {{ gainTarget | percent: '1.0-0'
+        }}, so it never clips.
+      </p>
+      <svg
+        class="tune-histogram"
+        viewBox="0 0 640 110"
+        *ngIf="bars as b"
+        role="img"
+        aria-label="The tags' rings and borders, raw, per color"
+      >
+        <line class="axis" x1="0" y1="100" x2="640" y2="100"></line>
+        <line
+          class="target"
+          [attr.x1]="rawX(targetRaw)"
+          [attr.x2]="rawX(targetRaw)"
+          y1="0"
+          y2="100"
+        ></line>
+        <line
+          class="clip"
+          [attr.x1]="rawX(saturatedRaw)"
+          [attr.x2]="rawX(saturatedRaw)"
+          y1="0"
+          y2="100"
+        ></line>
+        <polyline class="red" [attr.points]="line(b.red)"></polyline>
+        <polyline class="green" [attr.points]="line(b.green)"></polyline>
+        <polyline class="blue" [attr.points]="line(b.blue)"></polyline>
+        <text x="2" y="109">0</text>
+        <text [attr.x]="rawX(targetRaw) - 12" y="109">70%</text>
+        <text x="600" y="109">clips</text>
+      </svg>
+      <p class="guidance-why">
+        The tags' white rings and black borders together, raw, red, green and
+        blue: the borders on the left, the rings on the right.
+        <ng-container *ngIf="gainLimit !== null">
+          The most it may be is {{ gainLimit | number: '1.2-2' }}×<ng-container
+            *ngIf="t.robotMostGainCode !== null"
+          >
+            ({{ gain(t.robotMostGainCode) | number: '1.2-2' }}× for the
+            brightest camera tuned before)</ng-container
+          >.
+        </ng-container>
+      </p>
+    </ng-container>
+
+    <!-- White balance -->
+    <ng-container *ngIf="step === 'wb'">
+      <h2>White balance: this camera's</h2>
+      <p class="guidance">
+        The picture has the white balance applied: starting at identity, tag
+        white looks as the sensor sees it.
+      </p>
+      <div class="row">
+        <label>
+          Red
+          <input
+            type="number"
+            min="1"
+            max="511"
+            [ngModel]="t.settings.whiteBalance[0]"
+            (change)="setBalance(0, +$any($event.target).value)"
+          />
+        </label>
+        <label>
+          Green
+          <input type="number" [ngModel]="t.settings.whiteBalance[1]" disabled />
+        </label>
+        <label>
+          Blue
+          <input
+            type="number"
+            min="1"
+            max="511"
+            [ngModel]="t.settings.whiteBalance[2]"
+            (change)="setBalance(2, +$any($event.target).value)"
+          />
+        </label>
+        <button type="button" (click)="identity()" [disabled]="calibration.busy">
+          Back to identity
+        </button>
+        <button
+          type="button"
+          class="primary"
+          (click)="action('SOLVE_WHITE_BALANCE')"
+          [disabled]="calibration.busy || t.tags.length === 0"
+        >
+          Solve from the tags
+        </button>
+      </div>
+      <p class="guidance-why" *ngIf="cast as c">
+        The brightest tag's white ring (1.06× to 1.18× of its outline), raw,
+        after this balance: red {{ c.red | number: '1.3-3' }}, blue
+        {{ c.blue | number: '1.3-3' }} of green. 64 is 1.0; neutral is 1.000.
+      </p>
+    </ng-container>
+
+    <!-- White level -->
+    <ng-container *ngIf="step === 'wl'">
+      <h2>White level: this camera's</h2>
+      <div class="row">
+        <label>
+          White level, raw
+          <input
+            type="number"
+            min="50"
+            max="8000"
+            step="10"
+            [ngModel]="t.settings.whiteLevel | number: '1.0-0'"
+            (change)="setWhiteLevel(+$any($event.target).value)"
+          />
+        </label>
+        <button
+          type="button"
+          class="primary"
+          (click)="action('SOLVE_WHITE_LEVEL')"
+          [disabled]="calibration.busy || t.tags.length === 0"
+        >
+          Set from the tags
+        </button>
+      </div>
+      <p class="guidance">
+        Tag white comes out at
+        <b>{{ whiteOutNow !== null ? (whiteOutNow | number: '1.0-0') : '—' }}</b>
+        of 255; the tags set it to {{ whiteOut }}, leaving room above for
+        brighter things.
+      </p>
+      <p class="guidance-why">
+        The white level is the raw value above black, white balanced, that the
+        sRGB curve makes 255. Verify checks it on the camera's own picture.
+      </p>
+    </ng-container>
+
+    <!-- Color -->
+    <ng-container *ngIf="step === 'color'">
+      <h2>Color: this camera's, optional</h2>
+      <p class="guidance">
+        {{ t.chartCaptured ? 'Chart captured.' : 'Hold the 24 patch chart up,
+        square to the camera and filling a good part of the picture, then
+        capture it.' }}
+      </p>
+      <div class="row">
+        <button
+          type="button"
+          (click)="action('CAPTURE_CHART')"
+          [disabled]="calibration.busy"
+        >
+          {{ t.chartCaptured ? 'Capture again' : 'Capture the chart' }}
+        </button>
+        <button
+          type="button"
+          class="primary"
+          (click)="action('FIT_COLOR')"
+          [disabled]="calibration.busy || !t.chartCaptured"
+        >
+          Fit from the chart
+        </button>
+        <button type="button" (click)="factoryMatrix()" [disabled]="calibration.busy">
+          Use the factory matrix
+        </button>
+        <button
+          type="button"
+          (click)="action('FORGET_CHART')"
+          [disabled]="calibration.busy || !t.chartCaptured"
+        >
+          Forget the chart
+        </button>
+      </div>
+      <div class="tune-chart" *ngIf="t.chartError.length === 24">
+        <div
+          class="patch"
+          *ngFor="let reference of checker; let i = index"
+          [style.background]="rgb(reference)"
+          [title]="'ΔE ' + (t.chartError[i] | number: '1.1-1')"
+        >
+          <span [class]="deltaEWord(t.chartError[i]!)">{{
+            t.chartError[i] | number: '1.0-0'
+          }}</span>
+        </div>
+      </div>
+      <p class="guidance-why" *ngIf="meanDeltaE !== null">
+        Each patch's ΔE with the {{ t.settings.colorMatrix ? 'fitted' :
+        'factory' }} matrix: mean {{ meanDeltaE | number: '1.1-1' }}. Under 3 is
+        hard to see.
+      </p>
+      <table class="tune-matrix" *ngIf="matrixRows as rows">
+        <tr *ngFor="let row of rows">
+          <td *ngFor="let v of row">{{ v | number: '1.3-3' }}</td>
+        </tr>
+      </table>
+    </ng-container>
+
+    <!-- Filters -->
+    <ng-container *ngIf="step === 'filters'">
+      <h2>Sharpen and denoise</h2>
+      <p class="guidance">
+        The camera's own processing, off by default: the detector finds edges
+        better without it. The picture is the camera's now.
+      </p>
+      <div class="row">
+        <label>
+          Denoise
+          <select
+            [ngModel]="t.settings.noiseFilter"
+            (ngModelChange)="setNoiseFilter(+$event)"
+          >
+            <option *ngFor="let n of noiseFilters" [ngValue]="n.value">
+              {{ n.name }}
+            </option>
+          </select>
+        </label>
+        <label>
+          Sharpen, 0 is off
+          <input
+            type="number"
+            min="0"
+            max="255"
+            [ngModel]="t.settings.sharpness"
+            (change)="setSharpness(+$any($event.target).value)"
+          />
+        </label>
+      </div>
+    </ng-container>
+
+    <!-- Verify and save -->
+    <ng-container *ngIf="step === 'verify'">
+      <h2>Verify and save</h2>
+      <p class="guidance">
+        The camera's own processed picture, with these settings, measured over
+        {{ 200 }} frames: hold the tags still.
+      </p>
+      <dl *ngIf="t.verify as v">
+        <dt>Frames</dt>
+        <dd>{{ v.frames }} / 200</dd>
+        <dt>Tags a frame</dt>
+        <dd>{{ v.detections | number: '1.1-1' }}</dd>
+        <dt>Corner jitter</dt>
+        <dd>{{ v.jitterPx | number: '1.3-3' }} px</dd>
+        <dt>Contrast to noise</dt>
+        <dd>{{ v.contrastToNoise | number: '1.0-0' }}</dd>
+        <dt>Tag white</dt>
+        <dd>
+          <span class="swatch" [style.background]="rgb(v.tagWhite)"></span>
+          {{ v.tagWhite[0] | number: '1.0-0' }}, {{ v.tagWhite[1] | number:
+          '1.0-0' }}, {{ v.tagWhite[2] | number: '1.0-0' }}
+          <span [class.warn]="whiteOff(v.tagWhite)">(aim {{ whiteOut }})</span>
+        </dd>
+      </dl>
+      <div class="row">
+        <button type="button" (click)="action('VERIFY')" [disabled]="calibration.busy">
+          Measure again
+        </button>
+        <button
+          type="button"
+          class="primary"
+          (click)="save()"
+          [disabled]="calibration.busy"
+        >
+          {{ t.saved ? 'Saved ✓' : 'Save camera ' + status.camera }}
+        </button>
+      </div>
+      <p class="guidance-why">
+        Save writes the robot's shutter and gain, and this camera's white
+        balance, white level, color matrix and filters, to the robot's camera
+        settings; Settings shows them, to check in.
+      </p>
+    </ng-container>
+
+    <div class="tune-next" *ngIf="stepIndex < steps.length - 1">
+      <button type="button" class="primary" (click)="next()">
+        Next: {{ steps[stepIndex + 1]!.name }}
+      </button>
+    </div>
+  </section>
+</div>

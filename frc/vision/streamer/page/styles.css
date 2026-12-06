@@ -408,6 +408,7 @@ main.calibrate h3 {
 
 main.calibrate button,
 main.focus button,
+main.tune button,
 .banner button {
   background: var(--bg);
   border: 1px solid var(--line);
@@ -419,7 +420,8 @@ main.focus button,
 }
 
 main.calibrate button.primary,
-main.focus button.primary {
+main.focus button.primary,
+main.tune button.primary {
   background: var(--accent);
   border-color: var(--accent);
   color: #0b1220;
@@ -427,13 +429,15 @@ main.focus button.primary {
 }
 
 main.calibrate button:disabled,
-main.focus button:disabled {
+main.focus button:disabled,
+main.tune button:disabled {
   opacity: 0.45;
   cursor: default;
 }
 
 main.calibrate button.link,
-main.focus button.link {
+main.focus button.link,
+main.tune button.link {
   background: none;
   border: none;
   color: var(--accent);
@@ -443,7 +447,9 @@ main.focus button.link {
 main.calibrate input,
 main.calibrate select,
 main.focus input,
-main.focus select {
+main.tune input,
+main.focus select,
+main.tune select {
   background: var(--bg);
   border: 1px solid var(--line);
   border-radius: 4px;
@@ -454,12 +460,14 @@ main.focus select {
 }
 
 main.calibrate input[type="number"],
-main.focus input[type="number"] {
+main.focus input[type="number"],
+main.tune input[type="number"] {
   width: 6em;
 }
 
 main.calibrate label,
-main.focus label {
+main.focus label,
+main.tune label {
   display: inline-flex;
   flex-direction: column;
   gap: 2px;
@@ -1222,4 +1230,191 @@ main.focus .focus-live camera-tile.still {
 
 .print-form input[type="number"] {
   width: 6em;
+}
+
+/* The Tune tab: laid out as the Focus tab, its steps down the side. */
+main.tune {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px;
+}
+
+main.tune h2 {
+  font-size: 15px;
+  margin: 0 0 8px;
+}
+
+main.tune .tune-live camera-tile {
+  border: 4px solid var(--line);
+  border-radius: 10px;
+}
+
+.tune-settings {
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  margin: 4px 0;
+}
+
+.tune-step .row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: end;
+  margin: 8px 0;
+}
+
+.tune-gain {
+  align-items: center !important;
+}
+
+.tune-big {
+  font-size: 22px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  min-width: 4.5em;
+  text-align: center;
+  color: var(--text);
+}
+
+.tune-table,
+.tune-matrix {
+  border-collapse: collapse;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  margin: 8px 0;
+}
+
+.tune-table th,
+.tune-table td,
+.tune-matrix td {
+  padding: 3px 8px;
+  text-align: right;
+  border-bottom: 1px solid var(--line);
+}
+
+.tune-table th {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.tune-histogram {
+  width: 100%;
+  max-width: 640px;
+  height: auto;
+  margin: 8px 0;
+}
+
+.tune-histogram polyline {
+  fill: none;
+  stroke-width: 2;
+}
+
+.tune-histogram .red {
+  stroke: #ff6b6b;
+}
+
+.tune-histogram .green {
+  stroke: #5fd68a;
+}
+
+.tune-histogram .blue {
+  stroke: #5ea8ff;
+}
+
+.tune-histogram .axis {
+  stroke: var(--line);
+}
+
+.tune-histogram .target {
+  stroke: var(--warn);
+  stroke-dasharray: 4 3;
+}
+
+.tune-histogram .clip {
+  stroke: var(--bad);
+}
+
+.tune-histogram text {
+  fill: var(--muted);
+  font-size: 9px;
+}
+
+.tune-chart {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 4px;
+  max-width: 420px;
+  margin: 8px 0;
+}
+
+.tune-chart .patch {
+  aspect-ratio: 1;
+  border-radius: 4px;
+  display: grid;
+  place-items: center;
+}
+
+.tune-chart .patch span {
+  background: rgba(0, 0, 0, 0.6);
+  color: #fff;
+  border-radius: 3px;
+  padding: 0 4px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.tune-chart .patch span.close {
+  color: var(--warn);
+}
+
+.tune-chart .patch span.off {
+  color: var(--bad);
+}
+
+.swatch {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  border-radius: 3px;
+  vertical-align: middle;
+  border: 1px solid var(--line);
+}
+
+.tune-next {
+  margin-top: 12px;
+  display: flex;
+  justify-content: flex-end;
+}
+
+tune-panel {
+  display: block;
+}
+
+.tune-step .guidance {
+  font-size: 15px;
+  line-height: 1.4;
+  margin: 8px 0;
+}
+
+.tune-step .guidance-why {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.tune-step dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 16px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.tune-step dt {
+  color: var(--muted);
+}
+
+.tune-step dd {
+  margin: 0;
 }

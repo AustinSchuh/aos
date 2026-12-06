@@ -9,9 +9,16 @@ import {
   parseTargets,
 } from './focus.js';
 import {Calibration, parseCalibration} from './intrinsics.js';
+import {parseTuning, TuningStatus} from './tuning.js';
 
 export type SessionState =
-  'IDLE' | 'COLLECTING' | 'SOLVING' | 'SOLVED' | 'VALIDATING' | 'FOCUSING';
+  | 'IDLE'
+  | 'COLLECTING'
+  | 'SOLVING'
+  | 'SOLVED'
+  | 'VALIDATING'
+  | 'FOCUSING'
+  | 'TUNING';
 
 export type ValidationCheck = 'STRAIGHTNESS' | 'RIGIDITY' | 'TWO_TAG';
 
@@ -85,6 +92,8 @@ export interface SessionStatus {
   error: string;
   /** Changes when there's a new Session to fetch. */
   sessionSequence: number;
+  /** Tuning: what's measured and tried; null otherwise. */
+  tuning: TuningStatus | null;
 }
 
 /** A ChArUco board; lengths in meters. */
@@ -220,6 +229,7 @@ const STATES: SessionState[] = [
   'SOLVED',
   'VALIDATING',
   'FOCUSING',
+  'TUNING',
 ];
 
 function state(value: unknown): SessionState {
@@ -258,6 +268,7 @@ export function parseStatus(message: unknown): SessionStatus | null {
     targetCaptures: num(m['target_captures'], 70),
     error: str(m['error']),
     sessionSequence: num(m['session_sequence']),
+    tuning: parseTuning(m['tuning']),
   };
 }
 
@@ -761,6 +772,9 @@ export interface Command {
   print_a_mm?: number;
   print_b_mm?: number;
   focus_record?: Json;
+  tune?: boolean;
+  tuning?: Json;
+  raw?: boolean;
 }
 
 /** A new session's id. */
