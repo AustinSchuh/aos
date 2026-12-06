@@ -460,6 +460,8 @@
     },
     {
       "name": "camera_reader1",
+      /* Off while testing: nothing, or a ThriftyCam, is on this port. */
+      "autostart": false,
       "scheduling_policy": "SCHEDULER_FIFO",
       "priority": 25,
       "executable_name": "camera_reader",
@@ -476,6 +478,8 @@
     },
     {
       "name": "camera_reader2",
+      /* Off while testing: nothing, or a ThriftyCam, is on this port. */
+      "autostart": false,
       "scheduling_policy": "SCHEDULER_FIFO",
       "priority": 25,
       "executable_name": "camera_reader",
@@ -492,6 +496,8 @@
     },
     {
       "name": "camera_reader3",
+      /* Off while testing: nothing, or a ThriftyCam, is on this port. */
+      "autostart": false,
       "scheduling_policy": "SCHEDULER_FIFO",
       "priority": 25,
       "executable_name": "camera_reader",
@@ -731,7 +737,8 @@
       "name": "yolo",
       "scheduling_policy": "SCHEDULER_FIFO",
       "priority": 6,
-      "autostart": true,
+      /* Off until there's a valid model: with_auto.engine isn't on the robot. */
+      "autostart": false,
       /*"args": ["--engine_path=/home/pi/bin/best416x.engine", "--nodie_on_malloc"],*/
       /*"args": ["--engine_path=/home/pi/bin/reexported29.engine", "--nodie_on_malloc", "--skip=0"],*/
       "args": ["--engine_path=/home/pi/bin/with_auto.engine", "--nodie_on_malloc", "--skip=0"],
