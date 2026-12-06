@@ -59,39 +59,31 @@ ExposureAdjuster::ExposureAdjuster(aos::EventLoop *event_loop, Options options)
 }
 
 void ExposureAdjuster::Load() {
-  if (options_.settings_file.empty() ||
-      !std::filesystem::exists(options_.settings_file)) {
-    return;
-  }
-  std::ifstream file(options_.settings_file);
-  std::stringstream json;
-  json << file.rdbuf();
-  const aos::FlatbufferDetachedBuffer<CameraStreamSettings> settings =
-      aos::JsonToFlatbuffer<CameraStreamSettings>(json.str());
-  if (settings.span().empty()) {
-    ABSL_LOG(ERROR) << "Ignoring " << options_.settings_file
-                    << ", which isn't CameraStreamSettings JSON";
-    return;
-  }
-  if (settings.message().has_exposure_100us()) {
-    exposure_100us_ = settings.message().exposure_100us();
-  }
-  if (settings.message().has_gain()) {
-    gain_ = settings.message().gain();
-  }
-  ABSL_LOG(INFO) << "Loaded " << options_.settings_file << ": "
-                 << aos::FlatbufferToJson(settings);
-}
-
-void ExposureAdjuster::Save() {
   if (options_.settings_file.empty()) {
     return;
   }
-  if (!exposure_100us_.has_value() && !gain_.has_value()) {
-    std::error_code error;
-    std::filesystem::remove(options_.settings_file, error);
+  saved_ = ReadSavedCameraSettings(options_.settings_file);
+  if (!saved_.has_value()) {
+    if (std::filesystem::exists(options_.settings_file)) {
+      ABSL_LOG(ERROR) << "Ignoring " << options_.settings_file
+                      << ", which isn't SavedCameraSettings JSON";
+    }
     return;
   }
+  if (const CameraStreamSettings *robot = saved_->message().robot()) {
+    if (robot->has_exposure_100us()) {
+      exposure_100us_ = robot->exposure_100us();
+    }
+    if (robot->has_gain()) {
+      gain_ = robot->gain();
+    }
+  }
+  ABSL_LOG(INFO) << "Loaded " << options_.settings_file << ": "
+                 << aos::FlatbufferToJson(*saved_);
+}
+
+void ExposureAdjuster::Save() {
+  // The page's exposure and gain, over whatever else the robot has saved.
   flatbuffers::FlatBufferBuilder fbb;
   fbb.ForceDefaults(true);
   CameraStreamSettings::Builder builder(fbb);
@@ -102,23 +94,22 @@ void ExposureAdjuster::Save() {
     builder.add_gain(*gain_);
   }
   fbb.Finish(builder.Finish());
-  const aos::FlatbufferDetachedBuffer<CameraStreamSettings> settings(
-      fbb.Release());
-  // Written beside it and renamed over it, so a crash never leaves half.
-  const std::string temporary = options_.settings_file + ".tmp";
-  {
-    std::ofstream file(temporary, std::ios::trunc);
-    file << aos::FlatbufferToJson(settings, {.multi_line = true}) << "\n";
-    if (!file) {
-      ABSL_LOG(ERROR) << "Failed to write " << temporary;
-      return;
-    }
+  const aos::FlatbufferDetachedBuffer<CameraStreamSettings> page(fbb.Release());
+  const aos::FlatbufferDetachedBuffer<CameraStreamSettings> rest =
+      WithoutExposureAndGain(saved_.has_value() ? saved_->message().robot()
+                                                : nullptr);
+  const aos::FlatbufferDetachedBuffer<CameraStreamSettings> robot =
+      MergeStreamSettings(&rest.message(), &page.message());
+  const aos::FlatbufferDetachedBuffer<SavedCameraSettings> nothing =
+      aos::JsonToFlatbuffer<SavedCameraSettings>("{}");
+  saved_ = ReplaceRobotSettings(
+      saved_.has_value() ? saved_->message() : nothing.message(),
+      &robot.message());
+  if (options_.settings_file.empty()) {
+    return;
   }
-  std::error_code error;
-  std::filesystem::rename(temporary, options_.settings_file, error);
-  if (error) {
-    ABSL_LOG(ERROR) << "Failed to save " << options_.settings_file << ": "
-                    << error.message();
+  if (!WriteSavedCameraSettings(options_.settings_file, saved_->message())) {
+    ABSL_LOG(ERROR) << "Failed to save " << options_.settings_file;
   }
 }
 
@@ -130,49 +121,77 @@ const CameraStreamSettings *ExposureAdjuster::Defaults() {
   return constants_fetcher_->default_camera_stream_settings();
 }
 
-void ExposureAdjuster::WriteWwwFile() {
-  if (options_.www_file.empty()) {
+void ExposureAdjuster::WriteWwwFile(const std::string &path,
+                                    std::optional<std::string> *written,
+                                    const std::string &contents) {
+  if (path.empty() || *written == contents) {
     return;
   }
-  std::string contents;
-  if (exposure_100us_.has_value() || gain_.has_value()) {
-    flatbuffers::FlatBufferBuilder fbb;
-    fbb.ForceDefaults(true);
-    CameraStreamSettings::Builder builder(fbb);
-    if (exposure_100us_.has_value()) {
-      builder.add_exposure_100us(*exposure_100us_);
-    }
-    if (gain_.has_value()) {
-      builder.add_gain(*gain_);
-    }
-    fbb.Finish(builder.Finish());
-    const aos::FlatbufferDetachedBuffer<CameraStreamSettings> saved(
-        fbb.Release());
-    const CameraStreamSettings *defaults = Defaults();
-    contents = defaults == nullptr
-                   ? aos::FlatbufferToJson(saved, {.multi_line = true})
-                   : aos::FlatbufferToJson(
-                         aos::MergeFlatBuffers(defaults, &saved.message()),
-                         {.multi_line = true});
-    contents += "\n";
-  }
-  if (www_contents_ == contents) {
-    return;
-  }
-  www_contents_ = contents;
+  *written = contents;
   std::error_code error;
   if (contents.empty()) {
-    std::filesystem::remove(options_.www_file, error);
+    std::filesystem::remove(path, error);
     return;
   }
-  std::filesystem::create_directories(
-      std::filesystem::path(options_.www_file).parent_path(), error);
-  std::ofstream file(options_.www_file, std::ios::trunc);
+  std::filesystem::create_directories(std::filesystem::path(path).parent_path(),
+                                      error);
+  std::ofstream file(path, std::ios::trunc);
   file << contents;
   if (!file) {
-    ABSL_LOG(ERROR) << "Failed to write " << options_.www_file;
-    www_contents_.reset();
+    ABSL_LOG(ERROR) << "Failed to write " << path;
+    written->reset();
   }
+}
+
+void ExposureAdjuster::WriteWwwFiles() {
+  const bool saved = saved_.has_value() && !IsEmpty(saved_->message());
+  // The robot's settings: the constants' defaults with the saved robot's over
+  // them, to check in as its camera_settings_<team>-<robot>.json.
+  std::string robot;
+  if (saved && !IsEmpty(saved_->message().robot())) {
+    robot = aos::FlatbufferToJson(
+                MergeStreamSettings(Defaults(), saved_->message().robot()),
+                {.multi_line = true}) +
+            "\n";
+  }
+  WriteWwwFile(options_.www_file, &www_contents_, robot);
+  // Each camera's own: the constants' with the saved over them, to check in
+  // as the robot's camera_stream_settings.
+  std::string cameras;
+  if (saved && saved_->message().has_cameras() &&
+      saved_->message().cameras()->size() > 0) {
+    flatbuffers::FlatBufferBuilder fbb;
+    fbb.ForceDefaults(true);
+    std::vector<flatbuffers::Offset<CameraStreamSettingsOverride>> offsets;
+    for (const CameraStreamSettingsOverride *camera :
+         *saved_->message().cameras()) {
+      const CameraStreamSettings *from_constants = nullptr;
+      if (constants_fetcher_.get() != nullptr &&
+          constants_fetcher_->has_camera_stream_settings()) {
+        for (const CameraStreamSettingsOverride *c :
+             *constants_fetcher_->camera_stream_settings()) {
+          if (c->camera_number() == camera->camera_number()) {
+            from_constants = c->settings();
+          }
+        }
+      }
+      const aos::FlatbufferDetachedBuffer<CameraStreamSettings> merged =
+          MergeStreamSettings(from_constants, camera->settings());
+      const auto settings = aos::CopyFlatBuffer(&merged.message(), &fbb);
+      CameraStreamSettingsOverride::Builder builder(fbb);
+      builder.add_camera_number(camera->camera_number());
+      builder.add_settings(settings);
+      offsets.push_back(builder.Finish());
+    }
+    const auto vector = fbb.CreateVector(offsets);
+    CameraConstants::Builder builder(fbb);
+    builder.add_camera_stream_settings(vector);
+    fbb.Finish(builder.Finish());
+    const aos::FlatbufferDetachedBuffer<CameraConstants> constants(
+        fbb.Release());
+    cameras = aos::FlatbufferToJson(constants, {.multi_line = true}) + "\n";
+  }
+  WriteWwwFile(options_.www_cameras_file, &www_cameras_contents_, cameras);
 }
 
 void ExposureAdjuster::Send() {
@@ -202,8 +221,9 @@ void ExposureAdjuster::Send() {
       gain = defaults->gain();
     }
   }
-  WriteWwwFile();
-  if (!exposure.has_value() && !gain.has_value()) {
+  WriteWwwFiles();
+  const bool saved = saved_.has_value() && !IsEmpty(saved_->message());
+  if (!exposure.has_value() && !gain.has_value() && !saved) {
     return;
   }
   // Every field set is sent, 0 included: an exposure of 0 is auto.
@@ -220,14 +240,16 @@ void ExposureAdjuster::Send() {
   const aos::FlatbufferDetachedBuffer<CameraStreamSettings> overrides(
       fbb.Release());
   // camera_reader takes each message as the whole of the settings, so send
-  // each camera its own settings from the constants with the exposure and
-  // gain over them, not the exposure and gain alone, or the rest (a camera's
-  // image processing settings) go back to the camera's defaults.
+  // each camera all of its own: from the constants, with what's saved over
+  // them, and the exposure and gain over that.  Not the exposure and gain
+  // alone, or the rest (a camera's image processing settings) would go back
+  // to the camera's defaults.
   for (size_t i = 0; i < senders_.size(); ++i) {
     const aos::FlatbufferDetachedBuffer<CameraStreamSettings> camera =
-        constants_fetcher_.get() != nullptr
-            ? StreamSettingsFor(*constants_fetcher_, camera_numbers_[i])
-            : MergeStreamSettings(nullptr, nullptr);
+        SavedStreamSettingsFor(
+            constants_fetcher_.get(),
+            saved_.has_value() ? &saved_->message() : nullptr,
+            camera_numbers_[i]);
     const aos::FlatbufferDetachedBuffer<CameraStreamSettings> merged =
         MergeStreamSettings(&camera.message(), &overrides.message());
     aos::Sender<CameraStreamSettings>::Builder builder =

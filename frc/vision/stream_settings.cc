@@ -2,11 +2,16 @@
 
 #include <algorithm>
 #include <cctype>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <vector>
 
 #include "absl/strings/match.h"
 #include "absl/strings/numbers.h"
 
 #include "aos/flatbuffer_merge.h"
+#include "aos/json_to_flatbuffer.h"
 
 namespace frc::vision {
 namespace {
@@ -134,8 +139,11 @@ flatbuffers::Offset<KayetonIspSettings> MergeKayeton(
 
 }  // namespace
 
-aos::FlatbufferDetachedBuffer<CameraStreamSettings> MergeStreamSettings(
-    const CameraStreamSettings *defaults, const CameraStreamSettings *over) {
+namespace {
+
+aos::FlatbufferDetachedBuffer<CameraStreamSettings> Merge(
+    const CameraStreamSettings *defaults, const CameraStreamSettings *over,
+    bool keep_exposure_and_gain) {
   flatbuffers::FlatBufferBuilder fbb;
   // Set fields stay set, 0 included.
   fbb.ForceDefaults(true);
@@ -143,8 +151,13 @@ aos::FlatbufferDetachedBuffer<CameraStreamSettings> MergeStreamSettings(
   using S = CameraStreamSettings;
   const S *image_width = pick([](const S &s) { return s.has_image_width(); });
   const S *image_height = pick([](const S &s) { return s.has_image_height(); });
-  const S *exposure = pick([](const S &s) { return s.has_exposure_100us(); });
-  const S *gain = pick([](const S &s) { return s.has_gain(); });
+  const S *exposure =
+      keep_exposure_and_gain
+          ? pick([](const S &s) { return s.has_exposure_100us(); })
+          : nullptr;
+  const S *gain = keep_exposure_and_gain
+                      ? pick([](const S &s) { return s.has_gain(); })
+                      : nullptr;
   const S *sharpness = pick([](const S &s) { return s.has_sharpness(); });
   const S *brightness = pick([](const S &s) { return s.has_brightness(); });
   const S *contrast = pick([](const S &s) { return s.has_contrast(); });
@@ -188,6 +201,18 @@ aos::FlatbufferDetachedBuffer<CameraStreamSettings> MergeStreamSettings(
   return aos::FlatbufferDetachedBuffer<CameraStreamSettings>(fbb.Release());
 }
 
+}  // namespace
+
+aos::FlatbufferDetachedBuffer<CameraStreamSettings> MergeStreamSettings(
+    const CameraStreamSettings *defaults, const CameraStreamSettings *over) {
+  return Merge(defaults, over, /*keep_exposure_and_gain=*/true);
+}
+
+aos::FlatbufferDetachedBuffer<CameraStreamSettings> WithoutExposureAndGain(
+    const CameraStreamSettings *settings) {
+  return Merge(settings, nullptr, /*keep_exposure_and_gain=*/false);
+}
+
 aos::FlatbufferDetachedBuffer<CameraStreamSettings> StreamSettingsFor(
     const CameraConstants &constants, int camera_number) {
   const CameraStreamSettings *over = nullptr;
@@ -200,6 +225,157 @@ aos::FlatbufferDetachedBuffer<CameraStreamSettings> StreamSettingsFor(
     }
   }
   return MergeStreamSettings(constants.default_camera_stream_settings(), over);
+}
+
+namespace {
+
+const CameraStreamSettings *CameraOf(const SavedCameraSettings *saved,
+                                     int camera_number) {
+  if (saved == nullptr || !saved->has_cameras()) return nullptr;
+  const CameraStreamSettings *found = nullptr;
+  for (const CameraStreamSettingsOverride *camera : *saved->cameras()) {
+    if (camera->camera_number() == camera_number) found = camera->settings();
+  }
+  return found;
+}
+
+// A SavedCameraSettings of `robot` and each of `cameras`.
+aos::FlatbufferDetachedBuffer<SavedCameraSettings> Build(
+    const CameraStreamSettings *robot,
+    const std::vector<std::pair<int, const CameraStreamSettings *>> &cameras) {
+  flatbuffers::FlatBufferBuilder fbb;
+  fbb.ForceDefaults(true);
+  const auto robot_offset = robot != nullptr
+                                ? aos::CopyFlatBuffer(robot, &fbb)
+                                : flatbuffers::Offset<CameraStreamSettings>();
+  std::vector<flatbuffers::Offset<CameraStreamSettingsOverride>> offsets;
+  for (const auto &[number, settings] : cameras) {
+    const auto settings_offset = aos::CopyFlatBuffer(settings, &fbb);
+    CameraStreamSettingsOverride::Builder camera(fbb);
+    camera.add_camera_number(number);
+    camera.add_settings(settings_offset);
+    offsets.push_back(camera.Finish());
+  }
+  const auto cameras_offset =
+      offsets.empty()
+          ? flatbuffers::Offset<flatbuffers::Vector<
+                flatbuffers::Offset<CameraStreamSettingsOverride>>>()
+          : fbb.CreateVector(offsets);
+  SavedCameraSettings::Builder builder(fbb);
+  if (robot != nullptr) builder.add_robot(robot_offset);
+  if (!offsets.empty()) builder.add_cameras(cameras_offset);
+  fbb.Finish(builder.Finish());
+  return aos::FlatbufferDetachedBuffer<SavedCameraSettings>(fbb.Release());
+}
+
+std::vector<std::pair<int, const CameraStreamSettings *>> Cameras(
+    const SavedCameraSettings *saved) {
+  std::vector<std::pair<int, const CameraStreamSettings *>> out;
+  if (saved != nullptr && saved->has_cameras()) {
+    for (const CameraStreamSettingsOverride *camera : *saved->cameras()) {
+      if (camera->settings() != nullptr) {
+        out.emplace_back(camera->camera_number(), camera->settings());
+      }
+    }
+  }
+  return out;
+}
+
+}  // namespace
+
+aos::FlatbufferDetachedBuffer<CameraStreamSettings> SavedStreamSettingsFor(
+    const CameraConstants *constants, const SavedCameraSettings *saved,
+    int camera_number) {
+  const aos::FlatbufferDetachedBuffer<CameraStreamSettings> from_constants =
+      constants != nullptr ? StreamSettingsFor(*constants, camera_number)
+                           : MergeStreamSettings(nullptr, nullptr);
+  const aos::FlatbufferDetachedBuffer<CameraStreamSettings> robot =
+      MergeStreamSettings(&from_constants.message(),
+                          saved != nullptr ? saved->robot() : nullptr);
+  return MergeStreamSettings(&robot.message(), CameraOf(saved, camera_number));
+}
+
+aos::FlatbufferDetachedBuffer<SavedCameraSettings> WithRobotSettings(
+    const SavedCameraSettings *saved, const CameraStreamSettings &robot) {
+  const aos::FlatbufferDetachedBuffer<CameraStreamSettings> merged =
+      MergeStreamSettings(saved != nullptr ? saved->robot() : nullptr, &robot);
+  return Build(&merged.message(), Cameras(saved));
+}
+
+aos::FlatbufferDetachedBuffer<SavedCameraSettings> WithCameraSettings(
+    const SavedCameraSettings *saved, int camera_number,
+    const CameraStreamSettings &camera) {
+  const aos::FlatbufferDetachedBuffer<CameraStreamSettings> merged =
+      MergeStreamSettings(CameraOf(saved, camera_number), &camera);
+  std::vector<std::pair<int, const CameraStreamSettings *>> cameras;
+  for (const auto &entry : Cameras(saved)) {
+    if (entry.first != camera_number) cameras.push_back(entry);
+  }
+  cameras.emplace_back(camera_number, &merged.message());
+  std::sort(cameras.begin(), cameras.end(),
+            [](const auto &a, const auto &b) { return a.first < b.first; });
+  return Build(saved != nullptr ? saved->robot() : nullptr, cameras);
+}
+
+aos::FlatbufferDetachedBuffer<SavedCameraSettings> ReplaceRobotSettings(
+    const SavedCameraSettings &saved, const CameraStreamSettings *robot) {
+  return Build(robot, Cameras(&saved));
+}
+
+bool IsEmpty(const CameraStreamSettings *settings) {
+  if (settings == nullptr) return true;
+  const flatbuffers::TypeTable *type =
+      CameraStreamSettings::MiniReflectTypeTable();
+  const flatbuffers::Table *table =
+      reinterpret_cast<const flatbuffers::Table *>(settings);
+  for (size_t i = 0; i < type->num_elems; ++i) {
+    if (table->CheckField(flatbuffers::FieldIndexToOffset(
+            static_cast<flatbuffers::voffset_t>(i)))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool IsEmpty(const SavedCameraSettings &saved) {
+  return IsEmpty(saved.robot()) &&
+         (!saved.has_cameras() || saved.cameras()->size() == 0);
+}
+
+std::optional<aos::FlatbufferDetachedBuffer<SavedCameraSettings>>
+ReadSavedCameraSettings(const std::string &path) {
+  if (!std::filesystem::exists(path)) return std::nullopt;
+  std::ifstream file(path);
+  std::stringstream json;
+  json << file.rdbuf();
+  const std::string text = json.str();
+  {
+    aos::FlatbufferDetachedBuffer<SavedCameraSettings> saved =
+        aos::JsonToFlatbuffer<SavedCameraSettings>(text);
+    if (!saved.span().empty()) return std::move(saved);
+  }
+  // The older file: the exposure and gain alone.
+  const aos::FlatbufferDetachedBuffer<CameraStreamSettings> robot =
+      aos::JsonToFlatbuffer<CameraStreamSettings>(text);
+  if (robot.span().empty()) return std::nullopt;
+  return Build(&robot.message(), {});
+}
+
+bool WriteSavedCameraSettings(const std::string &path,
+                              const SavedCameraSettings &saved) {
+  std::error_code error;
+  if (IsEmpty(saved)) {
+    std::filesystem::remove(path, error);
+    return !error;
+  }
+  const std::string temporary = path + ".tmp";
+  {
+    std::ofstream file(temporary, std::ios::trunc);
+    file << aos::FlatbufferToJson(&saved, {.multi_line = true}) << "\n";
+    if (!file) return false;
+  }
+  std::filesystem::rename(temporary, path, error);
+  return !error;
 }
 
 std::optional<int> CameraNumberOfChannel(std::string_view channel) {

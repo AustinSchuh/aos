@@ -206,7 +206,10 @@ function tab(label) {
   return page.clickButton(label);
 }
 
-/** The exposure and gain the robot saved, or null before any. */
+/**
+ * The robot's own settings it saved (SavedCameraSettings.robot), or null
+ * before any.
+ */
 function savedSettings() {
   // Read, not checked for first: the robot may remove it in between.
   let text;
@@ -218,7 +221,7 @@ function savedSettings() {
     }
     throw error;
   }
-  return JSON.parse(text);
+  return JSON.parse(text).robot ?? null;
 }
 
 /** Waits until `predicate` holds of what the robot saved. */

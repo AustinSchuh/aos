@@ -20,6 +20,17 @@ table CameraStreamSettingsOverride {
   settings:CameraStreamSettings (id: 1);
 }
 
+// Settings kept on the robot, over its constants: the exposure and gain set
+// from the page's Settings, and what the Tune tab saved.  They hold across
+// restarts and deploys; field_side_exposure_adjuster sends them, and writes
+// them out to check in.
+table SavedCameraSettings {
+  // Over default_camera_stream_settings: every camera's.
+  robot:CameraStreamSettings (id: 0);
+  // Over each camera's camera_stream_settings: its own.
+  cameras:[CameraStreamSettingsOverride] (id: 1);
+}
+
 table CameraConstants {
   calibration:[frc.vision.calibration.CameraCalibration] (id: 0);
   // Default settings to use for the cameras.
