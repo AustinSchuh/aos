@@ -16,6 +16,8 @@ enum CameraModel : ubyte {
   ARDUCAM_OV9782 = 5,
   // Innomaker OV9281 (0c45:636d, "USB Camera").
   INNOMAKER_OV9281 = 6,
+  // KAYETON KYT-U200-2034B AR0234 (1bcf:2d50, "Camera2034").
+  KAYETON_AR0234 = 7,
 }
 
 // One V4L2 control: what the camera reports for it now (VIDIOC_G_CTRL), and

@@ -17,6 +17,8 @@ TEST(IdentifyCameraTest, ByUsbIds) {
             CameraModel::THRIFTY_OV9281);
   EXPECT_EQ(IdentifyCamera(0x0c45, 0x636d, "USB Camera: USB Camera"),
             CameraModel::INNOMAKER_OV9281);
+  EXPECT_EQ(IdentifyCamera(0x1bcf, 0x2d50, "Camera2034: Camera2034"),
+            CameraModel::KAYETON_AR0234);
   EXPECT_EQ(IdentifyCamera(0x0c45, 0x636d, "Something else"),
             CameraModel::UNKNOWN);
   EXPECT_EQ(IdentifyCamera(0x046d, 0x0825, "C270 HD WEBCAM"),

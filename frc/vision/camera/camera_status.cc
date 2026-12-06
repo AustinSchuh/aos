@@ -22,6 +22,9 @@ CameraModel IdentifyCamera(uint16_t vendor_id, uint16_t product_id,
   if (vendor_id == 0x1bcf && product_id == 0x28c5) {
     return CameraModel::THRIFTY_OV9281;
   }
+  if (vendor_id == 0x1bcf && product_id == 0x2d50) {
+    return CameraModel::KAYETON_AR0234;
+  }
   if (vendor_id == 0x0c45 && product_id == 0x636d &&
       absl::StrContains(name, "USB Camera")) {
     return CameraModel::INNOMAKER_OV9281;
