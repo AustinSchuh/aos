@@ -1,0 +1,24 @@
+{
+  "image_width": 1600,
+  "image_height": 1200,
+  "frame_period": {
+    "numerator": 1,
+    "denominator": 60
+  },
+  "exposure_100us": 15,
+  "gain": 4,
+  "kayeton": {
+    "video_type": "COLOR",
+    "shutter_us": 1500,
+    "analog_gain": 4.0,
+    "white_balance": {
+      "red": 72,
+      "green": 64,
+      "blue": 166
+    },
+    "srgb_white_level": 1190,
+    "jpeg_quality": 95,
+    "noise_filter": "OFF",
+    "disable_sharpening": true
+  }
+}
