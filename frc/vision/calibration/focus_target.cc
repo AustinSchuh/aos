@@ -10,6 +10,7 @@
 #include "absl/log/absl_check.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
+#include "frc/vision/calibration/letter_pdf.h"
 #include "opencv2/aruco.hpp"
 #include "opencv2/calib3d.hpp"
 #include "opencv2/imgproc.hpp"
@@ -353,61 +354,26 @@ std::string FocusTargetSvg(int sheet) {
   return svg;
 }
 
-namespace {
-
-// Escapes a string for a PDF literal string.
-std::string PdfString(std::string_view text) {
-  std::string out;
-  for (char c : text) {
-    if (c == '(' || c == ')' || c == '\\') out.push_back('\\');
-    out.push_back(c);
-  }
-  return out;
-}
-
-// Roughly how wide `text` is in Helvetica, in ems: for centering.
-double HelveticaEms(std::string_view text) {
-  double ems = 0;
-  for (char c : text) {
-    ems += c == ' '                                      ? 0.278
-           : (c == '.' || c == ',' || c == ':')          ? 0.278
-           : std::isdigit(static_cast<unsigned char>(c)) ? 0.556
-           : std::isupper(static_cast<unsigned char>(c)) ? 0.667
-                                                         : 0.5;
-  }
-  return ems;
-}
-
-}  // namespace
-
 std::string FocusTargetPdf(int sheet) {
   ABSL_CHECK(sheet >= 0 && sheet < kSheets) << sheet;
-  // Drawn in millimeters from the top left, as the SVG is: the page is
-  // 612 x 792 points, 72 to the inch.
-  constexpr double kPointsPerMm = 72.0 / 25.4;
-  std::string content =
-      absl::StrFormat("%.6f 0 0 %.6f 0 %.4f cm\n", kPointsPerMm, -kPointsPerMm,
-                      kSheetHeightMm * kPointsPerMm);
-  const auto rect = [&](double x, double y, double w, double h) {
-    absl::StrAppend(&content,
-                    absl::StrFormat("%.3f %.3f %.3f %.3f re f\n", x, y, w, h));
-  };
+  // Drawn in millimeters from the top left, as the SVG is.
+  LetterPdf page;
   for (int k = 0; k < 2; ++k) {
     const cv::Mat cells = MarkerCells(2 * sheet + k);
     const double cell = kMarkerMm / cells.cols;
-    absl::StrAppend(&content, "0 g\n");
-    rect(kMarkerXMm[k], kMarkerYMm, kMarkerMm, kMarkerMm);
-    absl::StrAppend(&content, "1 g\n");
+    page.Gray(0);
+    page.Rect(kMarkerXMm[k], kMarkerYMm, kMarkerMm, kMarkerMm);
+    page.Gray(1);
     for (int y = 0; y < cells.rows; ++y) {
       for (int x = 0; x < cells.cols; ++x) {
         if (cells.at<uchar>(y, x) == 0) continue;
-        rect(kMarkerXMm[k] + x * cell, kMarkerYMm + y * cell, cell + 0.01,
+        page.Rect(kMarkerXMm[k] + x * cell, kMarkerYMm + y * cell, cell + 0.01,
              cell + 0.01);
       }
     }
   }
   // The star's black wedges, each arc a cubic Bezier.
-  absl::StrAppend(&content, "0 g\n");
+  page.Gray(0);
   const double span = 2 * std::numbers::pi / kSpokes;
   const double handle = 4.0 / 3.0 * std::tan(span / 4) * kStarRadiusMm;
   for (int i = 0; i < kSpokes; i += 2) {
@@ -416,8 +382,7 @@ std::string FocusTargetPdf(int sheet) {
     const double y0 = kStarYMm + kStarRadiusMm * std::sin(a0);
     const double x1 = kStarXMm + kStarRadiusMm * std::cos(a1);
     const double y1 = kStarYMm + kStarRadiusMm * std::sin(a1);
-    absl::StrAppend(
-        &content,
+    page.Append(
         absl::StrFormat("%.4f %.4f m %.4f %.4f l %.4f %.4f %.4f %.4f %.4f "
                         "%.4f c h f\n",
                         kStarXMm, kStarYMm, x0, y0, x0 - handle * std::sin(a0),
@@ -427,66 +392,31 @@ std::string FocusTargetPdf(int sheet) {
   // The measuring marks, between fine ticks.
   const double ax0 = kStarXMm - kMarkMm / 2, ax1 = kStarXMm + kMarkMm / 2;
   const double by0 = kStarYMm - kMarkMm / 2, by1 = kStarYMm + kMarkMm / 2;
-  absl::StrAppend(
-      &content,
+  page.Append(
       absl::StrFormat("0 G 0.2 w\n%.2f 91 m %.2f 91 l S\n%.2f 88.5 m %.2f "
                       "93.5 l S\n%.2f 88.5 m %.2f 93.5 l S\n16 %.2f m 16 %.2f "
                       "l S\n13.5 %.2f m 18.5 %.2f l S\n13.5 %.2f m 18.5 %.2f "
                       "l S\n",
                       ax0, ax1, ax0, ax0, ax1, ax1, by0, by1, by0, by0, by1,
                       by1));
-  // Text, unflipped: the text matrix undoes the page's y flip.
-  const auto text = [&](std::string_view font, double size, double x, double y,
-                        std::string_view words, bool up = false) {
-    absl::StrAppend(
-        &content, absl::StrFormat("BT /%s %.2f Tf %s %.3f %.3f Tm (%s) Tj ET\n",
-                                  font, size, up ? "0 -1 -1 0" : "1 0 0 -1", x,
-                                  y, PdfString(words)));
-  };
   const std::string a = "A: 150.0 mm, tick centre to tick centre";
-  text("F1", 2.6, kStarXMm - HelveticaEms(a) * 2.6 / 2, 95, a);
+  page.Text("F1", 2.6, kStarXMm - HelveticaEms(a) * 2.6 / 2, 95, a);
   const std::string b = "B: 150.0 mm, tick centre to tick centre";
-  text("F1", 2.6, 12, kStarYMm + HelveticaEms(b) * 2.6 / 2, b,
+  page.Text("F1", 2.6, 12, kStarYMm + HelveticaEms(b) * 2.6 / 2, b,
        /*up=*/true);
-  text("F2", 3.4, 14, 253,
+  page.Text("F2", 3.4, 14, 253,
        absl::StrFormat("Focus target %d of %d: vision page, Focus tab. Markers "
                        "4x4_50 ids %d, %d. %d spokes.",
                        sheet + 1, kSheets, 2 * sheet, 2 * sheet + 1, kSpokes));
-  text("F1", 3, 14, 258.5,
+  page.Text("F1", 3, 14, 258.5,
        "1. Print on US Letter at Actual size (100%). Fit to page shrinks it.");
-  text("F1", 3, 14, 263,
+  page.Text("F1", 3, 14, 263,
        "2. Measure A and B from the centre of one tick to the centre of the "
        "other, and enter both on the page.");
-  text("F1", 3, 14, 267.5,
+  page.Text("F1", 3, 14, 267.5,
        "3. Mount it flat on foam board or stiff card. Don't fold or bend it.");
-  text("F1", 3, 14, 272, "4. Light it evenly, with no glare on the black.");
-
-  // The file: its objects, then where each starts.
-  std::vector<std::string> objects = {
-      "<< /Type /Catalog /Pages 2 0 R >>",
-      "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R "
-      "/Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> >>",
-      absl::StrCat("<< /Length ", content.size(), " >>\nstream\n", content,
-                   "endstream"),
-      "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-      "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>",
-  };
-  std::string pdf = "%PDF-1.4\n";
-  std::vector<size_t> offsets;
-  for (size_t i = 0; i < objects.size(); ++i) {
-    offsets.push_back(pdf.size());
-    absl::StrAppend(&pdf, i + 1, " 0 obj\n", objects[i], "\nendobj\n");
-  }
-  const size_t xref = pdf.size();
-  absl::StrAppend(&pdf, "xref\n0 ", objects.size() + 1,
-                  "\n0000000000 65535 f \n");
-  for (size_t offset : offsets) {
-    absl::StrAppend(&pdf, absl::StrFormat("%010d 00000 n \n", offset));
-  }
-  absl::StrAppend(&pdf, "trailer\n<< /Size ", objects.size() + 1,
-                  " /Root 1 0 R >>\nstartxref\n", xref, "\n%%EOF\n");
-  return pdf;
+  page.Text("F1", 3, 14, 272, "4. Light it evenly, with no glare on the black.");
+  return page.Pdf();
 }
 
 cv::Mat RenderFocusTarget(int sheet, double pixels_per_mm) {

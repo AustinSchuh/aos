@@ -124,12 +124,23 @@ cc_test(
 )
 
 cc_library(
+    name = "letter_pdf",
+    srcs = ["letter_pdf.cc"],
+    hdrs = ["letter_pdf.h"],
+    deps = [
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/strings:str_format",
+    ],
+)
+
+cc_library(
     name = "focus_target",
     srcs = ["focus_target.cc"],
     hdrs = ["focus_target.h"],
     target_compatible_with = ["@platforms//os:linux"],
     visibility = ["//visibility:public"],
     deps = [
+        ":letter_pdf",
         "//frc/vision/util:vision_util_lib",
         "//third_party:opencv",
         "@com_google_absl//absl/log:absl_check",
