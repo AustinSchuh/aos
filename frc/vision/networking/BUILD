@@ -74,6 +74,7 @@ cc_binary(
     ],
     visibility = ["//visibility:public"],
     deps = [
+        "@com_google_absl//absl/cleanup",
         "//frc/vision:require_realtime",
         "//aos:configuration",
         "//aos:init",
