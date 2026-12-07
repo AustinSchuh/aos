@@ -820,6 +820,13 @@ test("calibrating: start, captures, export, download, cancel", async () => {
     ),
     /^[\d.]+ px$/,
   );
+  // The live view is mirrored, as people facing the camera expect.
+  assert.equal(
+    await page.evaluate(
+      `getComputedStyle(document.querySelector('.calibrate-live video')).transform`,
+    ),
+    "matrix(-1, 0, 0, 1, 0, 0)",
+  );
   // The steps beside the live view, one at a time.
   const step = (name) =>
     page.evaluate(`(() => {

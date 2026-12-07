@@ -34,6 +34,9 @@ type CalibrateStep =
   | 'solve'
   | 'validate';
 
+/** Where the page keeps whether to mirror the live view, in this browser. */
+const MIRROR_KEY = 'vision.calibrate.mirror';
+
 /** A board as the editor holds it: lengths in millimeters, as people measure them. */
 interface BoardForm {
   squaresX: number;
@@ -88,6 +91,11 @@ export class CalibratePanel {
   ];
   /** The step shown beside the live view; the rest are a click away. */
   step: CalibrateStep = 'capture';
+  /**
+   * Show the camera as a mirror does: facing it, moving the board right then moves it right on
+   * the screen.  Kept in this browser.
+   */
+  mirror = readMirror();
 
   /** The camera to start on. */
   camera: number | null = null;
@@ -130,6 +138,15 @@ export class CalibratePanel {
     readonly calibration: CalibrationSession,
     readonly streams: CameraStreams,
   ) {}
+
+  setMirror(mirror: boolean): void {
+    this.mirror = mirror;
+    try {
+      localStorage.setItem(MIRROR_KEY, mirror ? '1' : '0');
+    } catch {
+      // No storage: it lasts until the page is reloaded.
+    }
+  }
 
   /** Whether `step` has what it's for. */
   isDone(step: CalibrateStep): boolean {
@@ -495,5 +512,13 @@ export class CalibratePanel {
         `<img src="${session.boardImagePath}" onload="print()">`,
     );
     page?.document.close();
+  }
+}
+
+function readMirror(): boolean {
+  try {
+    return localStorage.getItem(MIRROR_KEY) !== '0';
+  } catch {
+    return true;
   }
 }

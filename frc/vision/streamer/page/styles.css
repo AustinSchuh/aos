@@ -406,6 +406,18 @@ main.calibrate .calibrate-layout {
   }
 }
 
+/* Like a mirror, so the board moves on the screen the way it's moved; the overlay is in the
+   video, so it flips with it. */
+camera-tile.mirrored video {
+  transform: scaleX(-1);
+}
+
+main.calibrate .mirror-toggle {
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
+}
+
 main.calibrate .calibrate-live camera-tile {
   aspect-ratio: 1600 / 1304;
   margin: 8px 0;

@@ -63,6 +63,10 @@
       <h2>Calibrating camera {{ status.camera }}</h2>
       <span class="calibrate-state">{{ status.state | lowercase }}</span>
       <span class="spacer"></span>
+      <label class="mirror-toggle" title="Show the camera as a mirror does, so moving the board right moves it right on the screen">
+        <input type="checkbox" [ngModel]="mirror" (ngModelChange)="setMirror($event)" />
+        Mirror
+      </label>
       <button type="button" (click)="finish()" [disabled]="calibration.busy">
         Finish
       </button>
@@ -75,6 +79,7 @@
       would help is captured, outline or not.
     </p>
     <camera-tile
+      [class.mirrored]="mirror"
       [class.captured]="calibration.justCaptured !== null"
       [class.still]="collecting && status.still"
       [class.moving]="collecting && !status.still && status.corners > 0"
