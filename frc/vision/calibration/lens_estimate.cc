@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <numbers>
+#include <numeric>
 
 #include "Eigen/Geometry"
 #include "absl/log/absl_check.h"
@@ -149,10 +151,12 @@ Matrix LensEstimate::Information(const Parameters &parameters,
 }
 
 double LensEstimate::Gain(const std::vector<cv::Point3f> &object,
-                          const cv::Vec3d &rvec, const cv::Vec3d &tvec) const {
+                          const cv::Vec3d &rvec, const cv::Vec3d &tvec,
+                          Objective objective) const {
   const Matrix information =
       information_ + Information(parameters_, ToDouble(object), rvec, tvec);
-  return 1.0 - Mean(information.inverse()) / Mean(covariance_);
+  return 1.0 - Measure(information.inverse(), objective) /
+                   Measure(covariance_, objective);
 }
 
 bool LensEstimate::Add(const std::vector<cv::Point3f> &object,
@@ -315,14 +319,20 @@ void LensEstimate::Update() {
   grid_jacobian_ = Project(parameters_, rays, cv::Vec3d(), cv::Vec3d()).A;
 }
 
-double LensEstimate::Mean(const Matrix &covariance) const {
-  double total = 0;
+double LensEstimate::Measure(const Matrix &covariance,
+                             Objective objective) const {
   const int cells = grid_jacobian_.rows() / 2;
+  std::vector<double> map(cells);
   for (int c = 0; c < cells; ++c) {
     const Eigen::Matrix<double, 2, 8> J = grid_jacobian_.middleRows<2>(2 * c);
-    total += std::sqrt((J * covariance * J.transpose()).trace());
+    map[c] = std::sqrt((J * covariance * J.transpose()).trace());
   }
-  return total / cells;
+  // The mean of all of them, or of the worst tenth.
+  const int count =
+      objective == Objective::kMean ? cells : std::max(1, cells / 10);
+  std::nth_element(map.begin(), map.begin() + (count - 1), map.end(),
+                   std::greater<double>());
+  return std::accumulate(map.begin(), map.begin() + count, 0.0) / count;
 }
 
 std::vector<double> LensEstimate::UncertaintyMap() const {
@@ -334,7 +344,13 @@ std::vector<double> LensEstimate::UncertaintyMap() const {
   return map;
 }
 
-double LensEstimate::MeanUncertainty() const { return Mean(covariance_); }
+double LensEstimate::MeanUncertainty() const {
+  return Measure(covariance_, Objective::kMean);
+}
+
+double LensEstimate::WorstUncertainty() const {
+  return Measure(covariance_, Objective::kWorst);
+}
 
 LensEstimate::FieldOfView LensEstimate::FieldOfViewDeg() const {
   const double w = image_size_.width, h = image_size_.height;
@@ -446,7 +462,8 @@ std::optional<BoardTarget> NextTarget(const LensEstimate &estimate,
                                       const std::vector<cv::Point2f> &avoid,
                                       int candidates, std::mt19937 *random,
                                       double min_distance,
-                                      double max_distance) {
+                                      double max_distance,
+                                      LensEstimate::Objective objective) {
   const cv::Size size = estimate.image_size();
   const CameraLens lens = estimate.lens();
   const LensEstimate::Parameters &p = estimate.parameters();
@@ -515,7 +532,7 @@ std::optional<BoardTarget> NextTarget(const LensEstimate &estimate,
     if (!std::all_of(drawn.begin(), drawn.end(), inside)) {
       continue;
     }
-    const double gain = estimate.Gain(corners, rvec, tvec);
+    const double gain = estimate.Gain(corners, rvec, tvec, objective);
     if (!best.has_value() || gain > best->gain) {
       best = BoardTarget{.rvec = rvec,
                          .tvec = tvec,

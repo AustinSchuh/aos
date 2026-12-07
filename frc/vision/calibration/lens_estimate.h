@@ -69,10 +69,16 @@ class LensEstimate {
       const std::vector<cv::Point3f> &object,
       const std::vector<cv::Point2f> &image) const;
 
+  // What a view is worth: shrinking the uncertainty across the image, or
+  // where it's worst (the worst tenth of the grid's cells, so one cell in a
+  // corner no board reaches can't hold everything up).
+  enum class Objective { kMean, kWorst };
+
   // How much a view of `object` at (rvec, tvec) would shrink the mean
-  // uncertainty, 0 to 1.
+  // uncertainty, or the worst, 0 to 1.
   double Gain(const std::vector<cv::Point3f> &object, const cv::Vec3d &rvec,
-              const cv::Vec3d &tvec) const;
+              const cv::Vec3d &tvec,
+              Objective objective = Objective::kMean) const;
 
   // Adds a view of `object` seen at `image`, and solves again.  False, and
   // nothing added, if it has no pose.
@@ -94,6 +100,8 @@ class LensEstimate {
   std::vector<double> UncertaintyMap() const;
   // Its mean.
   double MeanUncertainty() const;
+  // The mean of its worst tenth.
+  double WorstUncertainty() const;
 
   // The angle the image spans, distortion and all, in degrees: across its
   // middle, down it, and corner to corner.
@@ -122,7 +130,8 @@ class LensEstimate {
   void Solve();
   // The covariance and the grid's Jacobian, at the current intrinsics.
   void Update();
-  double Mean(const Matrix &covariance) const;
+  // The uncertainty with `covariance`, by `objective`.
+  double Measure(const Matrix &covariance, Objective objective) const;
 
   const cv::Size image_size_;
   const Options options_;
@@ -157,11 +166,13 @@ struct BoardTarget {
 // farther than `max_distance`: none of it, along the camera's axis, in
 // meters.  That's the range in focus (InFocus).  None centred within 15% of
 // the image's width of one of `avoid`, poses skipped.  nullopt if none fits.
+// Its gain is by `objective`.
 std::optional<BoardTarget> NextTarget(
     const LensEstimate &estimate, const BoardSpec &board,
     const std::vector<cv::Point2f> &avoid, int candidates, std::mt19937 *random,
     double min_distance = 0.0,
-    double max_distance = std::numeric_limits<double>::infinity());
+    double max_distance = std::numeric_limits<double>::infinity(),
+    LensEstimate::Objective objective = LensEstimate::Objective::kMean);
 
 // The nearest distance in focus with a lens of `focal_length_mm` at
 // `f_number` focused at infinity, in meters, for a circle of confusion of

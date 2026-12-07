@@ -1,6 +1,7 @@
 #include "frc/vision/calibration/lens_estimate.h"
 
 #include <cmath>
+#include <limits>
 #include <numbers>
 #include <random>
 
@@ -193,6 +194,28 @@ TEST(LensEstimateTest, AViewWhereNoneHaveBeenIsWorthMore) {
   cv::Point2f other_centre(0, 0);
   for (const cv::Point2f &p : other->outline) other_centre += p * 0.25f;
   EXPECT_GT(cv::norm(other_centre - centre), 0.15 * kSize.width);
+
+  // Where it's worst is worse than across the image, and a view in the
+  // corner does more there still.
+  EXPECT_GT(estimate.WorstUncertainty(), 1.5 * estimate.MeanUncertainty());
+  EXPECT_GT(estimate.Gain(corners, corner.first, corner.second,
+                          LensEstimate::Objective::kWorst),
+            2 * estimate.Gain(corners, middle.first, middle.second,
+                              LensEstimate::Objective::kWorst));
+  // Aiming at the worst picks, from the same poses, one which does the most
+  // there.
+  std::mt19937 mean_random(2), worst_random(2);
+  const std::optional<BoardTarget> for_mean =
+      NextTarget(estimate, board, {}, 200, &mean_random);
+  const std::optional<BoardTarget> for_worst =
+      NextTarget(estimate, board, {}, 200, &worst_random, 0.0,
+                 std::numeric_limits<double>::infinity(),
+                 LensEstimate::Objective::kWorst);
+  ASSERT_TRUE(for_mean.has_value());
+  ASSERT_TRUE(for_worst.has_value());
+  EXPECT_GE(for_worst->gain,
+            estimate.Gain(corners, for_mean->rvec, for_mean->tvec,
+                          LensEstimate::Objective::kWorst));
 }
 
 TEST(LensEstimateTest, UndoingAViewUndoesItsPull) {

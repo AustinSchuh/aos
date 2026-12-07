@@ -70,6 +70,9 @@ class CalibrationServer {
     // Where the robot's saved camera settings are, for the Tune tab (as
     // field_side_exposure_adjuster keeps them).
     std::string camera_settings_file = "/home/pi/camera_settings.json";
+    // Past target_captures, collecting goes on until the worst tenth of the
+    // image is this sure, in pixels (the page's "good").
+    double good_px = 0.2;
   };
 
   CalibrationServer(aos::EventLoop *event_loop, Options options);
@@ -149,6 +152,12 @@ class CalibrationServer {
   void RebuildEstimate();
   // Picks the pose to ask for next.
   void NewTarget();
+  // What captures are for: the mean uncertainty until target_captures_, then
+  // the worst.
+  LensEstimate::Objective Objective() const;
+  // Whether collecting is done: target_captures_ taken and the worst
+  // uncertainty good, or kMaxCaptures.
+  bool CollectedEnough() const;
   // The distances in focus with this camera's lens, if it's known.
   std::optional<FocusRange> Focus() const;
   absl::Status SetLens(const calibration::LensSpec &lens);

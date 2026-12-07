@@ -212,6 +212,8 @@ table Status {
   // Today's capture gate's measures of motion, no longer sent.
   moved:double (id: 6, deprecated);
   motion:double (id: 7, deprecated);
+  // Captures taken, and the least to take: collecting goes on after that
+  // until worst_uncertainty_px is at most good_px, or max_captures.
   captures:int (id: 8);
   target_captures:int (id: 9);
   // The last command's error, if it failed.
@@ -257,6 +259,12 @@ table Status {
   targets:[FocusTarget] (id: 29);
   // Tuning: what it's trying and measuring.
   tuning:TuningStatus (id: 30);
+  // Like uncertainty_px, but the mean of the worst tenth of the image, and
+  // what it should come down to.  Past target_captures, targets and the gain
+  // are for it rather than the mean.
+  worst_uncertainty_px:double (id: 31);
+  good_px:double (id: 32);
+  max_captures:int (id: 33);
 }
 
 root_type Status;

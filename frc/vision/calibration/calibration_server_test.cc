@@ -215,6 +215,7 @@ class CalibrationServerTest : public ::testing::Test {
                         .period = std::chrono::milliseconds(100),
                         .tag_size = 0.1651,
                         .camera_settings_file = tmp_ / "camera_settings.json",
+                        .good_px = good_px_,
                     });
   }
 
@@ -267,6 +268,9 @@ class CalibrationServerTest : public ::testing::Test {
   aos::FlatbufferDetachedBuffer<aos::Configuration> config_;
   aos::SimulatedEventLoopFactory factory_;
   std::unique_ptr<aos::EventLoop> server_loop_;
+  // Collecting stops at the captures asked for unless a test asks for it to
+  // go on until the worst is good.
+  double good_px_ = 1000.0;
   std::unique_ptr<aos::EventLoop> test_loop_;
   aos::Sender<calibration::Command> command_sender_;
   aos::Sender<CameraImage> image_sender_;
@@ -286,6 +290,21 @@ TEST_F(CalibrationServerTest, IdleUntilStarted) {
   EXPECT_EQ(Status().verdict(), FrameVerdict::NOT_COLLECTING);
   Command(CommandAction::CAPTURE);
   EXPECT_NE(Status().error()->string_view(), "");
+}
+
+// The captures asked for are the least: collecting goes on, for where the lens
+// is least known, until that's good.
+TEST_F(CalibrationServerTest, CollectsUntilTheWorstIsGood) {
+  good_px_ = 1e-6;
+  RestartServer();
+  Command(CommandAction::START, Args().Target(10));
+  ShowPoses(16);
+  EXPECT_GT(Status().captures(), 10);
+  EXPECT_NE(Status().verdict(), FrameVerdict::TARGET_REACHED);
+  EXPECT_EQ(Status().target_captures(), 10);
+  EXPECT_NEAR(Status().good_px(), 1e-6, 1e-12);
+  EXPECT_EQ(Status().max_captures(), 500);
+  EXPECT_GT(Status().worst_uncertainty_px(), Status().uncertainty_px());
 }
 
 TEST_F(CalibrationServerTest, CalibratesSavesAndRemembers) {

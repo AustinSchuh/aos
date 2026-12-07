@@ -71,6 +71,8 @@ constexpr double kNewPixels = 30.0;
 // The least a still, new frame must shrink the mean uncertainty by to be
 // captured.  Low: more captures cost only time.
 constexpr double kMinGain = 0.005;
+// The most captures collecting takes, however unsure the lens still is.
+constexpr int kMaxCaptures = 500;
 // How much of the target the board must cover to be on it.
 constexpr double kOnTarget = 0.8;
 // The candidate poses a target is the best of.
@@ -297,7 +299,8 @@ absl::Status CalibrationServer::Execute(const calibration::Command &command) {
       }
       return UseBoard(BoardSpecFromFlatbuffer(*command.board()));
     case CommandAction::SET_TARGET:
-      if (command.target_captures() < 10 || command.target_captures() > 500) {
+      if (command.target_captures() < 10 ||
+          command.target_captures() > kMaxCaptures) {
         return absl::InvalidArgumentError(absl::StrCat(
             "Aim for 10 to 500 captures, not ", command.target_captures()));
       }
@@ -775,8 +778,22 @@ void CalibrationServer::NewTarget() {
   target_ = NextTarget(
       *estimate_, board_, skipped_, kTargetCandidates, &random_,
       Focus() ? Focus()->near_m : 0.0,
-      Focus() ? Focus()->far_m : std::numeric_limits<double>::infinity());
+      Focus() ? Focus()->far_m : std::numeric_limits<double>::infinity(),
+      Objective());
   on_target_ = 0.0;
+}
+
+LensEstimate::Objective CalibrationServer::Objective() const {
+  return static_cast<int>(captures_.size()) >= target_captures_
+             ? LensEstimate::Objective::kWorst
+             : LensEstimate::Objective::kMean;
+}
+
+bool CalibrationServer::CollectedEnough() const {
+  const int captures = captures_.size();
+  return captures >= kMaxCaptures ||
+         (captures >= target_captures_ && estimate_.has_value() &&
+          estimate_->WorstUncertainty() <= options_.good_px);
 }
 
 void CalibrationServer::Tick() {
@@ -852,7 +869,8 @@ void CalibrationServer::LookAtImage(const CameraImage &image) {
   if (estimate_.has_value() && detection.pose_valid &&
       corners_ >= kMinCharucoCorners) {
     object = ObjectPoints(detection.ids);
-    view_gain_ = estimate_->Gain(object, detection.rvec, detection.tvec);
+    view_gain_ =
+        estimate_->Gain(object, detection.rvec, detection.tvec, Objective());
     const std::array<cv::Point3f, 4> outline = BoardOutline(board_);
     const std::vector<cv::Point2f> drawn = estimate_->lens().Project(
         std::vector<cv::Point3f>(outline.begin(), outline.end()),
@@ -917,7 +935,7 @@ void CalibrationServer::LookAtImage(const CameraImage &image) {
       captures_.empty() ||
       MeanMotion(captures_.back().capture.ids, captures_.back().capture.corners,
                  detection.ids, detection.corners) > kNewPixels;
-  const bool reached = static_cast<int>(captures_.size()) >= target_captures_;
+  const bool reached = CollectedEnough();
   const bool capture =
       capture_next_ || (state_ == SessionState::COLLECTING && !reached &&
                         still_ && fresh && view_gain_ >= kMinGain);
@@ -1395,7 +1413,10 @@ void CalibrationServer::SendStatus() {
   status.add_min_corners(kMinCharucoCorners);
   if (estimate_.has_value()) {
     status.add_uncertainty_px(estimate_->MeanUncertainty());
+    status.add_worst_uncertainty_px(estimate_->WorstUncertainty());
   }
+  status.add_good_px(options_.good_px);
+  status.add_max_captures(kMaxCaptures);
   if (std::isfinite(view_gain_)) {
     status.add_view_gain(view_gain_);
   }

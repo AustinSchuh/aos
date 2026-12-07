@@ -88,7 +88,15 @@ export interface SessionStatus {
   /** Focusing: the focus targets in the last frame. */
   targets: FocusTarget[];
   captures: number;
+  /**
+   * The least captures to take: after them, collecting goes on, with targets where the lens is
+   * least known, until the worst tenth of the image is within goodPx, or maxCaptures.
+   */
   targetCaptures: number;
+  /** Like uncertaintyPx, but the mean of the image's worst tenth; null before an image. */
+  worstUncertaintyPx: number | null;
+  goodPx: number;
+  maxCaptures: number;
   error: string;
   /** Changes when there's a new Session to fetch. */
   sessionSequence: number;
@@ -266,6 +274,9 @@ export function parseStatus(message: unknown): SessionStatus | null {
     targets: parseTargets(m['targets']),
     captures: num(m['captures']),
     targetCaptures: num(m['target_captures'], 70),
+    worstUncertaintyPx: optionalNum(m['worst_uncertainty_px']),
+    goodPx: num(m['good_px'], GOOD_PX),
+    maxCaptures: num(m['max_captures'], 500),
     error: str(m['error']),
     sessionSequence: num(m['session_sequence']),
     tuning: parseTuning(m['tuning']),
@@ -569,7 +580,9 @@ export function guidance(
           say: directions(board, target, width)!,
           why:
             first ||
-            'Into the yellow outline. Any still pose that helps is captured too.',
+            (status.captures >= status.targetCaptures
+              ? 'Into the yellow outline: past the captures asked for, it asks where the lens is least known.'
+              : 'Into the yellow outline. Any still pose that helps is captured too.'),
         };
       }
       return status.verdict === 'HOLD_STILL'
@@ -596,8 +609,14 @@ export function guidance(
       };
     case 'TARGET_REACHED':
       return {
-        say: `${status.captures} captures: the most this session takes.`,
-        why: 'Solve, raise the limit, or capture more by hand.',
+        say:
+          status.captures >= status.maxCaptures
+            ? `${status.captures} captures: the most a session takes.`
+            : `${status.captures} captures, and even the worst of the image is good.`,
+        why:
+          status.captures >= status.maxCaptures
+            ? 'Solve, drop the worst captures, or capture more by hand.'
+            : 'Solve, or capture more by hand.',
       };
     case 'NOT_COLLECTING':
       return {

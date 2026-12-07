@@ -87,8 +87,32 @@ test('a status says what to do', () => {
     guidance({...status, verdict: 'HOLD_STILL', onTarget: 0.9}, W).say,
     'Hold still.',
   );
+  // Past the captures asked for, it goes on for where it's worst.
+  const past = parseStatus({
+    ...STATUS,
+    verdict: 'MOVE_TO_NEW_POSE',
+    captures: 74,
+    target_outline: shift(SQUARE, -300, -200),
+    board_outline: SQUARE,
+    worst_uncertainty_px: 0.8,
+    good_px: 0.2,
+    max_captures: 500,
+  })!;
+  assert.equal(past.worstUncertaintyPx, 0.8);
+  assert.equal(past.goodPx, 0.2);
+  assert.equal(past.maxCaptures, 500);
+  assert.match(guidance(past, W).why, /least known/);
+  assert.match(
+    guidance({...past, verdict: 'TARGET_REACHED'}, W).say,
+    /worst of the image is good/,
+  );
+  assert.match(
+    guidance({...past, verdict: 'TARGET_REACHED', captures: 500}, W).say,
+    /the most a session takes/,
+  );
   // Absent, they're null, not 0.
   const bare = parseStatus(STATUS)!;
+  assert.equal(bare.worstUncertaintyPx, null);
   assert.equal(bare.uncertaintyPx, null);
   assert.equal(bare.viewGain, null);
   assert.equal(bare.targetOutline, null);
