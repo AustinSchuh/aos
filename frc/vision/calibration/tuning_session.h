@@ -197,8 +197,7 @@ class TuningSession {
   int64_t looked_at_ns_ = -1;
 
   // The preview's buffers, kept between frames, and the sRGB curve's table.
-  cv::Mat raw16_, bgr16_, linear_, bgr8_;
-  std::vector<uint8_t> srgb_table_;
+  cv::Mat raw16_, bgr16_;
   // What AUTO_TUNE sets next, once frames show the last step's change, at
   // auto_at_.
   calibration::AutoStep auto_step_ = calibration::AutoStep::NONE;

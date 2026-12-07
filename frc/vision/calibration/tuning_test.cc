@@ -376,6 +376,65 @@ TEST(ProcessRawTest, ClippedLightsAreWhite) {
   }
 }
 
+// The preview's one pass makes what ProcessRaw, the sRGB curve and BT.601
+// make step by step, to a code or two.
+TEST(RawToI420Test, MatchesTheSteps) {
+  const std::array<int, 3> white_balance = {73, 64, 157};
+  const ColorMatrix matrix = {{{109 / 64.0, -39 / 64.0, -6 / 64.0},
+                               {-16 / 64.0, 92 / 64.0, -12 / 64.0},
+                               {-1 / 64.0, -38 / 64.0, 103 / 64.0}}};
+  const double black = kDefaultBlack, white_level = 850;
+  std::mt19937 random(11);
+  std::uniform_int_distribution<int> value(30, 1023);
+  cv::Mat bgr16(6, 8, CV_16UC3);
+  for (int y = 0; y < bgr16.rows; ++y) {
+    for (int x = 0; x < bgr16.cols; ++x) {
+      auto &p = bgr16.at<cv::Vec3w>(y, x);
+      for (int c = 0; c < 3; ++c) p[c] = value(random);
+    }
+  }
+  // A clipped light, too.
+  bgr16.at<cv::Vec3w>(0, 0) = {1023, 1023, 1023};
+
+  std::vector<uint8_t> i420(bgr16.rows * bgr16.cols * 3 / 2);
+  RawToI420(bgr16, white_balance, matrix, white_level, black, i420.data());
+
+  cv::Mat linear;
+  bgr16.convertTo(linear, CV_32FC3, 1.0, -black);
+  ProcessRaw(white_balance, matrix, white_level, black, &linear);
+  const int cols = bgr16.cols, rows = bgr16.rows;
+  for (int py = 0; py < rows; py += 2) {
+    for (int px = 0; px < cols; px += 2) {
+      double r_sum = 0, g_sum = 0, b_sum = 0;
+      for (int dy = 0; dy < 2; ++dy) {
+        for (int dx = 0; dx < 2; ++dx) {
+          const cv::Vec3f p = linear.at<cv::Vec3f>(py + dy, px + dx);
+          const double b = 255 * SrgbEncode(p[0]), g = 255 * SrgbEncode(p[1]),
+                       r = 255 * SrgbEncode(p[2]);
+          EXPECT_NEAR(i420[(py + dy) * cols + px + dx],
+                      0.299 * r + 0.587 * g + 0.114 * b, 1.5)
+              << px + dx << ", " << py + dy;
+          r_sum += r;
+          g_sum += g;
+          b_sum += b;
+        }
+      }
+      const double r = r_sum / 4, g = g_sum / 4, b = b_sum / 4;
+      const int at = (py / 2) * (cols / 2) + px / 2;
+      EXPECT_NEAR(i420[rows * cols + at],
+                  std::clamp(-0.168736 * r - 0.331264 * g + 0.5 * b + 128, 0.0,
+                             255.0),
+                  1.5);
+      EXPECT_NEAR(i420[rows * cols * 5 / 4 + at],
+                  std::clamp(0.5 * r - 0.418688 * g - 0.081312 * b + 128, 0.0,
+                             255.0),
+                  1.5);
+    }
+  }
+  // The light, white.
+  EXPECT_GE(i420[0], 250);
+}
+
 TEST(DeltaETest, Differences) {
   EXPECT_NEAR(DeltaE({128, 128, 128}, {128, 128, 128}), 0, 1e-9);
   // White against black is the whole lightness range.

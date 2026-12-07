@@ -330,6 +330,77 @@ void ProcessRaw(const std::array<int, 3> &white_balance,
   cv::transform(*bgr, *bgr, bgr_matrix);
 }
 
+void RawToI420(const cv::Mat &bgr16, const std::array<int, 3> &white_balance,
+               const ColorMatrix &matrix, double white_level, double black,
+               uint8_t *i420) {
+  ABSL_CHECK_EQ(bgr16.type(), CV_16UC3);
+  const int cols = bgr16.cols, rows = bgr16.rows;
+  ABSL_CHECK(cols % 2 == 0 && rows % 2 == 0) << cols << "x" << rows;
+  // The sRGB curve, over 0 to 1.
+  constexpr int kSteps = 4096;
+  static const std::array<uint8_t, kSteps + 1> kSrgb = []() {
+    std::array<uint8_t, kSteps + 1> table;
+    for (int i = 0; i <= kSteps; ++i) {
+      table[i] = static_cast<uint8_t>(
+          std::lround(255 * SrgbEncode(static_cast<double>(i) / kSteps)));
+    }
+    return table;
+  }();
+  const auto srgb = [&](float v) {
+    return kSrgb[v <= 0.0f   ? 0
+                 : v >= 1.0f ? kSteps
+                             : static_cast<int>(v * kSteps)];
+  };
+  // As ProcessRaw: white balance, each channel capped where the least boosted
+  // clips, then the matrix over the white level.
+  const float wb_r = white_balance[0] / 64.0f, wb_g = white_balance[1] / 64.0f,
+              wb_b = white_balance[2] / 64.0f;
+  const int least =
+      *std::min_element(white_balance.begin(), white_balance.end());
+  const float clip = static_cast<float>((kSaturated - black) * least / 64.0);
+  float m[3][3];
+  for (int out = 0; out < 3; ++out) {
+    for (int in = 0; in < 3; ++in) {
+      m[out][in] = static_cast<float>(matrix[out][in] / white_level);
+    }
+  }
+  const float black_f = static_cast<float>(black);
+  uint8_t *const y_plane = i420;
+  uint8_t *const u_plane = y_plane + rows * cols;
+  uint8_t *const v_plane = u_plane + rows * cols / 4;
+  for (int py = 0; py < rows; py += 2) {
+    for (int px = 0; px < cols; px += 2) {
+      int r_sum = 0, g_sum = 0, b_sum = 0;
+      for (int dy = 0; dy < 2; ++dy) {
+        const uint16_t *in = bgr16.ptr<uint16_t>(py + dy) + 3 * px;
+        uint8_t *y_out = y_plane + (py + dy) * cols + px;
+        for (int dx = 0; dx < 2; ++dx, in += 3) {
+          const float b = std::min((in[0] - black_f) * wb_b, clip);
+          const float g = std::min((in[1] - black_f) * wb_g, clip);
+          const float r = std::min((in[2] - black_f) * wb_r, clip);
+          const int red = srgb(m[0][0] * r + m[0][1] * g + m[0][2] * b);
+          const int green = srgb(m[1][0] * r + m[1][1] * g + m[1][2] * b);
+          const int blue = srgb(m[2][0] * r + m[2][1] * g + m[2][2] * b);
+          // 0.299, 0.587, 0.114 in 16 bits, rounded.
+          y_out[dx] = static_cast<uint8_t>(
+              (19595 * red + 38470 * green + 7471 * blue + 32768) >> 16);
+          r_sum += red;
+          g_sum += green;
+          b_sum += blue;
+        }
+      }
+      // The block's mean color, in 16 bits, over 4 pixels, rounded.
+      const int at = (py / 2) * (cols / 2) + px / 2;
+      const auto chroma = [](int value) {
+        return static_cast<uint8_t>(
+            std::clamp(((value + (1 << 17)) >> 18) + 128, 0, 255));
+      };
+      u_plane[at] = chroma(-11058 * r_sum - 21710 * g_sum + 32768 * b_sum);
+      v_plane[at] = chroma(32768 * r_sum - 27439 * g_sum - 5329 * b_sum);
+    }
+  }
+}
+
 ColorMatrix FitColorMatrix(const std::vector<std::array<double, 3>> &camera,
                            const std::vector<std::array<double, 3>> &reference,
                            const std::vector<double> &weights) {

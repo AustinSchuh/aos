@@ -140,6 +140,15 @@ void ProcessRaw(const std::array<int, 3> &white_balance,
                 const ColorMatrix &matrix, double white_level, double black,
                 cv::Mat *bgr);
 
+// The preview: ProcessRaw's picture of `bgr16` (demosaiced raw, 16 bit B, G,
+// R, black included), sRGB encoded, as I420 in full range BT.601, as the
+// camera's JPEG frames decode, into `i420` (rows * cols * 3 / 2 bytes).  In
+// one pass, with tables and integer arithmetic: it runs on every raw frame.
+// Rows and columns must be even.
+void RawToI420(const cv::Mat &bgr16, const std::array<int, 3> &white_balance,
+               const ColorMatrix &matrix, double white_level, double black,
+               uint8_t *i420);
+
 // The ColorChecker's 24 patches (2005 values), as 8 bit sRGB, row by row:
 // 18 colors, then white to black.
 extern const std::array<std::array<uint8_t, 3>, 24> kColorChecker;

@@ -646,63 +646,18 @@ void TuningSession::SendPreview(const tuning::Bayer &bayer,
   raw16_.create(rows, cols, CV_16UC1);
   for (int y = 0; y < rows; ++y) {
     uint16_t *row = raw16_.ptr<uint16_t>(y);
-    for (int x = 0; x < cols; ++x) row[x] = bayer.At(x, y);
+    const uint8_t *in = bayer.data + 2 * static_cast<size_t>(y) * cols;
+    for (int x = 0; x < cols; ++x, in += 2) row[x] = in[0] * 4 + (in[1] & 3);
   }
   // OpenCV names Bayer patterns by the second row's first two pixels: the
   // AR0234's GRBG is its GB.
   cv::cvtColor(raw16_, bgr16_, cv::COLOR_BayerGB2BGR);
-  bgr16_.convertTo(linear_, CV_32FC3, 1.0, -black_);
-  tuning::ProcessRaw(settings_.white_balance, Matrix(), settings_.white_level,
-                     black_, &linear_);
-  // The sRGB curve, by a table over 0 to 1.
-  constexpr int kSteps = 4096;
-  if (srgb_table_.empty()) {
-    srgb_table_.resize(kSteps + 1);
-    for (int i = 0; i <= kSteps; ++i) {
-      srgb_table_[i] = static_cast<uint8_t>(std::lround(
-          255 * tuning::SrgbEncode(static_cast<double>(i) / kSteps)));
-    }
-  }
-  bgr8_.create(rows, cols, CV_8UC3);
-  for (int y = 0; y < rows; ++y) {
-    const float *in = linear_.ptr<float>(y);
-    uint8_t *out = bgr8_.ptr<uint8_t>(y);
-    for (int x = 0; x < 3 * cols; ++x) {
-      const int index =
-          static_cast<int>(std::clamp(in[x], 0.0f, 1.0f) * kSteps);
-      out[x] = srgb_table_[index];
-    }
-  }
-  const cv::Mat &bgr = bgr8_;
-  // Full range BT.601, as the camera's JPEG frames decode, so the preview and
-  // the camera's own picture look alike downstream.
-  cv::Mat i420(rows * 3 / 2, cols, CV_8UC1);
-  uint8_t *const y_plane = i420.data;
-  uint8_t *const u_plane = y_plane + rows * cols;
-  uint8_t *const v_plane = u_plane + rows * cols / 4;
-  for (int py = 0; py < rows; py += 2) {
-    for (int px = 0; px < cols; px += 2) {
-      double b_sum = 0, g_sum = 0, r_sum = 0;
-      for (int dy = 0; dy < 2; ++dy) {
-        const uint8_t *in = bgr.ptr<uint8_t>(py + dy) + 3 * px;
-        for (int dx = 0; dx < 2; ++dx, in += 3) {
-          y_plane[(py + dy) * cols + px + dx] = static_cast<uint8_t>(
-              std::lround(0.299 * in[2] + 0.587 * in[1] + 0.114 * in[0]));
-          b_sum += in[0];
-          g_sum += in[1];
-          r_sum += in[2];
-        }
-      }
-      const double b = b_sum / 4, g = g_sum / 4, r = r_sum / 4;
-      const int at = (py / 2) * (cols / 2) + px / 2;
-      u_plane[at] = static_cast<uint8_t>(std::clamp(
-          std::lround(-0.168736 * r - 0.331264 * g + 0.5 * b + 128), 0L, 255L));
-      v_plane[at] = static_cast<uint8_t>(std::clamp(
-          std::lround(0.5 * r - 0.418688 * g - 0.081312 * b + 128), 0L, 255L));
-    }
-  }
   auto builder = cameras_.at(*camera_).preview_sender.MakeBuilder();
-  const auto data = builder.fbb()->CreateVector(i420.data, i420.total());
+  uint8_t *i420;
+  const auto data = builder.fbb()->CreateUninitializedVector(
+      static_cast<size_t>(rows) * cols * 3 / 2, 1, &i420);
+  tuning::RawToI420(bgr16_, settings_.white_balance, Matrix(),
+                    settings_.white_level, black_, i420);
   flatbuffers::Offset<flatbuffers::Vector<uint8_t>> uuid;
   if (image.has_capture_uuid()) {
     uuid = builder.fbb()->CreateVector(image.capture_uuid()->data(),
