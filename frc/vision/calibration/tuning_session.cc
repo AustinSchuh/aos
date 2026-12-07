@@ -618,10 +618,13 @@ void TuningSession::LookAtRaw(const CameraImage &image) {
     }
   }
 
-  SendPreview(bayer, image);
+  // The boxes before the picture they're for: camera_streamer draws them on
+  // frames near theirs as they come, and making the picture takes longer
+  // than that's near.
   std::vector<std::array<cv::Point2f, 4>> rings;
   for (const tuning::TagMeasurement &tag : tags_) rings.push_back(tag.tag.corners);
   SendAnnotations(image.monotonic_timestamp_ns(), rings);
+  SendPreview(bayer, image);
 }
 
 void TuningSession::SendPreview(const tuning::Bayer &bayer,
@@ -778,14 +781,25 @@ void TuningSession::LookAtProcessed(const CameraImage &image) {
   const int cols = image.cols(), rows = image.rows();
   const cv::Mat y(rows, cols, CV_8UC1,
                   const_cast<uint8_t *>(image.data()->data()));
-  const std::vector<tuning::Tag> found = tuning::FindTags(y, 1.0);
+  // At full size to measure, else at half, quicker, so the boxes reach
+  // camera_streamer while frames near theirs are still coming.
+  const bool measuring =
+      verify_.has_value() && verify_->frames < kVerifyFrames;
+  std::vector<tuning::Tag> found;
+  if (measuring) {
+    found = tuning::FindTags(y, 1.0);
+  } else {
+    cv::Mat half;
+    cv::resize(y, half, cv::Size(), 0.5, 0.5, cv::INTER_AREA);
+    found = tuning::FindTags(half, 2.0);
+  }
   // The white band, on every processed step, as on the raw ones.
   {
     std::vector<std::array<cv::Point2f, 4>> rings;
     for (const tuning::Tag &tag : found) rings.push_back(tag.corners);
     SendAnnotations(image.monotonic_timestamp_ns(), rings);
   }
-  if (!verify_.has_value() || verify_->frames >= kVerifyFrames) return;
+  if (!measuring) return;
   Verify &v = *verify_;
   ++v.frames;
   v.detections += found.size();
