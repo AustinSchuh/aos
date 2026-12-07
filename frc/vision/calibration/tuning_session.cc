@@ -161,21 +161,21 @@ TuningSession::TriedSettings() const {
   const auto white_balance = CreateKayetonWhiteBalance(
       fbb, settings_.white_balance[0], settings_.white_balance[1],
       settings_.white_balance[2]);
-  flatbuffers::Offset<flatbuffers::Vector<float>> matrix;
-  if (settings_.color_matrix.has_value()) {
-    std::vector<float> values;
-    for (const auto &row : *settings_.color_matrix) {
-      for (double v : row) values.push_back(static_cast<float>(v));
-    }
-    matrix = fbb.CreateVector(values);
+  // Always the matrix tried, the factory's if none: left out, the saved
+  // settings' would fill in under it, and the camera would run a matrix the
+  // session doesn't predict with.
+  std::vector<float> values;
+  for (const auto &row : Matrix()) {
+    for (double v : row) values.push_back(static_cast<float>(v));
   }
+  const auto matrix = fbb.CreateVector(values);
   KayetonIspSettings::Builder k(fbb);
   if (raw_) k.add_video_type(KayetonVideoType::RAW);
   k.add_shutter_us(settings_.shutter_us);
   k.add_analog_gain(static_cast<float>(Gain(settings_.analog_gain_code)));
   k.add_white_balance(white_balance);
   k.add_srgb_white_level(static_cast<float>(settings_.white_level));
-  if (settings_.color_matrix.has_value()) k.add_color_matrix(matrix);
+  k.add_color_matrix(matrix);
   k.add_noise_filter(static_cast<KayetonNoiseFilter>(
       std::clamp(settings_.noise_filter, 0, 2)));
   k.add_disable_sharpening(settings_.sharpness == 0);
