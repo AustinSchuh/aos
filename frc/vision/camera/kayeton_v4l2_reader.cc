@@ -417,11 +417,10 @@ void KayetonV4L2Reader::SetIspSettings(const KayetonIspSettings *settings) {
               settings->color_matrix()->end(), color_matrix->begin());
   }
   if (color_matrix_ != color_matrix) {
-    if (!color_matrix.has_value() && color_matrix_.has_value()) {
-      ABSL_VLOG(1) << "The factory colour matrix comes back when "
-                      "streaming restarts.";
-    }
-    color_matrix_pending_ = color_matrix.has_value();
+    // Ours, or back to the factory's: the camera keeps the matrix last
+    // written until streaming restarts, so writing nothing would leave one
+    // taken away in use.
+    color_matrix_pending_ = color_matrix.has_value() || color_matrix_.has_value();
     color_matrix_ = color_matrix;
   }
 
@@ -516,10 +515,12 @@ bool KayetonV4L2Reader::ApplyPendingSettings(
     ABSL_VLOG(1) << "Turned the KAYETON edge sharpening off";
   }
   if (color_matrix_pending_) {
-    aos::CheckExpected(kayeton_->SetColorMatrix(*color_matrix_));
+    aos::CheckExpected(kayeton_->SetColorMatrix(
+        color_matrix_.value_or(KayetonCamera::kFactoryColorMatrix)));
     color_matrix_pending_ = false;
-    applied_.color_matrix = true;
-    ABSL_VLOG(1) << "Set the KAYETON colour matrix";
+    applied_.color_matrix = color_matrix_.has_value();
+    ABSL_VLOG(1) << "Set the KAYETON colour matrix"
+                 << (color_matrix_.has_value() ? "" : " back to the factory's");
   }
   if (gamma_table_pending_) {
     ABSL_CHECK(gamma_table_.has_value());
