@@ -39,6 +39,13 @@ rust_library(
     ],
     crate_name = "camera_streamer",
     target_compatible_with = ["@platforms//os:linux"],
+    # Its tests run a real pipeline, on the sysroot's GStreamer, as the
+    # page's end to end test does: the library path from here, the plugins
+    # from the test (streamer.rs).
+    test_data = ["@amd64_debian_sysroot//:sysroot_files"],
+    test_env = {
+        "LD_LIBRARY_PATH": "../amd64_debian_sysroot+/usr/lib/x86_64-linux-gnu:../amd64_debian_sysroot+/lib/x86_64-linux-gnu",
+    },
     deps = [
         ":camera_streamer_core",
         "//aos:configuration_rust_fbs",
