@@ -36,9 +36,12 @@ pub struct Options {
     pub tag_size: f64,
 }
 
-/// How far from the frame calibration_server found its corners in they're drawn: a little more
-/// than it takes between looks, at 10 Hz.
-const CORNERS_SHOWN_FOR_NS: i64 = 150_000_000;
+/// Which frames calibration_server's latest corners are drawn on: from a little before the frame
+/// it found them in, and after it until newer ones come, for as long as one look can take.  It
+/// looks at a frame in several, and a look can take longer than the frames between, so drawing
+/// them only on frames near theirs left gaps, and they flashed.
+const CORNERS_SHOWN_BEFORE_NS: i64 = 150_000_000;
+const CORNERS_HELD_FOR_NS: i64 = 500_000_000;
 
 struct Camera {
     /// What goes to each quality's encoder, for the qualities its viewers want.
@@ -295,7 +298,8 @@ impl Streamer {
                 .get(&camera)
                 .and_then(|state| state.corners.as_ref())
             {
-                if (capture_ns - corners.capture_ns).abs() <= CORNERS_SHOWN_FOR_NS {
+                let since = capture_ns - corners.capture_ns;
+                if (-CORNERS_SHOWN_BEFORE_NS..=CORNERS_HELD_FOR_NS).contains(&since) {
                     draw::draw(&mut frame, corners, scale);
                 }
             }
