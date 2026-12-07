@@ -329,15 +329,8 @@ std::string TuningSession::HandleCommand(const calibration::Command &command) {
       for (auto &c : camera) {
         for (double &v : c) v *= k;
       }
-      tuning::ColorMatrix m =
-          tuning::FitColorMatrix(camera, reference, weights);
-      // As the ISP takes it: 1/64 steps, -4 to 255/64.
-      for (auto &row : m) {
-        for (double &v : row) {
-          v = std::clamp(std::round(v * 64) / 64, -4.0, 255 / 64.0);
-        }
-      }
-      settings_.color_matrix = m;
+      settings_.color_matrix = tuning::RoundForIsp(
+          tuning::FitColorMatrix(camera, reference, weights));
       Changed();
       return "";
     }

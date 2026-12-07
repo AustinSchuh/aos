@@ -320,6 +320,11 @@ ColorMatrix FitColorMatrix(const std::vector<std::array<double, 3>> &camera,
     }
   }
   const cv::Matx33d inverse = a.inv(cv::DECOMP_SVD);
+  // The constraint, m . (1, 1, 1) = 1, by a Lagrange multiplier: the
+  // unconstrained solution moved along A^-1 (1, 1, 1) until it holds.
+  const cv::Vec3d ones(1, 1, 1);
+  const cv::Vec3d toward = inverse * ones;
+  const double toward_sum = toward.dot(ones);
   ColorMatrix m{};
   for (int row = 0; row < 3; ++row) {
     cv::Vec3d b(0, 0, 0);
@@ -328,10 +333,32 @@ ColorMatrix FitColorMatrix(const std::vector<std::array<double, 3>> &camera,
         b[i] += weights[k] * camera[k][i] * reference[k][row];
       }
     }
-    const cv::Vec3d solved = inverse * b;
+    cv::Vec3d solved = inverse * b;
+    if (std::abs(toward_sum) > 1e-12) {
+      solved -= toward * ((solved.dot(ones) - 1) / toward_sum);
+    }
     for (int i = 0; i < 3; ++i) m[row][i] = solved[i];
   }
   return m;
+}
+
+ColorMatrix RoundForIsp(const ColorMatrix &matrix) {
+  const auto step = [](double v) {
+    return std::clamp(std::round(v * 64), -256.0, 255.0);
+  };
+  ColorMatrix rounded{};
+  for (int row = 0; row < 3; ++row) {
+    double sum = 0, rounded_sum = 0;
+    for (int i = 0; i < 3; ++i) {
+      sum += matrix[row][i];
+      rounded[row][i] = step(matrix[row][i]);
+      rounded_sum += rounded[row][i];
+    }
+    rounded[row][row] = std::clamp(
+        rounded[row][row] + step(sum) - rounded_sum, -256.0, 255.0);
+    for (double &v : rounded[row]) v /= 64;
+  }
+  return rounded;
 }
 
 std::optional<Chart> FindChart(const cv::Mat &bgr, double scale) {

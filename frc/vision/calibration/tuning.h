@@ -146,10 +146,19 @@ extern const std::array<std::array<uint8_t, 3>, 24> kColorChecker;
 
 // Fits the matrix which takes `camera` (each patch's white balanced linear
 // RGB, scaled so the white patch's green matches the reference's) to
-// `reference` (linear RGB), by least squares weighted by `weights`.
+// `reference` (linear RGB), by least squares weighted by `weights`, with each
+// row summing to 1: it corrects colors and leaves whites alone, since the
+// white balance makes them neutral and the white level sets how bright they
+// are.  Unconstrained, the misfit of the other patches pulled the rows' sums
+// to ~0.83, dimming every white by as much.
 ColorMatrix FitColorMatrix(const std::vector<std::array<double, 3>> &camera,
                            const std::vector<std::array<double, 3>> &reference,
                            const std::vector<double> &weights);
+
+// `matrix` as the ISP takes it: in 1/64 steps from -4 to 255/64, each row
+// still summing to what it did, to the nearest 1/64, by putting what
+// rounding the others lost on the diagonal.
+ColorMatrix RoundForIsp(const ColorMatrix &matrix);
 
 // A color chart found in an image: each patch's corners, in full size pixels,
 // in kColorChecker's order.

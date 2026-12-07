@@ -253,6 +253,65 @@ TEST_F(TuningTest, FitsColorMatrix) {
   }
 }
 
+// A sensor which doesn't keep whites white, and patches seen with noise: the
+// fit still leaves whites alone, each row summing to 1, and gets the colors
+// about right.
+TEST_F(TuningTest, FitsColorMatrixLeavingWhitesAlone) {
+  constexpr std::array<std::array<double, 3>, 3> kDim = {{
+      {0.70, 0.15, 0.02},
+      {0.10, 0.72, 0.06},
+      {0.01, 0.12, 0.74},
+  }};
+  std::mt19937 random(7);
+  std::normal_distribution<double> noise(0, 0.004);
+  std::vector<std::array<double, 3>> camera, reference;
+  std::vector<double> weights;
+  for (int p = 0; p < 24; ++p) {
+    std::array<double, 3> linear;
+    for (int c = 0; c < 3; ++c)
+      linear[c] = SrgbDecode(kColorChecker[p][c] / 255.0);
+    std::array<double, 3> seen{};
+    for (int c = 0; c < 3; ++c) {
+      for (int i = 0; i < 3; ++i) seen[c] += kDim[c][i] * linear[i];
+      seen[c] += noise(random);
+    }
+    camera.push_back(seen);
+    reference.push_back(linear);
+    weights.push_back(p >= 18 ? 4 : 1);
+  }
+  // Matched in brightness at the white patch, as the session does.
+  const double k = reference[18][1] / camera[18][1];
+  for (auto &c : camera) {
+    for (double &v : c) v *= k;
+  }
+  const ColorMatrix m = FitColorMatrix(camera, reference, weights);
+  for (int row = 0; row < 3; ++row) {
+    EXPECT_NEAR(m[row][0] + m[row][1] + m[row][2], 1.0, 1e-9) << row;
+  }
+  // The colors come out near what they are.
+  double worst = 0;
+  for (int p = 0; p < 18; ++p) {
+    for (int c = 0; c < 3; ++c) {
+      double out = 0;
+      for (int i = 0; i < 3; ++i) out += m[c][i] * camera[p][i];
+      worst = std::max(worst, std::abs(SrgbEncode(out) -
+                                       SrgbEncode(reference[p][c])));
+    }
+  }
+  EXPECT_LT(worst, 0.12);
+
+  // Rounded for the ISP, each row still sums to 64/64.
+  const ColorMatrix rounded = RoundForIsp(m);
+  for (int row = 0; row < 3; ++row) {
+    double sum = 0;
+    for (int i = 0; i < 3; ++i) {
+      EXPECT_DOUBLE_EQ(rounded[row][i] * 64, std::round(rounded[row][i] * 64));
+      sum += rounded[row][i];
+    }
+    EXPECT_DOUBLE_EQ(sum, 1.0) << row;
+  }
+}
+
 TEST_F(TuningTest, FindsAndMeasuresTheChart) {
   const std::array<double, 3> white = Neutral(kTagWhite, 1.0);
   const std::array<int, 3> wb = {
