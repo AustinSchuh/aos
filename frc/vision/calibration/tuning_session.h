@@ -175,6 +175,10 @@ class TuningSession {
   std::vector<uint8_t> last_raw_;
 
   std::vector<tuning::TagMeasurement> tags_;
+  // The tags last found, and when to look again: see kFindTagsEvery.
+  std::vector<tuning::Tag> found_tags_;
+  aos::monotonic_clock::time_point find_tags_at_ =
+      aos::monotonic_clock::min_time;
   // The gain the tags were measured at.
   double tags_gain_ = 1;
   std::array<std::array<uint32_t, 64>, 3> histogram_{};

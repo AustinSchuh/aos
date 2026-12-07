@@ -27,6 +27,9 @@ constexpr tuning::ColorMatrix kFactory = {{
 
 // How long after changing the gain the frames are at the new one.
 constexpr std::chrono::milliseconds kSettle{600};
+// How often to look for the tags again: they hardly move while a camera's
+// tuned, and finding them is most of the work.
+constexpr std::chrono::milliseconds kFindTagsEvery{500};
 // How many times more the gain is solved after SOLVE_GAIN, each from tags
 // measured at the gain the last set, until it stops changing.
 constexpr int kGainPasses = 4;
@@ -162,6 +165,8 @@ void TuningSession::Start(int camera) {
   auto_gain_started_ = false;
   gain_passes_ = 0;
   sent_gain_code_ = -1;
+  found_tags_.clear();
+  find_tags_at_ = aos::monotonic_clock::min_time;
   Changed();
   SendSettings();
 }
@@ -577,12 +582,20 @@ void TuningSession::LookAtRaw(const CameraImage &image) {
     }
   }
 
-  const cv::Mat gray =
-      tuning::HalfGray(bayer, black_, tuning::kSaturated - black_);
   if (settled) {
+    // Finding the tags is most of the work, and they hardly move while a
+    // camera's tuned: find them now and then, and measure them every frame
+    // where they were last found.
+    const aos::monotonic_clock::time_point now = event_loop_->monotonic_now();
+    if (now >= find_tags_at_) {
+      const cv::Mat gray =
+          tuning::HalfGray(bayer, black_, tuning::kSaturated - black_);
+      found_tags_ = tuning::FindTags(gray, 2.0);
+      find_tags_at_ = now + kFindTagsEvery;
+    }
     tags_gain_ = Gain(sent_gain_code_);
     tags_.clear();
-    for (const tuning::Tag &tag : tuning::FindTags(gray, 2.0)) {
+    for (const tuning::Tag &tag : found_tags_) {
       tags_.push_back(tuning::MeasureTag(bayer, tag));
     }
   }
@@ -789,9 +802,15 @@ void TuningSession::LookAtProcessed(const CameraImage &image) {
   if (measuring) {
     found = tuning::FindTags(y, 1.0);
   } else {
-    cv::Mat half;
-    cv::resize(y, half, cv::Size(), 0.5, 0.5, cv::INTER_AREA);
-    found = tuning::FindTags(half, 2.0);
+    // Only to draw where they are: now and then, as on the raw steps.
+    const aos::monotonic_clock::time_point now = event_loop_->monotonic_now();
+    if (now >= find_tags_at_) {
+      cv::Mat half;
+      cv::resize(y, half, cv::Size(), 0.5, 0.5, cv::INTER_AREA);
+      found_tags_ = tuning::FindTags(half, 2.0);
+      find_tags_at_ = now + kFindTagsEvery;
+    }
+    found = found_tags_;
   }
   // The white band, on every processed step, as on the raw ones.
   {
