@@ -83,7 +83,7 @@ fn element(factory: &str) -> anyhow::Result<gst::Element> {
         .with_context(|| format!("No {factory} element; is its GStreamer plugin installed?"))
 }
 
-/// One camera's encoder, from appsrc to the tee its viewers' branches hang off.
+/// One camera's encoder at one quality, from appsrc to the tee its viewers' branches hang off.
 struct Encoder {
     appsrc: gst_app::AppSrc,
     /// Frames pushed since the last statistics, and of those, how many appsrc refused.
@@ -93,7 +93,8 @@ struct Encoder {
     tee: gst::Element,
     elements: Vec<gst::Element>,
     size: (u32, u32),
-    quality: Quality,
+    /// Counts the encoders made, so each has its own name, and a test can tell a new one.
+    generation: u64,
 }
 
 /// One camera's branch of a session: from its encoder's tee into the session's webrtcbin.
@@ -129,7 +130,10 @@ pub struct Session {
 pub struct Pipeline {
     settings: Settings,
     pipeline: gst::Pipeline,
-    encoders: HashMap<u32, Encoder>,
+    /// By camera and quality: each viewer's from the encoder for the quality it asked for, so
+    /// one viewer coming or going doesn't restart another's.
+    encoders: HashMap<(u32, Quality), Encoder>,
+    generations: u64,
 }
 
 impl Pipeline {
@@ -162,34 +166,42 @@ impl Pipeline {
             settings,
             pipeline,
             encoders: HashMap::new(),
+            generations: 0,
         })
     }
 
-    /// The size `camera`'s encoder takes, if it has one.
-    pub fn encoder_size(&self, camera: u32) -> Option<(u32, u32)> {
-        self.encoders.get(&camera).map(|encoder| encoder.size)
+    /// The size `camera`'s encoder at `quality` takes, if it has one.
+    pub fn encoder_size(&self, camera: u32, quality: Quality) -> Option<(u32, u32)> {
+        self.encoders
+            .get(&(camera, quality))
+            .map(|encoder| encoder.size)
     }
 
-    /// The quality `camera`'s encoder is set up for, if it has one.
-    pub fn encoder_quality(&self, camera: u32) -> Option<Quality> {
-        self.encoders.get(&camera).map(|encoder| encoder.quality)
+    /// Which `camera`'s encoder at `quality` is, if it has one: a new one is a new number.
+    pub fn encoder_generation(&self, camera: u32, quality: Quality) -> Option<u64> {
+        self.encoders
+            .get(&(camera, quality))
+            .map(|encoder| encoder.generation)
     }
 
-    /// Starts an encoder for `camera`'s `size` frames at `quality`, replacing any it had.
-    /// Sessions using the old one must be restarted.
+    /// Starts an encoder for `camera`'s `size` frames at `quality`, replacing any it had at that
+    /// quality.  Sessions using the old one must be restarted.
     pub fn start_encoder(
         &mut self,
         camera: u32,
         size: (u32, u32),
         quality: Quality,
     ) -> anyhow::Result<()> {
-        self.stop_encoder(camera);
+        self.stop_encoder(camera, quality);
+        self.generations += 1;
+        let generation = self.generations;
         let info = gst_video::VideoInfo::builder(gst_video::VideoFormat::I420, size.0, size.1)
             // The frames come when the camera's do; nothing downstream needs a rate.
             .fps(gst::Fraction::new(0, 1))
             .build()?;
         let appsrc = gst_app::AppSrc::builder()
-            .name(format!("camera{camera}"))
+            // The old one may not be out of the pipeline yet: see stop_encoder().
+            .name(format!("camera{camera}_{quality:?}_{generation}"))
             .caps(&info.to_caps()?)
             .is_live(true)
             .format(gst::Format::Time)
@@ -274,7 +286,7 @@ impl Pipeline {
             element.sync_state_with_parent()?;
         }
         self.encoders.insert(
-            camera,
+            (camera, quality),
             Encoder {
                 appsrc,
                 pushed: Cell::new(0),
@@ -283,15 +295,15 @@ impl Pipeline {
                 tee,
                 elements,
                 size,
-                quality,
+                generation,
             },
         );
         Ok(())
     }
 
-    /// Stops `camera`'s encoder, if it has one.  End its sessions first.
-    pub fn stop_encoder(&mut self, camera: u32) {
-        if let Some(encoder) = self.encoders.remove(&camera) {
+    /// Stops `camera`'s encoder at `quality`, if it has one.  End its sessions first.
+    pub fn stop_encoder(&mut self, camera: u32, quality: Quality) {
+        if let Some(encoder) = self.encoders.remove(&(camera, quality)) {
             let pipeline = self.pipeline.clone();
             // Off the AOS thread: stopping waits for the encoder's streaming thread.
             std::thread::spawn(move || {
@@ -306,8 +318,15 @@ impl Pipeline {
     /// Encodes one I420 frame for `camera`, captured at `capture_ns` and pushed at `now_ns`,
     /// both on the event loop's monotonic clock.  Its RTP timestamp comes from the capture time,
     /// not when it's encoded, so processing jitter doesn't change playback timing.
-    pub fn push(&self, camera: u32, frame: Vec<u8>, capture_ns: i64, now_ns: i64) {
-        let Some(encoder) = self.encoders.get(&camera) else {
+    pub fn push(
+        &self,
+        camera: u32,
+        quality: Quality,
+        frame: Vec<u8>,
+        capture_ns: i64,
+        now_ns: i64,
+    ) {
+        let Some(encoder) = self.encoders.get(&(camera, quality)) else {
             return;
         };
         // The event loop's clock isn't GStreamer's (a simulation's starts at 0), so only the
@@ -331,12 +350,13 @@ impl Pipeline {
 
     /// Logs, and restarts, each encoder's count of frames pushed.
     pub fn log_statistics(&self) {
-        let mut cameras: Vec<_> = self.encoders.keys().copied().collect();
-        cameras.sort();
-        for camera in cameras {
-            let encoder = &self.encoders[&camera];
+        let mut keys: Vec<_> = self.encoders.keys().copied().collect();
+        keys.sort();
+        for key in keys {
+            let encoder = &self.encoders[&key];
+            let (camera, quality) = key;
             log::info!(
-                "Camera {camera}: {} frames to encode, {} refused",
+                "Camera {camera} {quality:?}: {} frames to encode, {} refused",
                 encoder.pushed.replace(0),
                 encoder.refused.replace(0)
             );
@@ -388,11 +408,12 @@ impl Pipeline {
             .emit_by_name::<()>("get-stats", &[&None::<gst::Pad>, &promise]);
     }
 
-    /// Starts a viewer's session for `cameras`, every one of which must have an encoder, and
-    /// offers it.  The offer and ICE candidates go to `to_browser`.
+    /// Starts a viewer's session for `cameras` at `quality`, every one of which must have an
+    /// encoder at it, and offers it.  The offer and ICE candidates go to `to_browser`.
     pub fn start_session(
         &mut self,
         cameras: Vec<u32>,
+        quality: Quality,
         to_browser: UnboundedSender<ToBrowser>,
     ) -> anyhow::Result<Session> {
         let webrtcbin = element("webrtcbin")?;
@@ -447,8 +468,8 @@ impl Pipeline {
             for (index, &camera) in cameras.iter().enumerate() {
                 let encoder = self
                     .encoders
-                    .get(&camera)
-                    .ok_or_else(|| anyhow!("Camera {camera} has no encoder yet"))?;
+                    .get(&(camera, quality))
+                    .ok_or_else(|| anyhow!("Camera {camera} has no {quality:?} encoder yet"))?;
                 let branch = self.add_branch(camera, encoder, &webrtcbin, index)?;
                 session.branches.push(branch);
                 session.cameras.push(camera);
@@ -504,7 +525,7 @@ impl Pipeline {
 
         // So the browser has a picture on every track straight away.
         for camera in &session.cameras {
-            if let Some(encoder) = self.encoders.get(camera) {
+            if let Some(encoder) = self.encoders.get(&(*camera, quality)) {
                 encoder.encoder.send_event(
                     gst_video::UpstreamForceKeyUnitEvent::builder()
                         .all_headers(true)

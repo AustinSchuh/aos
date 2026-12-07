@@ -23,8 +23,9 @@
 
 use serde_json::{json, Value};
 
-/// How a camera is shown, and so how it's encoded.  Each camera is encoded once, for whoever
-/// watches it, at the highest quality any of them asks for.
+/// How a camera is shown, and so how it's encoded.  Each camera is encoded once at each quality
+/// its viewers ask for, so each gets what it asked for, and one coming or going doesn't restart
+/// the others' streams.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Quality {
     /// Several small: half size (with `--half_size`), the grid's bitrate.
