@@ -1038,13 +1038,15 @@ main.focus {
   font-weight: 400;
 }
 
-.focus-rail button.on {
-  color: var(--text);
-  border-color: var(--accent);
-}
-
 .focus-rail button.done {
   border-color: var(--ok);
+}
+
+/* The step showing: blue, done or not. */
+.focus-rail button.on,
+.focus-rail button.on.done {
+  color: var(--text);
+  border-color: var(--accent);
 }
 
 .focus-rail button.done small::before {
