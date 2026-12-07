@@ -226,6 +226,8 @@ class CalibrationServer {
   calibration::SessionState state_ = calibration::SessionState::IDLE;
   int camera_ = -1;
   std::string camera_id_;
+  // The page's state for this session: see Session.page_state.
+  std::string page_state_;
   BoardSpec board_;
   cv::Ptr<cv::aruco::CharucoBoard> cv_board_;
   std::string board_image_path_;

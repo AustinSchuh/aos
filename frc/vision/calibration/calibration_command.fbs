@@ -89,6 +89,9 @@ enum CommandAction : ubyte {
   // SAVE, `force` stores it though it fails validation.  Status says how it
   // went.
   FLASH = 34,
+  // Keeps `page_state` with the session, for every page to show: see
+  // Session.page_state.
+  SET_PAGE_STATE = 35,
 }
 
 table Command {
@@ -114,6 +117,8 @@ table Command {
   tune:bool (id: 16);
   tuning:TuningSettings (id: 17);
   raw:bool (id: 18);
+  // With SET_PAGE_STATE.
+  page_state:string (id: 19);
 }
 
 root_type Command;

@@ -227,6 +227,7 @@ absl::Status CalibrationServer::Execute(const calibration::Command &command) {
   switch (command.action()) {
     case CommandAction::FINISH:
     case CommandAction::CANCEL:
+    case CommandAction::SET_PAGE_STATE:
       break;
     case CommandAction::SET_TUNING:
     case CommandAction::SET_TUNING_RAW:
@@ -264,6 +265,7 @@ absl::Status CalibrationServer::Execute(const calibration::Command &command) {
     case CommandAction::SET_LENS:
     case CommandAction::SET_PRINT_SCALE:
     case CommandAction::SET_CAMERA_ID:
+    case CommandAction::SET_PAGE_STATE:
     case CommandAction::FINISH:
     case CommandAction::CANCEL:
       break;
@@ -496,6 +498,19 @@ absl::Status CalibrationServer::Execute(const calibration::Command &command) {
                      : SessionState::COLLECTING;
       }
       return absl::OkStatus();
+    case CommandAction::SET_PAGE_STATE: {
+      // The page's to say; only kept from growing without bound.
+      constexpr size_t kMaxPageState = 1024;
+      const std::string_view page_state =
+          command.has_page_state() ? command.page_state()->string_view() : "";
+      if (page_state.size() > kMaxPageState) {
+        return absl::InvalidArgumentError(
+            absl::StrCat("The page's state is ", page_state.size(),
+                         " bytes; it may be ", kMaxPageState));
+      }
+      page_state_ = page_state;
+      return absl::OkStatus();
+    }
     case CommandAction::SET_CAMERA_ID: {
       const std::string camera_id =
           command.has_camera_id() ? command.camera_id()->str() : "";
@@ -541,6 +556,7 @@ absl::Status CalibrationServer::Start(const calibration::Command &command) {
           : absl::StrCat(
                 event_loop_->realtime_now().time_since_epoch().count());
   camera_ = command.camera();
+  page_state_.clear();
   captures_.clear();
   estimate_.reset();
   target_.reset();
@@ -1745,8 +1761,10 @@ flatbuffers::Offset<calibration::Session> CalibrationServer::PackSession(
         fbb->CreateVector(std::vector<float>(map.begin(), map.end()));
   }
 
+  const auto page_state = fbb->CreateString(page_state_);
   calibration::Session::Builder session(*fbb);
   session.add_session_id(session_id);
+  session.add_page_state(page_state);
   session.add_state(state_);
   session.add_camera(camera_);
   session.add_camera_id(camera_id);

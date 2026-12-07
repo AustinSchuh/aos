@@ -140,6 +140,12 @@ table Session {
   print_across:double (id: 25);
   print_down:double (id: 26);
   focus:FocusRecord (id: 27);
+  // Where the page is in the session's workflow (its step, the steps done,
+  // and what's been entered and recorded on the way), as the page's own
+  // JSON: kept here, not in each browser, so every page showing the session
+  // shows the same, and one opened later picks up where it is.  Empty until
+  // a page sets it; cleared by START.
+  page_state:string (id: 28);
 }
 
 table CameraBoard {

@@ -44,7 +44,12 @@ struct Args {
   bool force = false;
   std::vector<calibration::ValidationCheck> checks;
   bool validate_solved = false;
+  std::string page_state;
 
+  Args &PageState(std::string value) {
+    page_state = std::move(value);
+    return *this;
+  }
   Args &Checks(std::vector<calibration::ValidationCheck> value, bool solved) {
     checks = std::move(value);
     validate_solved = solved;
@@ -177,6 +182,7 @@ class CalibrationServerTest : public ::testing::Test {
     }
     const auto board_name = fbb->CreateString(args.board_name);
     const auto camera_id = fbb->CreateString(args.camera_id);
+    const auto page_state = fbb->CreateString(args.page_state);
     const auto checks = fbb->CreateVector(args.checks);
     calibration::Command::Builder command(*fbb);
     command.add_action(action);
@@ -192,6 +198,9 @@ class CalibrationServerTest : public ::testing::Test {
       command.add_camera_id(camera_id);
     }
     command.add_force(args.force);
+    if (!args.page_state.empty()) {
+      command.add_page_state(page_state);
+    }
     command.add_checks(checks);
     command.add_validate_solved(args.validate_solved);
     builder.CheckOk(builder.Send(command.Finish()));
@@ -386,6 +395,26 @@ TEST_F(CalibrationServerTest, FlashesTheSolveThroughCameraReader) {
   Command(CommandAction::FLASH, Args().Force());
   EXPECT_THAT(Status().error()->string_view(),
               ::testing::HasSubstr("isn't a KAYETON camera"));
+}
+
+// The page's state is kept with the session, for every page to show, until
+// the next session.
+TEST_F(CalibrationServerTest, KeepsThePagesState) {
+  Command(CommandAction::START, Args().Target(10));
+  EXPECT_EQ(Session().page_state()->string_view(), "");
+  Command(CommandAction::SET_PAGE_STATE,
+          Args().PageState(R"({"step":"coverage"})"));
+  EXPECT_EQ(Status().error()->string_view(), "");
+  EXPECT_EQ(Session().page_state()->string_view(), R"({"step":"coverage"})");
+  // Too big to keep.
+  Command(CommandAction::SET_PAGE_STATE,
+          Args().PageState(std::string(1500, 'x')));
+  EXPECT_NE(Status().error()->string_view(), "");
+  EXPECT_EQ(Session().page_state()->string_view(), R"({"step":"coverage"})");
+  // A new session starts with none.
+  Command(CommandAction::CANCEL);
+  Command(CommandAction::START, Args().Target(10));
+  EXPECT_EQ(Session().page_state()->string_view(), "");
 }
 
 TEST_F(CalibrationServerTest, CalibratesSavesAndRemembers) {
