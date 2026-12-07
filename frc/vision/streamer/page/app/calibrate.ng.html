@@ -50,7 +50,7 @@
         type="button"
         [class.on]="step === s.key"
         [class.done]="isDone(s.key)"
-        (click)="step = s.key"
+        (click)="go(s.key)"
       >
         {{ s.name }}
         <small>{{ s.sub }}</small>
@@ -534,7 +534,11 @@
 
       <div class="row">
         <label *ngIf="!solve.valid">
-          <input type="checkbox" [(ngModel)]="force" />
+          <input
+            type="checkbox"
+            [ngModel]="force"
+            (ngModelChange)="force = $event; publish()"
+          />
           Save anyway
         </label>
         <span class="spacer"></span>
@@ -640,7 +644,8 @@
         <span>
           <input
             type="checkbox"
-            [(ngModel)]="validateSolved"
+            [ngModel]="validateSolved"
+            (ngModelChange)="validateSolved = $event; publish()"
             [disabled]="status.state === 'VALIDATING'"
           />
           Also the solved calibration

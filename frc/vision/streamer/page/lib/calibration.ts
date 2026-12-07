@@ -180,6 +180,8 @@ export interface Solve {
 /** The whole session, as calibration_server sends it after each change. */
 export interface Session {
   sessionId: string;
+  /** Where the page is in the workflow, as kept with the session: see page_state.ts. */
+  pageState: string;
   state: SessionState;
   camera: number;
   cameraId: string;
@@ -391,6 +393,7 @@ export function parseSession(message: unknown): Session | null {
   }
   return {
     sessionId: str(m['session_id']),
+    pageState: str(m['page_state']),
     state: state(m['state']),
     camera: num(m['camera'], -1),
     cameraId: str(m['camera_id']),
@@ -807,6 +810,7 @@ export interface Command {
   target_captures?: number;
   drop?: number[];
   force?: boolean;
+  page_state?: string;
   camera_id?: string;
   checks?: ValidationCheck[];
   validate_solved?: boolean;

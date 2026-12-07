@@ -844,6 +844,27 @@ test("calibrating: start, captures, export, download, cancel", async () => {
   await page.waitFor(`document.querySelector('.uncertainty-ramp') !== null`, {
     what: "the uncertainty map",
   });
+  // The session's place is the robot's, not this page's: a second page shows
+  // the same step, and a step picked there shows here.
+  const railOn = `document.querySelector('.focus-rail button.on')?.firstChild.textContent.trim()`;
+  const second = await browser.open(`${origin}/vision/`);
+  try {
+    await second.waitFor(`document.querySelector('vision-app nav')`);
+    await second.clickButton("Intrinsics");
+    await second.waitFor(`${railOn} === 'Coverage'`, {
+      what: "the second page on Coverage",
+      timeoutMs: 10000,
+    });
+    await second.evaluate(`[...document.querySelectorAll('.focus-rail button')]
+      .find((b) => b.firstChild.textContent.trim() === 'Board').click()`);
+    await page.waitFor(`${railOn} === 'Board'`, {
+      what: "this page following to Board",
+      timeoutMs: 10000,
+    });
+  } finally {
+    await second.close();
+  }
+  await step("Coverage");
   assert.equal(
     await page.evaluate(`document.querySelector('.readout')`),
     null,

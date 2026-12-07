@@ -21,6 +21,7 @@ import {
   TuningStatus,
   WHITE_OUT,
 } from '../lib/tuning.js';
+import {numberOrNull, strings} from '../lib/page_state.js';
 import {CalibrationSession} from './calibration';
 import {CameraStreams} from './streams';
 
@@ -87,6 +88,8 @@ export class TunePanel implements DoCheck {
   /** The tags to print, as typed. */
   printIds = '1-4';
   private wasTuning = false;
+  /** The page state shown, by CalibrationSession.pageVersion. */
+  private pageShown = -1;
 
   constructor(
     readonly calibration: CalibrationSession,
@@ -104,6 +107,35 @@ export class TunePanel implements DoCheck {
       }
       this.viewChange.emit();
     }
+    // The session's page state, when it's another page's, or a new session's.
+    if (this.calibration.pageVersion !== this.pageShown) {
+      this.pageShown = this.calibration.pageVersion;
+      const part = this.calibration.pageState['tune'];
+      const p = (
+        typeof part === 'object' && part !== null ? part : {}
+      ) as Record<string, unknown>;
+      const known = (s: unknown): s is TuneStep =>
+        this.steps.some((step) => step.key === s);
+      this.step = known(p['step']) ? p['step'] : 'tags';
+      this.done.clear();
+      for (const s of strings(p['done'])) {
+        if (known(s)) this.done.add(s);
+      }
+      this.speedMps = numberOrNull(p['speedMps']) ?? 3;
+      this.distanceM = numberOrNull(p['distanceM']) ?? 3;
+      this.focalPx = numberOrNull(p['focalPx']) ?? 1100;
+    }
+  }
+
+  /** Keeps where this page is with the session, for every page to show. */
+  publish(): void {
+    this.calibration.setPage('tune', {
+      step: this.step,
+      done: [...this.done],
+      speedMps: Number(this.speedMps),
+      distanceM: Number(this.distanceM),
+      focalPx: Number(this.focalPx),
+    });
   }
 
   get running(): boolean {
@@ -152,6 +184,7 @@ export class TunePanel implements DoCheck {
   go(step: TuneStep): void {
     this.done.add(this.step);
     this.step = step;
+    this.publish();
     if (step === 'verify') {
       void this.calibration.send({action: 'VERIFY'});
       return;

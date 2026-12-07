@@ -8,6 +8,12 @@ import {
   Session,
   SessionStatus,
 } from '../lib/calibration.js';
+import {
+  PageState,
+  parsePageState,
+  takeKept,
+  withPart,
+} from '../lib/page_state.js';
 
 const COMMANDS = {
   name: '/calibration',
@@ -16,6 +22,14 @@ const COMMANDS = {
 
 /** How long a new capture is shown for. */
 const CAPTURED_SHOWN_MS = 1500;
+
+/** How long after a change to the page state it's sent, so a burst goes as one, in ms. */
+const PAGE_SEND_MS = 150;
+/**
+ * How long a change sent is waited for before the robot's page state is taken over it, in ms:
+ * Session goes out at most once a second.
+ */
+const PAGE_ECHO_MS = 2500;
 
 /** How long without a new Status before calibration_server counts as stopped. */
 const ALIVE_MS = 2500;
@@ -36,6 +50,16 @@ export class CalibrationSession implements OnDestroy {
   busy = false;
   /** The capture just taken, by number from 1, for a moment after it's taken; else null. */
   justCaptured: number | null = null;
+  /**
+   * Where the page is in the session's workflow, kept with the session so every page mirrors
+   * it: each panel's part by its key.  `pageVersion` counts the times it was taken from the
+   * robot, for panels to know to show it.
+   */
+  pageState: PageState = {v: 0};
+  pageVersion = 0;
+  private pageSession = '';
+  private pageTimer: ReturnType<typeof setTimeout> | null = null;
+  private pageSentAt = 0;
 
   private active = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
@@ -121,7 +145,10 @@ export class CalibrationSession implements OnDestroy {
           );
           if (session !== null) {
             this.fetchedSequence = parsed.sessionSequence;
-            this.zone.run(() => (this.session = parseSession(session.message)));
+            this.zone.run(() => {
+              this.session = parseSession(session.message);
+              this.followPage(this.session);
+            });
           }
         }
       }
@@ -192,6 +219,51 @@ export class CalibrationSession implements OnDestroy {
   /** A focusing session is running. */
   get focusing(): boolean {
     return this.running && this.status?.state === 'FOCUSING';
+  }
+
+  /**
+   * Changes `panel`'s part of the page state, here and, shortly, on the robot, for every other
+   * page showing the session.
+   */
+  setPage(panel: string, part: unknown): void {
+    if (JSON.stringify(this.pageState[panel]) === JSON.stringify(part)) {
+      return;
+    }
+    this.pageState = withPart(this.pageState, panel, part);
+    this.pageSentAt = Date.now();
+    if (this.pageTimer === null) {
+      this.pageTimer = setTimeout(() => {
+        this.pageTimer = null;
+        this.pageSentAt = Date.now();
+        void fetch(`/api/send?${new URLSearchParams(COMMANDS)}`, {
+          method: 'POST',
+          body: JSON.stringify({
+            action: 'SET_PAGE_STATE',
+            session_id: this.status?.sessionId ?? '',
+            camera: this.status?.camera ?? 0,
+            page_state: JSON.stringify(this.pageState),
+          } satisfies Command),
+        }).catch(() => undefined);
+      }, PAGE_SEND_MS);
+    }
+  }
+
+  /** Takes the robot's page state, for a new session or when it's another page's change. */
+  private followPage(session: Session | null): void {
+    if (session === null) {
+      return;
+    }
+    const kept = parsePageState(session.pageState);
+    const sending =
+      this.pageTimer !== null || Date.now() - this.pageSentAt < PAGE_ECHO_MS;
+    if (
+      session.sessionId !== this.pageSession ||
+      takeKept(kept, this.pageState, sending)
+    ) {
+      this.pageSession = session.sessionId;
+      this.pageState = kept;
+      ++this.pageVersion;
+    }
   }
 
   /** Sends `command` to the running session. */

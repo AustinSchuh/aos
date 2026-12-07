@@ -1,4 +1,4 @@
-import {Component, Input} from '@angular/core';
+import {Component, DoCheck, Input} from '@angular/core';
 
 import {
   Board,
@@ -22,6 +22,7 @@ import {
   validationRows,
 } from '../lib/calibration.js';
 import {sharedMax} from '../lib/distortion.js';
+import {strings} from '../lib/page_state.js';
 import {CalibrationSession} from './calibration';
 import {CameraStreams} from './streams';
 
@@ -76,7 +77,7 @@ function fromForm(form: BoardForm): Board {
   selector: 'calibrate-panel',
   templateUrl: './calibrate.ng.html',
 })
-export class CalibratePanel {
+export class CalibratePanel implements DoCheck {
   @Input({required: true}) cameras: number[] = [];
 
   readonly dictionaries = DICTIONARIES.map(([name]) => name);
@@ -134,10 +135,62 @@ export class CalibratePanel {
     ],
   ];
 
+  /** The page state shown, by CalibrationSession.pageVersion. */
+  private pageShown = -1;
+
   constructor(
     readonly calibration: CalibrationSession,
     readonly streams: CameraStreams,
   ) {}
+
+  /** Shows the session's page state when it's another page's, or a new session's. */
+  ngDoCheck(): void {
+    if (this.calibration.pageVersion === this.pageShown) {
+      return;
+    }
+    this.pageShown = this.calibration.pageVersion;
+    const part = this.calibration.pageState['calibrate'];
+    const p = (typeof part === 'object' && part !== null ? part : {}) as Record<
+      string,
+      unknown
+    >;
+    const known = (s: unknown): s is CalibrateStep =>
+      this.steps.some((step) => step.key === s);
+    this.step = known(p['step']) ? p['step'] : 'capture';
+    this.dropping.clear();
+    if (Array.isArray(p['dropping'])) {
+      for (const i of p['dropping']) {
+        if (typeof i === 'number') this.dropping.add(i);
+      }
+    }
+    this.checks.clear();
+    const checks = Array.isArray(p['checks'])
+      ? strings(p['checks'])
+      : ['STRAIGHTNESS', 'RIGIDITY'];
+    for (const check of checks) {
+      if (this.checkNames.some(([c]) => c === check)) {
+        this.checks.add(check as ValidationCheck);
+      }
+    }
+    this.validateSolved = p['validateSolved'] !== false;
+    this.force = p['force'] === true;
+  }
+
+  /** Keeps where this page is with the session, for every page to show. */
+  publish(): void {
+    this.calibration.setPage('calibrate', {
+      step: this.step,
+      dropping: [...this.dropping],
+      checks: [...this.checks],
+      validateSolved: this.validateSolved,
+      force: this.force,
+    });
+  }
+
+  go(step: CalibrateStep): void {
+    this.step = step;
+    this.publish();
+  }
 
   setMirror(mirror: boolean): void {
     this.mirror = mirror;
@@ -362,6 +415,7 @@ export class CalibratePanel {
     } else {
       this.checks.add(check);
     }
+    this.publish();
   }
 
   validate(): void {
@@ -431,6 +485,7 @@ export class CalibratePanel {
     } else {
       this.dropping.add(index);
     }
+    this.publish();
   }
 
   async drop(): Promise<void> {
@@ -438,6 +493,7 @@ export class CalibratePanel {
     if (await this.calibration.send({action: 'DROP', drop})) {
       this.dropping.clear();
       this.selected = null;
+      this.publish();
     }
   }
 

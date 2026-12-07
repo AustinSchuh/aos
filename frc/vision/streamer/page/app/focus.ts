@@ -1,4 +1,4 @@
-import {Component, Input} from '@angular/core';
+import {Component, DoCheck, Input} from '@angular/core';
 
 import {Session, SessionStatus} from '../lib/calibration.js';
 import {
@@ -14,6 +14,7 @@ import {
   targetDistanceM,
 } from '../lib/focus.js';
 import {hyperfocalM, inFocus} from '../lib/optics.js';
+import {numberOrNull, strings} from '../lib/page_state.js';
 import {CalibrationSession} from './calibration';
 import {CameraStreams} from './streams';
 
@@ -34,7 +35,7 @@ const TRACE = 100;
   selector: 'focus-panel',
   templateUrl: './focus.ng.html',
 })
-export class FocusPanel {
+export class FocusPanel implements DoCheck {
   @Input({required: true}) cameras: number[] = [];
 
   readonly steps: {key: Step; name: string; sub: string}[] = [
@@ -64,10 +65,53 @@ export class FocusPanel {
   lockedBlur: number | null = null;
   saved = false;
 
+  /** The page state shown, by CalibrationSession.pageVersion. */
+  private pageShown = -1;
+
   constructor(
     readonly calibration: CalibrationSession,
     readonly streams: CameraStreams,
   ) {}
+
+  /** Shows the session's page state when it's another page's, or a new session's. */
+  ngDoCheck(): void {
+    if (this.calibration.pageVersion === this.pageShown) {
+      return;
+    }
+    this.pageShown = this.calibration.pageVersion;
+    const part = this.calibration.pageState['focus'];
+    const p = (typeof part === 'object' && part !== null ? part : {}) as Record<
+      string,
+      unknown
+    >;
+    const known = (s: unknown): s is Step =>
+      this.steps.some((step) => step.key === s);
+    if (part === undefined) {
+      // A new session: start over, with nothing measured.
+      this.reset();
+    }
+    this.step = known(p['step']) ? p['step'] : 'lens';
+    this.done.clear();
+    for (const s of strings(p['done'])) {
+      if (known(s)) this.done.add(s);
+    }
+    this.focusedBlur = numberOrNull(p['focusedBlur']);
+    this.nearBlur = numberOrNull(p['nearBlur']);
+    this.lockedBlur = numberOrNull(p['lockedBlur']);
+    this.saved = p['saved'] === true;
+  }
+
+  /** Keeps where this page is with the session, for every page to show. */
+  private publish(): void {
+    this.calibration.setPage('focus', {
+      step: this.step,
+      done: [...this.done],
+      focusedBlur: this.focusedBlur,
+      nearBlur: this.nearBlur,
+      lockedBlur: this.lockedBlur,
+      saved: this.saved,
+    });
+  }
 
   get running(): boolean {
     return this.calibration.focusing;
@@ -336,12 +380,14 @@ export class FocusPanel {
 
   go(step: Step): void {
     this.step = step;
+    this.publish();
   }
 
   next(from: Step): void {
     this.done.add(from);
     const i = this.steps.findIndex((s) => s.key === from);
     this.step = this.steps[Math.min(i + 1, this.steps.length - 1)]!.key;
+    this.publish();
   }
 
   /** Back to the first step, with nothing measured: for a new session. */
@@ -395,6 +441,7 @@ export class FocusPanel {
 
   recordLocked(): void {
     this.lockedBlur = this.middle?.blurPx ?? null;
+    this.publish();
   }
 
   /**
@@ -434,6 +481,7 @@ export class FocusPanel {
     ) {
       this.saved = true;
       this.done.add('lock');
+      this.publish();
     }
   }
 

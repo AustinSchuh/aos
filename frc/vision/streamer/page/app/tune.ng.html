@@ -160,15 +160,18 @@
         </label>
         <label>
           Robot speed, m/s
-          <input type="number" min="0" step="0.5" [(ngModel)]="speedMps" />
+          <input type="number" min="0" step="0.5" [ngModel]="speedMps"
+            (ngModelChange)="speedMps = $event; publish()" />
         </label>
         <label>
           Tag distance, m
-          <input type="number" min="0.5" step="0.5" [(ngModel)]="distanceM" />
+          <input type="number" min="0.5" step="0.5" [ngModel]="distanceM"
+            (ngModelChange)="distanceM = $event; publish()" />
         </label>
         <label>
           Focal length, px
-          <input type="number" min="100" step="50" [(ngModel)]="focalPx" />
+          <input type="number" min="100" step="50" [ngModel]="focalPx"
+            (ngModelChange)="focalPx = $event; publish()" />
         </label>
       </div>
       <p class="guidance-why">
