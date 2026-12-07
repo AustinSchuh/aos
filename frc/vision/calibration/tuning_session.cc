@@ -574,17 +574,8 @@ void TuningSession::SendPreview(const tuning::Bayer &bayer,
   // AR0234's GRBG is its GB.
   cv::cvtColor(raw16_, bgr16_, cv::COLOR_BayerGB2BGR);
   bgr16_.convertTo(linear_, CV_32FC3, 1.0, -black_);
-  // White balance, matrix and white level as one matrix, on B, G, R.
-  const tuning::ColorMatrix m = Matrix();
-  cv::Matx33f bgr_matrix;
-  for (int out = 0; out < 3; ++out) {
-    for (int in = 0; in < 3; ++in) {
-      bgr_matrix(2 - out, 2 - in) =
-          static_cast<float>(m[out][in] * settings_.white_balance[in] / 64.0 /
-                             settings_.white_level);
-    }
-  }
-  cv::transform(linear_, linear_, bgr_matrix);
+  tuning::ProcessRaw(settings_.white_balance, Matrix(), settings_.white_level,
+                     black_, &linear_);
   // The sRGB curve, by a table over 0 to 1.
   constexpr int kSteps = 4096;
   if (srgb_table_.empty()) {

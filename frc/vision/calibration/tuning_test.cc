@@ -285,6 +285,38 @@ TEST_F(TuningTest, FindsAndMeasuresTheChart) {
   EXPECT_NEAR(patches[18][2], chart_white[2], 2.0);
 }
 
+// A light the sensor clipped comes out white, not tinted by the white balance
+// and the matrix; what isn't clipped is white balanced and mixed as before.
+TEST(ProcessRawTest, ClippedLightsAreWhite) {
+  const std::array<int, 3> white_balance = {73, 64, 157};
+  // The Exposure tab's fit on orin-1868-1, rows summing to ~0.83.
+  const ColorMatrix matrix = {{{1.375, -0.25, -0.296875},
+                               {-0.40625, 1.5625, -0.296875},
+                               {-0.328125, -0.109375, 1.25}}};
+  const double black = kDefaultBlack, white_level = 801;
+  const float clipped = kSaturated - black;
+  // B, G, R: clipped everywhere, then a dim gray-blue.
+  cv::Mat bgr(1, 2, CV_32FC3);
+  bgr.at<cv::Vec3f>(0, 0) = {clipped, clipped, clipped};
+  bgr.at<cv::Vec3f>(0, 1) = {100, 200, 150};
+  ProcessRaw(white_balance, matrix, white_level, black, &bgr);
+
+  // White, within the matrix's rows' differences (0.81 to 0.86), where it
+  // was blue and purple: R 0.72, G 0.45, B 3.2 uncapped.
+  const cv::Vec3f light = bgr.at<cv::Vec3f>(0, 0);
+  for (int c = 0; c < 3; ++c) {
+    EXPECT_GT(light[c], 0.98f) << c;
+  }
+
+  const cv::Vec3f dim = bgr.at<cv::Vec3f>(0, 1);
+  const std::array<double, 3> rgb = {150 * 73 / 64.0, 200.0, 100 * 157 / 64.0};
+  for (int out = 0; out < 3; ++out) {
+    double expected = 0;
+    for (int in = 0; in < 3; ++in) expected += matrix[out][in] * rgb[in];
+    EXPECT_NEAR(dim[2 - out], expected / white_level, 1e-4) << out;
+  }
+}
+
 TEST(DeltaETest, Differences) {
   EXPECT_NEAR(DeltaE({128, 128, 128}, {128, 128, 128}), 0, 1e-9);
   // White against black is the whole lightness range.

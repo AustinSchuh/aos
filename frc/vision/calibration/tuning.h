@@ -126,6 +126,20 @@ double SrgbDecode(double encoded);
 
 using ColorMatrix = std::array<std::array<double, 3>, 3>;
 
+// The ISP's picture from demosaiced raw, as the Exposure tab previews it:
+// `bgr` is B, G, R floats above `black`, made linear output in place, 1.0 at
+// `white_level`: white balanced by `white_balance` (R, G, B, 64 is 1.0),
+// then through `matrix` (on R, G, B).  Unclipped, for the sRGB curve to clip.
+//
+// Lights clip the sensor in every channel, so their raw is gray, not their
+// color; white balance would make that gray a color (red and blue are boosted
+// more than green), and the matrix would push it further, so clipped lights
+// came out purple.  Every channel is capped where the least boosted channel
+// clips, after white balance, so they come out white, as raw converters do.
+void ProcessRaw(const std::array<int, 3> &white_balance,
+                const ColorMatrix &matrix, double white_level, double black,
+                cv::Mat *bgr);
+
 // The ColorChecker's 24 patches (2005 values), as 8 bit sRGB, row by row:
 // 18 colors, then white to black.
 extern const std::array<std::array<uint8_t, 3>, 24> kColorChecker;

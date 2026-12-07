@@ -281,6 +281,30 @@ const std::array<std::array<uint8_t, 3>, 24> kColorChecker = {{
     {160, 160, 160}, {122, 122, 121}, {85, 85, 85},    {52, 52, 52},
 }};
 
+void ProcessRaw(const std::array<int, 3> &white_balance,
+                const ColorMatrix &matrix, double white_level, double black,
+                cv::Mat *bgr) {
+  // White balance, on B, G, R.
+  const cv::Matx33f balance(white_balance[2] / 64.0f, 0, 0, 0,
+                            white_balance[1] / 64.0f, 0, 0, 0,
+                            white_balance[0] / 64.0f);
+  cv::transform(*bgr, *bgr, balance);
+  // Where the least boosted channel clips, above black.
+  const int least =
+      *std::min_element(white_balance.begin(), white_balance.end());
+  const float clip = static_cast<float>((kSaturated - black) * least / 64.0);
+  cv::min(*bgr, cv::Scalar::all(clip), *bgr);
+  // The matrix and white level, on B, G, R.
+  cv::Matx33f bgr_matrix;
+  for (int out = 0; out < 3; ++out) {
+    for (int in = 0; in < 3; ++in) {
+      bgr_matrix(2 - out, 2 - in) =
+          static_cast<float>(matrix[out][in] / white_level);
+    }
+  }
+  cv::transform(*bgr, *bgr, bgr_matrix);
+}
+
 ColorMatrix FitColorMatrix(const std::vector<std::array<double, 3>> &camera,
                            const std::vector<std::array<double, 3>> &reference,
                            const std::vector<double> &weights) {
