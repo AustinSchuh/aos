@@ -27,8 +27,8 @@ constexpr tuning::ColorMatrix kFactory = {{
 
 // How long after changing the gain the frames are at the new one.
 constexpr std::chrono::milliseconds kSettle{600};
-// How often to look for the tags again: they hardly move while a camera's
-// tuned, and finding them is most of the work.
+// How often to find and measure the tags while tuning: finding them is most
+// of the work, and they hardly move while a camera's tuned.
 constexpr std::chrono::milliseconds kFindTagsEvery{500};
 // How many times more the gain is solved after SOLVE_GAIN, each from tags
 // measured at the gain the last set, until it stops changing.
@@ -582,17 +582,15 @@ void TuningSession::LookAtRaw(const CameraImage &image) {
     }
   }
 
-  if (settled) {
-    // Finding the tags is most of the work, and they hardly move while a
-    // camera's tuned: find them now and then, and measure them every frame
-    // where they were last found.
-    const aos::monotonic_clock::time_point now = event_loop_->monotonic_now();
-    if (now >= find_tags_at_) {
-      const cv::Mat gray =
-          tuning::HalfGray(bayer, black_, tuning::kSaturated - black_);
-      found_tags_ = tuning::FindTags(gray, 2.0);
-      find_tags_at_ = now + kFindTagsEvery;
-    }
+  // Finding the tags is most of the work: only now and then, and the tags
+  // are measured only in the frame they were found in, so what's measured is
+  // where they were.  Between, the last measurement stands.
+  const aos::monotonic_clock::time_point now = event_loop_->monotonic_now();
+  if (settled && now >= find_tags_at_) {
+    const cv::Mat gray =
+        tuning::HalfGray(bayer, black_, tuning::kSaturated - black_);
+    found_tags_ = tuning::FindTags(gray, 2.0);
+    find_tags_at_ = now + kFindTagsEvery;
     tags_gain_ = Gain(sent_gain_code_);
     tags_.clear();
     for (const tuning::Tag &tag : found_tags_) {
