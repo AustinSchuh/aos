@@ -144,7 +144,10 @@ class TuningSession {
   // On the noise timer: every new processed frame, while verify wants them.
   void NoiseTick();
   void SendPreview(const tuning::Bayer &bayer, const CameraImage &image);
-  void SendAnnotations(int64_t monotonic_ns);
+  // Draws each of `tags`' white rings, where the white balance and level are
+  // measured, and the chart's patches, on the frame at monotonic_ns.
+  void SendAnnotations(int64_t monotonic_ns,
+                       const std::vector<std::array<cv::Point2f, 4>> &tags);
   // The color matrix being tried, or the factory one.
   tuning::ColorMatrix Matrix() const;
   std::vector<double> ChartErrors() const;

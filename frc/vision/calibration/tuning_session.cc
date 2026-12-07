@@ -565,7 +565,9 @@ void TuningSession::LookAtRaw(const CameraImage &image) {
   }
 
   SendPreview(bayer, image);
-  SendAnnotations(image.monotonic_timestamp_ns());
+  std::vector<std::array<cv::Point2f, 4>> rings;
+  for (const tuning::TagMeasurement &tag : tags_) rings.push_back(tag.tag.corners);
+  SendAnnotations(image.monotonic_timestamp_ns(), rings);
 }
 
 void TuningSession::SendPreview(const tuning::Bayer &bayer,
@@ -648,7 +650,9 @@ void TuningSession::SendPreview(const tuning::Bayer &bayer,
   builder.CheckOk(builder.Send(out.Finish()));
 }
 
-void TuningSession::SendAnnotations(int64_t monotonic_ns) {
+void TuningSession::SendAnnotations(
+    int64_t monotonic_ns,
+    const std::vector<std::array<cv::Point2f, 4>> &tags) {
   auto it = annotation_senders_->find(*camera_);
   if (it == annotation_senders_->end()) return;
   // Drawn on the picture as sent, which is full size either way.
@@ -679,13 +683,16 @@ void TuningSession::SendAnnotations(int64_t monotonic_ns) {
   annotations.push_back(
       BuildPointsAnnotation(builder.fbb(), time, {}, {0.0, 0.85, 0.9, 1.0}, 6.0,
                             foxglove::PointsAnnotationType::POINTS));
-  for (const tuning::TagMeasurement &tag : tags_) {
-    for (double factor : {1.06, 1.18}) {
-      annotations.push_back(BuildPointsAnnotation(
-          builder.fbb(), time, scaled(ring(tag.tag.corners, factor)),
-          {0.0, 0.85, 0.9, 1.0}, 3.0,
-          foxglove::PointsAnnotationType::LINE_LOOP));
-    }
+  // Each tag's white ring, the band measured: a box around its outside,
+  // thick enough to see with the picture shrunk to fit the page, and a thin
+  // one inside.
+  for (const std::array<cv::Point2f, 4> &corners : tags) {
+    annotations.push_back(BuildPointsAnnotation(
+        builder.fbb(), time, scaled(ring(corners, 1.18)),
+        {0.0, 0.85, 0.9, 1.0}, 12.0, foxglove::PointsAnnotationType::LINE_LOOP));
+    annotations.push_back(BuildPointsAnnotation(
+        builder.fbb(), time, scaled(ring(corners, 1.06)),
+        {0.0, 0.85, 0.9, 1.0}, 4.0, foxglove::PointsAnnotationType::LINE_LOOP));
   }
   if (chart_.has_value()) {
     for (const auto &patch : chart_->patches) {
@@ -762,6 +769,12 @@ void TuningSession::LookAtProcessed(const CameraImage &image) {
       bright_tag = &tag;
       v.tag_white = rgb;
     }
+  }
+  // Where verify measures, as on the raw steps.
+  {
+    std::vector<std::array<cv::Point2f, 4>> rings;
+    for (const tuning::Tag &tag : found) rings.push_back(tag.corners);
+    SendAnnotations(image.monotonic_timestamp_ns(), rings);
   }
   // The noise is measured on the brightest tag's ring and border, the
   // pixels taken from the first frame it's in.
