@@ -58,6 +58,8 @@ export class CalibrationSession implements OnDestroy {
   pageState: PageState = {v: 0};
   pageVersion = 0;
   private pageSession = '';
+  /** The session the page's own changes are for. */
+  private pageEditedFor = '';
   private pageTimer: ReturnType<typeof setTimeout> | null = null;
   private pageSentAt = 0;
 
@@ -230,6 +232,7 @@ export class CalibrationSession implements OnDestroy {
       return;
     }
     this.pageState = withPart(this.pageState, panel, part);
+    this.pageEditedFor = this.status?.sessionId ?? '';
     this.pageSentAt = Date.now();
     if (this.pageTimer === null) {
       this.pageTimer = setTimeout(() => {
@@ -256,6 +259,15 @@ export class CalibrationSession implements OnDestroy {
     const kept = parsePageState(session.pageState);
     const sending =
       this.pageTimer !== null || Date.now() - this.pageSentAt < PAGE_ECHO_MS;
+    // A new session's state, unless this page has changed it already: moved
+    // on a step before the session's first Session came.
+    const mine =
+      session.sessionId === this.pageEditedFor &&
+      !takeKept(kept, this.pageState, sending);
+    if (session.sessionId !== this.pageSession && mine) {
+      this.pageSession = session.sessionId;
+      return;
+    }
     if (
       session.sessionId !== this.pageSession ||
       takeKept(kept, this.pageState, sending)

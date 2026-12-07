@@ -724,8 +724,10 @@ test("tuning: tags, gain, white balance, white level, verify, save, finish", asy
   await click("Set from the tags");
   await page.waitFor(
     `(() => {
-      const m = /uses (\\d+)%/.exec(document.querySelector('.tune-step .guidance')?.textContent ?? '');
-      return m !== null && +m[1] >= 55 && +m[1] <= 71;
+      const text = document.querySelector('.tune-step .guidance')?.textContent ?? '';
+      const m = /uses (\\d+)%/.exec(text);
+      if (m !== null && +m[1] >= 55 && +m[1] <= 71) return true;
+      throw new Error(text.trim().slice(0, 100) + ' | ' + document.querySelector('.tune-settings')?.textContent.trim());
     })()`,
     {what: "tag white at about 70%", timeoutMs: 10000},
   );
