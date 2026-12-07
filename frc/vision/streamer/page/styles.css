@@ -276,7 +276,8 @@ intrinsics-card dd,
   font-variant-numeric: tabular-nums;
 }
 
-.card dd.ok {
+.card dd.ok,
+.card p.ok {
   color: var(--ok);
 }
 

@@ -557,6 +557,47 @@
         <a [href]="solve.downloadPath" download>Download it</a>
         to commit to frc/vision/constants and add to constants.jinja2.json.
       </p>
+
+      <h3>Flash to the camera</h3>
+      <ng-container *ngIf="status.cameraHasFlash; else noFlash">
+        <p class="source">
+          Writes this calibration, as camera
+          <b>{{ cameraIdField || '(set its id on the Camera step)' }}</b>, into
+          camera {{ status.camera }}'s own flash, so it goes with the camera to
+          any robot. It replaces what's there now: {{ storedText }}. This is
+          separate from Save, which makes the file to commit.
+        </p>
+        <div class="row">
+          <span class="spacer"></span>
+          <button
+            type="button"
+            (click)="flash()"
+            [disabled]="
+              calibration.busy ||
+              status.flashState === 'FLASHING' ||
+              !solveCurrent ||
+              (!solve.valid && !force) ||
+              !cameraIdValid
+            "
+          >
+            {{ status.flashState === 'FLASHING' ? 'Flashing…' : 'Flash to camera ' +
+            status.camera }}
+          </button>
+        </div>
+        <p class="ok" *ngIf="status.flashState === 'FLASHED'">
+          Flashed, and read back: the camera now has {{ storedText }}. The
+          Settings tab shows it.
+        </p>
+        <p class="warn" *ngIf="status.flashState === 'FAILED'">
+          Didn't flash: {{ status.flashError }}
+        </p>
+      </ng-container>
+      <ng-template #noFlash>
+        <p class="source">
+          Camera {{ status.camera }} has no flash to keep a calibration in: only
+          KAYETON cameras do.
+        </p>
+      </ng-template>
     </ng-container>
       </section>
       <ng-template #unsolved>

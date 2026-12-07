@@ -86,7 +86,7 @@ export class CalibratePanel {
     {key: 'coverage', name: 'Coverage', sub: "where it's unsure"},
     {key: 'board', name: 'Board', sub: 'what it is'},
     {key: 'camera', name: 'Camera', sub: 'its id and lens'},
-    {key: 'solve', name: 'Solve and save', sub: 'to download'},
+    {key: 'solve', name: 'Solve and save', sub: 'and flash to the camera'},
     {key: 'validate', name: 'Validate', sub: 'optional'},
   ];
   /** The step shown beside the live view; the rest are a click away. */
@@ -165,7 +165,9 @@ export class CalibratePanel {
       case 'camera':
         return this.cameraIdValid;
       case 'solve':
-        return !!session?.solve?.downloadPath;
+        return (
+          !!session?.solve?.downloadPath || status?.flashState === 'FLASHED'
+        );
       case 'validate':
         return (session?.validation.length ?? 0) > 0;
     }
@@ -483,6 +485,30 @@ export class CalibratePanel {
 
   save(): void {
     void this.calibration.send({action: 'SAVE', force: this.force});
+  }
+
+  /** Stores the solve in the camera's own flash, replacing what's there. */
+  flash(): void {
+    void this.calibration.send({action: 'FLASH', force: this.force});
+  }
+
+  /** What the camera has in its flash now, in words. */
+  get storedText(): string {
+    const status = this.calibration.status;
+    if (!status) {
+      return '';
+    }
+    if (status.storedError) {
+      return `something it can't read (${status.storedError})`;
+    }
+    if (!status.storedCameraId && !status.storedCalibrationDate) {
+      return 'nothing';
+    }
+    const id = status.storedCameraId ? `id ${status.storedCameraId}` : 'no id';
+    const date = status.storedCalibrationDate;
+    return date
+      ? `${id}, calibrated ${date.toISOString().slice(0, 16).replace('T', ' ')} UTC`
+      : `${id}, no calibration`;
   }
 
   exportImages(): void {

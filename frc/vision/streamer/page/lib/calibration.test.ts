@@ -110,8 +110,25 @@ test('a status says what to do', () => {
     guidance({...past, verdict: 'TARGET_REACHED', captures: 500}, W).say,
     /the most a session takes/,
   );
+  // The flash: what's stored on the camera, and how storing the solve went.
+  const flashing = parseStatus({
+    ...STATUS,
+    flash_state: 'FAILED',
+    flash_error: "didn't say",
+    camera_has_flash: true,
+    stored_camera_id: 'kayeton-26-01',
+    stored_calibration_timestamp: 1796600000000000000,
+  })!;
+  assert.equal(flashing.flashState, 'FAILED');
+  assert.equal(flashing.flashError, "didn't say");
+  assert.equal(flashing.cameraHasFlash, true);
+  assert.equal(flashing.storedCameraId, 'kayeton-26-01');
+  assert.equal(flashing.storedCalibrationDate?.getTime(), 1796600000000);
   // Absent, they're null, not 0.
   const bare = parseStatus(STATUS)!;
+  assert.equal(bare.flashState, 'NONE');
+  assert.equal(bare.cameraHasFlash, false);
+  assert.equal(bare.storedCalibrationDate, null);
   assert.equal(bare.worstUncertaintyPx, null);
   assert.equal(bare.uncertaintyPx, null);
   assert.equal(bare.viewGain, null);

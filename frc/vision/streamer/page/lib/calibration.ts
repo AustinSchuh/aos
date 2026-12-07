@@ -55,6 +55,9 @@ export type FrameVerdict =
   | 'TOO_CLOSE'
   | 'TOO_FAR';
 
+/** Storing the solve in the camera's flash (FLASH). */
+export type FlashState = 'NONE' | 'FLASHING' | 'FLASHED' | 'FAILED';
+
 /** calibration_server's live summary, at 5 Hz. */
 export interface SessionStatus {
   sessionId: string;
@@ -97,6 +100,17 @@ export interface SessionStatus {
   worstUncertaintyPx: number | null;
   goodPx: number;
   maxCaptures: number;
+  /** Storing the solve in the camera's flash: how it's going, and why it failed. */
+  flashState: FlashState;
+  flashError: string;
+  /**
+   * What the camera has in its flash: whether it has any (a KAYETON camera), the id and
+   * calibration time stored ('' and null if none), or why it couldn't be read.
+   */
+  cameraHasFlash: boolean;
+  storedCameraId: string;
+  storedCalibrationDate: Date | null;
+  storedError: string;
   error: string;
   /** Changes when there's a new Session to fetch. */
   sessionSequence: number;
@@ -277,6 +291,16 @@ export function parseStatus(message: unknown): SessionStatus | null {
     worstUncertaintyPx: optionalNum(m['worst_uncertainty_px']),
     goodPx: num(m['good_px'], GOOD_PX),
     maxCaptures: num(m['max_captures'], 500),
+    flashState: (str(m['flash_state']) || 'NONE') as FlashState,
+    flashError: str(m['flash_error']),
+    cameraHasFlash: m['camera_has_flash'] === true,
+    storedCameraId: str(m['stored_camera_id']),
+    storedCalibrationDate:
+      typeof m['stored_calibration_timestamp'] === 'number' &&
+      m['stored_calibration_timestamp'] > 0
+        ? new Date(m['stored_calibration_timestamp'] / 1e6)
+        : null,
+    storedError: str(m['stored_error']),
     error: str(m['error']),
     sessionSequence: num(m['session_sequence']),
     tuning: parseTuning(m['tuning']),
