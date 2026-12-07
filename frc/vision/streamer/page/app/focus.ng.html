@@ -8,7 +8,7 @@
   </p>
   <p class="warn" *ngIf="calibration.running">
     Camera {{ calibration.status?.camera }} is being
-    {{ calibration.tuning ? 'tuned: finish on the Tune' : 'calibrated: finish on the Calibrate' }}
+    {{ calibration.tuning ? 'tuned: finish on the Exposure' : 'calibrated: finish on the Intrinsics' }}
     tab first.
   </p>
   <div class="row">
@@ -540,7 +540,7 @@
       <h3>Why</h3>
       <p class="source">
         Focus was set at one distance. This checks the range in focus really
-        reaches as near as the numbers say, which is how near the Calibrate tab
+        reaches as near as the numbers say, which is how near the Intrinsics tab
         will let the board come.
       </p>
     </ng-container>

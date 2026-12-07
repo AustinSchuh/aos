@@ -31,17 +31,17 @@
     </button>
     <button
       type="button"
-      [class.active]="tab === 'calibrate'"
-      (click)="show('calibrate')"
-    >
-      Calibrate
-    </button>
-    <button
-      type="button"
       [class.active]="tab === 'tune'"
       (click)="show('tune')"
     >
-      Tune
+      Exposure
+    </button>
+    <button
+      type="button"
+      [class.active]="tab === 'calibrate'"
+      (click)="show('calibrate')"
+    >
+      Intrinsics
     </button>
     <button
       type="button"

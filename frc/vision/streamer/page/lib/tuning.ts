@@ -1,4 +1,4 @@
-// The Tune tab: calibration_server's TuningStatus, as /api/latest gives it inside Status, the
+// The Exposure tab: calibration_server's TuningStatus, as /api/latest gives it inside Status, the
 // settings the page sends with SET_TUNING, and what's drawn from them.  One KAYETON camera at a
 // time: the robot's shutter and analog gain, and the camera's white balance, white level, color
 // matrix and filters, measured from its tags (and a color chart) in raw Bayer frames.

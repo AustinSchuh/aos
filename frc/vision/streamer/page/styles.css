@@ -1256,7 +1256,7 @@ main.focus .focus-live camera-tile.still {
   width: 6em;
 }
 
-/* The Tune tab: laid out as the Focus tab, its steps down the side. */
+/* The Exposure tab: laid out as the Focus tab, its steps down the side. */
 main.tune {
   flex: 1;
   min-height: 0;

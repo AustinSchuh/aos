@@ -1,4 +1,4 @@
-// A calibration session, as the Calibrate tab shows and drives it: calibration_server's
+// A calibration session, as the Intrinsics tab shows and drives it: calibration_server's
 // /calibration Status and Session messages as /api/latest gives them, the commands the page
 // sends, and what's drawn from them.
 

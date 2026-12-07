@@ -19,7 +19,7 @@
 
 namespace frc::vision {
 
-// The Tune tab's session on one camera, run by calibration_server: tries
+// The Exposure tab's session on one camera, run by calibration_server: tries
 // settings on the camera, measures its tags (and a color chart) in raw Bayer
 // images, solves the gain, white balance, white level and color matrix, checks
 // the processed picture, and saves.

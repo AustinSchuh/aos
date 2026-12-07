@@ -22,7 +22,7 @@ const ALIVE_MS = 2500;
 
 /**
  * The robot's calibration session: calibration_server's Status, polled with /api/latest (5 Hz
- * while the Calibrate tab shows, 1 Hz otherwise, for the banner), and its Session, fetched when
+ * while the Intrinsics tab shows, 1 Hz otherwise, for the banner), and its Session, fetched when
  * Status says there's a new one.  Commands go through robot_server's /api/send, which starts and
  * stops calibration_server and the AprilTag detectors around a session.
  */
@@ -60,7 +60,7 @@ export class CalibrationSession implements OnDestroy {
     }
   }
 
-  /** Whether the Calibrate tab is showing: poll faster. */
+  /** Whether the Intrinsics tab is showing: poll faster. */
   setActive(active: boolean): void {
     if (active !== this.active) {
       this.active = active;

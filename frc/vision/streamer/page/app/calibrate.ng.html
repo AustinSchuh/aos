@@ -1,5 +1,5 @@
 <section class="card calibrate-start" *ngIf="!running">
-  <h2>Calibrate a camera</h2>
+  <h2>Calibrate a camera's intrinsics</h2>
   <p>
     Starting stops every camera's AprilTag detection until you finish or cancel,
     and lets calibration_server use the cameras.
@@ -34,7 +34,7 @@
     Focus tab first. Lenses are focused, glued, then calibrated.
   </p>
   <p class="warn" *ngIf="calibration.tuning">
-    Camera {{ calibration.status?.camera }} is being tuned: finish on the Tune
+    Camera {{ calibration.status?.camera }} is being tuned: finish on the Exposure
     tab first.
   </p>
   <p class="warn" *ngIf="calibration.error">{{ calibration.error }}</p>

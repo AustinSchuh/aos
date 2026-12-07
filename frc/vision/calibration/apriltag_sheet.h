@@ -8,7 +8,7 @@
 namespace frc::vision {
 
 // AprilTags to print: one 36h11 tag on a US letter sheet, at the FRC field's
-// size, for the Tune tab and anything else that wants a tag to look at.
+// size, for the Exposure tab and anything else that wants a tag to look at.
 //
 // Lengths are millimeters on the sheet, from its top left corner.
 namespace apriltag_sheet {

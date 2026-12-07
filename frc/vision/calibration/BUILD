@@ -71,7 +71,7 @@ cc_test(
     ],
 )
 
-# What the Tune tab measures and solves from a camera's raw Bayer images; see
+# What the Exposure tab measures and solves from a camera's raw Bayer images; see
 # tuning.h.
 cc_library(
     name = "tuning",

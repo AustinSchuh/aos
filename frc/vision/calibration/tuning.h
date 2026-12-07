@@ -8,7 +8,7 @@
 
 #include "opencv2/core.hpp"
 
-// What the Tune tab measures and solves, from a KAYETON camera's raw Bayer
+// What the Exposure tab measures and solves, from a KAYETON camera's raw Bayer
 // images (ImageFormat::BAYER_GRBG10): its tags' white rings and black insides
 // per Bayer channel, the analog gain, white balance and white level they call
 // for, and a color matrix from a 24 patch color chart.
@@ -99,7 +99,7 @@ double TagWhiteFraction(const std::vector<TagMeasurement> &tags, double black,
                         double measured_gain, double gain);
 
 // The highest analog gain code whose TagWhiteFraction is at most `target`
-// (0.7: the Tune tab's 60-70% band), or nullopt if there are no tags.
+// (0.7: the Exposure tab's 60-70% band), or nullopt if there are no tags.
 std::optional<int> MostGainCode(const std::vector<TagMeasurement> &tags,
                                 double black, double measured_gain,
                                 double target);

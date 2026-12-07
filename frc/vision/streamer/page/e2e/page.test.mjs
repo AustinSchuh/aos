@@ -314,8 +314,8 @@ test("a camera clicked shows alone, at full size, until clicked again", async ()
 test("every tab shows its own view", async () => {
   const views = {
     Feeds: "main.feeds",
-    Calibrate: "main.calibrate",
-    Tune: "main.tune",
+    Exposure: "main.tune",
+    Intrinsics: "main.calibrate",
     Settings: "main.settings",
     Field: 'main.embed iframe[src="/field.html"]',
     Starter: 'main.embed iframe[src="/starter.html"]',
@@ -660,7 +660,7 @@ test("focusing: lens, print, the blur and the best, the corners, cancel", async 
 });
 
 test("tuning: tags, gain, white balance, white level, verify, save, finish", async () => {
-  await tab("Tune");
+  await tab("Exposure");
   await page.waitFor(
     `[...document.querySelectorAll('.tune-start option')].length === 2`,
     {what: "the cameras to pick from"},
@@ -785,7 +785,7 @@ test("tuning: tags, gain, white balance, white level, verify, save, finish", asy
 });
 
 test("calibrating: start, captures, export, download, cancel", async () => {
-  await tab("Calibrate");
+  await tab("Intrinsics");
   await page.waitFor(
     `[...document.querySelectorAll('.calibrate-start option')].length === 2`,
     {what: "the cameras to pick from"},

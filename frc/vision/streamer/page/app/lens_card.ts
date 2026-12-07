@@ -16,7 +16,7 @@ import {CalibrationSession} from './calibration';
 export type FocusChoice = 'hyperfocal' | 'infinity' | 'distance';
 
 /**
- * A camera's lens and sensor, for the Focus and Calibrate tabs: what it is, how much blur is
+ * A camera's lens and sensor, for the Focus and Intrinsics tabs: what it is, how much blur is
  * allowed, and where it's focused, and so the range of distances in focus.  Kept for the camera
  * by calibration_server (SET_LENS).
  */

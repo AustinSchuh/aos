@@ -67,7 +67,7 @@ class CalibrationServer {
     std::chrono::milliseconds period = std::chrono::milliseconds(100);
     // The AprilTags' size for TWO_TAG, edge to edge of their black squares.
     double tag_size = 6.5 * 0.0254;
-    // Where the robot's saved camera settings are, for the Tune tab (as
+    // Where the robot's saved camera settings are, for the Exposure tab (as
     // field_side_exposure_adjuster keeps them).
     std::string camera_settings_file = "/home/pi/camera_settings.json";
     // Past target_captures, collecting goes on until the worst tenth of the
@@ -197,7 +197,7 @@ class CalibrationServer {
   std::vector<NamedBoard> saved_boards_;
   std::map<int, BoardSpec> last_boards_;
   std::map<int, Optics> lenses_;
-  // The Tune tab's session; made once the senders it draws with are.
+  // The Exposure tab's session; made once the senders it draws with are.
   std::optional<TuningSession> tuning_;
   // How the focus targets printed, and each camera's last focus record.
   PrintScale print_scale_;

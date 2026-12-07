@@ -27,7 +27,7 @@ namespace frc::vision {
 // is the gain.  An empty CameraStreamSettings on /camera_settings forgets the
 // saved exposure and gain, going back to the constants'.
 //
-// The file is SavedCameraSettings JSON, which the Tune tab (calibration_server)
+// The file is SavedCameraSettings JSON, which the Exposure tab (calibration_server)
 // also saves the robot's and each camera's tuning in, while this isn't
 // running: what's in it goes over the constants, for every camera and each
 // one.  The older file, of just the exposure and gain, still reads.

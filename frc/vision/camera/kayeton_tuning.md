@@ -179,7 +179,7 @@ ring's output against its raw values:
 - With the 2x gain off (the default now), a tune from raw predicts the
   camera's picture: tag white solved for 205 verified at 208-211.
 
-Re-tuned that way (Tune tab, Dec 2026), same lights: analog 4.616, WB
+Re-tuned that way (Exposure tab, then called Tune, Dec 2026), same lights: analog 4.616, WB
 73/64/158, `srgb_white_level` 841.  The jitter and contrast to noise above
 should be re-measured with the 2x gain off.
 

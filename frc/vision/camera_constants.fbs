@@ -21,7 +21,7 @@ table CameraStreamSettingsOverride {
 }
 
 // Settings kept on the robot, over its constants: the exposure and gain set
-// from the page's Settings, and what the Tune tab saved.  They hold across
+// from the page's Settings, and what the Exposure tab saved.  They hold across
 // restarts and deploys; field_side_exposure_adjuster sends them, and writes
 // them out to check in.
 table SavedCameraSettings {

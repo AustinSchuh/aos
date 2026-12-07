@@ -25,7 +25,7 @@ import {sharedMax} from '../lib/distortion.js';
 import {CalibrationSession} from './calibration';
 import {CameraStreams} from './streams';
 
-/** The Calibrate tab's steps, beside the live view. */
+/** The Intrinsics tab's steps, beside the live view. */
 type CalibrateStep =
   | 'capture'
   | 'coverage'
@@ -67,7 +67,7 @@ function fromForm(form: BoardForm): Board {
 }
 
 /**
- * The Calibrate tab: start a session on a camera, collect captures of a ChArUco board while
+ * The Intrinsics tab: start a session on a camera, collect captures of a ChArUco board while
  * watching the camera's video, with camera_streamer drawing in calibration_server's corners and
  * the pose to put the board in next, watch how well the lens is known and where it isn't, look
  * the continual solve over, and save it to download and commit.

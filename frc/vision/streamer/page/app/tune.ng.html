@@ -15,7 +15,7 @@
 </ng-template>
 
 <section class="card tune-start" *ngIf="!running">
-  <h2>Tune a camera's exposure and color</h2>
+  <h2>Set a camera's exposure and color</h2>
   <p>
     One camera at a time, where it will look: its AprilTags set the robot's
     analog gain, the camera's white balance and white level; a 24 patch color
@@ -26,7 +26,7 @@
   <p class="warn" *ngIf="calibration.running">
     Camera {{ calibration.status?.camera }} is being
     {{ calibration.focusing ? 'focused: finish on the Focus' : 'calibrated:
-    finish on the Calibrate' }} tab first.
+    finish on the Intrinsics' }} tab first.
   </p>
   <div class="row">
     <label>

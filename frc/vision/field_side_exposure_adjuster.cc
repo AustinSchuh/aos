@@ -13,7 +13,7 @@ ABSL_FLAG(uint32_t, red_exposure, 15,
 ABSL_FLAG(uint32_t, blue_exposure, 20,
           "Exposure on blue, until one is saved, in 100 us units.");
 ABSL_FLAG(std::string, settings_file, "/home/pi/camera_settings.json",
-          "Where the exposure and gain the page sets, and what the Tune tab "
+          "Where the exposure and gain the page sets, and what the Exposure tab "
           "saves, are kept: SavedCameraSettings JSON.");
 ABSL_FLAG(std::string, www_file, "www/camera_settings/camera_settings.json",
           "Where the robot's whole camera settings are written, while any "

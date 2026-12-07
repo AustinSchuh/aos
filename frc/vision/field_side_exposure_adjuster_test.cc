@@ -248,7 +248,7 @@ TEST_F(ExposureAdjusterTest, SendsEachCameraItsOwn) {
   EXPECT_FLOAT_EQ(camera1_->kayeton()->srgb_white_level(), 1190.0f);
 }
 
-// A file of just the exposure and gain, as saved before the Tune tab, still
+// A file of just the exposure and gain, as saved before the Exposure tab, still
 // reads.
 TEST_F(ExposureAdjusterTest, ReadsTheOlderFile) {
   WriteSettingsFile(R"json({"exposure_100us": 44, "gain": 2})json");
@@ -260,7 +260,7 @@ TEST_F(ExposureAdjusterTest, ReadsTheOlderFile) {
   EXPECT_EQ(camera0_->exposure_100us(), 44u);
 }
 
-// What the Tune tab saved goes to the cameras over the constants, the
+// What the Exposure tab saved goes to the cameras over the constants, the
 // robot's to every camera and each camera's to it, and is written out to
 // check in.  Forgetting the page's exposure keeps it.
 TEST_F(ExposureAdjusterTest, SendsWhatTheTuneTabSaved) {

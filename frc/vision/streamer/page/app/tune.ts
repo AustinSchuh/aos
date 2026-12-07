@@ -47,7 +47,7 @@ const RAW_STEPS = new Set<TuneStep>([
 ]);
 
 /**
- * The Tune tab: one KAYETON camera at a time, its exposure, gain, white balance, white level and
+ * The Exposure tab: one KAYETON camera at a time, its exposure, gain, white balance, white level and
  * color, from its AprilTags (and, for color, a 24 patch chart) in raw Bayer frames.  The shutter
  * and analog gain are the robot's, shared by its cameras; the rest is the camera's own.
  * calibration_server measures and solves (a TUNING session); camera_streamer shows the camera at
