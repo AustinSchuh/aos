@@ -78,6 +78,9 @@ export class CalibratePanel {
   boardName = '';
   cameraId = '';
   private cameraIdFrom = '';
+  /** distortionScale, and the session it's for. */
+  private distortionMax = 0;
+  private distortionFrom: Session | null | undefined = undefined;
   /** The capture picked in the samples view, or by its error bar. */
   selected: number | null = null;
   readonly dropping = new Set<number>();
@@ -270,17 +273,25 @@ export class CalibratePanel {
     return 92 - (Math.min(distance, 4) / 4) * 84;
   }
 
-  /** One scale for the current and new calibrations' distortion maps. */
-  distortionScale(): number {
+  /**
+   * One scale for the current and new calibrations' distortion maps.  It maps both lenses across
+   * the image, far too slow for every change detection, so it's worked out again only when the
+   * session changes: each poll that brings one makes a new Session.
+   */
+  get distortionScale(): number {
     const session = this.session;
-    const lenses = [session?.current, session?.solve?.calibration].filter(
-      (lens): lens is NonNullable<typeof lens> => !!lens,
-    );
-    return sharedMax(
-      lenses,
-      session?.imageWidth || null,
-      session?.imageHeight || null,
-    );
+    if (session !== this.distortionFrom) {
+      const lenses = [session?.current, session?.solve?.calibration].filter(
+        (lens): lens is NonNullable<typeof lens> => !!lens,
+      );
+      this.distortionMax = sharedMax(
+        lenses,
+        session?.imageWidth || null,
+        session?.imageHeight || null,
+      );
+      this.distortionFrom = session;
+    }
+    return this.distortionMax;
   }
 
   toggleCheck(check: ValidationCheck): void {
