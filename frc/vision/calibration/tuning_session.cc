@@ -27,6 +27,9 @@ constexpr tuning::ColorMatrix kFactory = {{
 
 // How long after changing the gain the frames are at the new one.
 constexpr std::chrono::milliseconds kSettle{600};
+// How many times more the gain is solved after SOLVE_GAIN, each from tags
+// measured at the gain the last set, until it stops changing.
+constexpr int kGainPasses = 4;
 // Verify measures over this many frames, and the noise over the first few.
 constexpr int kVerifyFrames = 200;
 constexpr int kNoiseFrames = 60;
@@ -156,6 +159,8 @@ void TuningSession::Start(int camera) {
   chart_capture_.reset();
   verify_.reset();
   auto_stage_ = 0;
+  gain_passes_ = 0;
+  sent_gain_code_ = -1;
   Changed();
   SendSettings();
 }
@@ -220,6 +225,10 @@ void TuningSession::SendSettings() {
   }
   send_due_ = false;
   last_sent_ = event_loop_->monotonic_now();
+  if (settings_.analog_gain_code != sent_gain_code_) {
+    sent_gain_code_ = settings_.analog_gain_code;
+    gain_sent_at_ = last_sent_;
+  }
 }
 
 void TuningSession::Changed() {
@@ -278,17 +287,10 @@ std::string TuningSession::HandleCommand(const calibration::Command &command) {
       Changed();
       return "";
     case CommandAction::SOLVE_GAIN: {
-      const std::optional<int> most =
-          tuning::MostGainCode(tags_, black_, tags_gain_, 0.7);
-      if (!most.has_value()) return "No tags to set the gain from";
-      int code = *most;
-      for (const auto &[camera, limit] : gain_limits_) {
-        if (camera != *camera_ && Gain(limit) < Gain(code)) {
-          code = limit;
-        }
-      }
-      settings_.analog_gain_code = code;
-      Changed();
+      std::string error = SolveGain();
+      if (!error.empty()) return error;
+      // Again once the tags are measured at it, until it stops changing.
+      gain_passes_ = kGainPasses;
       return "";
     }
     case CommandAction::SOLVE_WHITE_BALANCE: {
@@ -441,11 +443,38 @@ std::string TuningSession::HandleCommand(const calibration::Command &command) {
   }
 }
 
+std::string TuningSession::SolveGain() {
+  const std::optional<int> most =
+      tuning::MostGainCode(tags_, black_, tags_gain_, 0.7);
+  if (!most.has_value()) return "No tags to set the gain from";
+  int code = *most;
+  for (const auto &[camera, limit] : gain_limits_) {
+    if (camera != *camera_ && Gain(limit) < Gain(code)) {
+      code = limit;
+    }
+  }
+  if (code != settings_.analog_gain_code) {
+    settings_.analog_gain_code = code;
+    Changed();
+  }
+  return "";
+}
+
 void TuningSession::Tick() {
   if (!camera_.has_value()) return;
   Camera &camera = cameras_.at(*camera_);
   const aos::monotonic_clock::time_point now = event_loop_->monotonic_now();
   if (send_due_ || now - last_sent_ > std::chrono::seconds(1)) SendSettings();
+  // The gain's solves, each from tags measured at the gain the last set.
+  if (gain_passes_ > 0 && !send_due_ && !tags_.empty() &&
+      tags_gain_ == Gain(settings_.analog_gain_code)) {
+    const int before = settings_.analog_gain_code;
+    if (!SolveGain().empty() || settings_.analog_gain_code == before) {
+      gain_passes_ = 0;
+    } else {
+      --gain_passes_;
+    }
+  }
   if (raw_) {
     if (camera.raw_fetcher.Fetch() &&
         camera.raw_fetcher->format() == ImageFormat::BAYER_GRBG10) {
@@ -498,8 +527,13 @@ void TuningSession::LookAtRaw(const CameraImage &image) {
     return;
   }
   const tuning::Bayer bayer{image.data()->data(), cols, rows};
-  // The gain the frame was taken at: the one set, once it's settled.
-  tags_gain_ = Gain(settings_.analog_gain_code);
+  // Frames taken before the gain last sent settled were at the one before:
+  // the tags keep their measurement at that gain until frames are at this.
+  const bool settled =
+      sent_gain_code_ >= 0 &&
+      aos::monotonic_clock::time_point(
+          std::chrono::nanoseconds(image.monotonic_timestamp_ns())) >=
+          gain_sent_at_ + kSettle;
 
   if (measure_black_) {
     // Lens covered: the mean is the black, and the noise is from the
@@ -528,9 +562,12 @@ void TuningSession::LookAtRaw(const CameraImage &image) {
 
   const cv::Mat gray =
       tuning::HalfGray(bayer, black_, tuning::kSaturated - black_);
-  tags_.clear();
-  for (const tuning::Tag &tag : tuning::FindTags(gray, 2.0)) {
-    tags_.push_back(tuning::MeasureTag(bayer, tag));
+  if (settled) {
+    tags_gain_ = Gain(sent_gain_code_);
+    tags_.clear();
+    for (const tuning::Tag &tag : tuning::FindTags(gray, 2.0)) {
+      tags_.push_back(tuning::MeasureTag(bayer, tag));
+    }
   }
   // The tags' rings and borders, together, in 64 bins per color.
   histogram_ = {};

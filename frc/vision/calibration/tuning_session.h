@@ -134,6 +134,8 @@ class TuningSession {
   static Settings SettingsOf(const CameraStreamSettings &s);
   // Whether the settings differ from what's saved.
   bool Unsaved() const;
+  // Sets the gain from the tags as measured; an error if there are none.
+  std::string SolveGain();
 
   void LookAtRaw(const CameraImage &image);
   void LookAtProcessed(const CameraImage &image);
@@ -194,6 +196,14 @@ class TuningSession {
   cv::Mat raw16_, bgr16_, linear_, bgr8_;
   std::vector<uint8_t> srgb_table_;
   int auto_stage_ = 0;
+  // The gain code last sent to the camera, and when: frames until it
+  // settles were taken at the one before.
+  int sent_gain_code_ = -1;
+  aos::monotonic_clock::time_point gain_sent_at_ =
+      aos::monotonic_clock::min_time;
+  // Solves of the gain still to try, each once the tags are measured at the
+  // gain the last one set: from clipped tags, one undershoots.
+  int gain_passes_ = 0;
   aos::monotonic_clock::time_point auto_at_;
   aos::monotonic_clock::time_point last_sent_ = aos::monotonic_clock::min_time;
   // Settings changed since they were last sent.

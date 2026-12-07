@@ -903,7 +903,10 @@ class TuningTest : public CalibrationServerTest {
   }
 
   void SendRaw() {
-    if (!settings_fetcher_.Fetch() || !settings_fetcher_->has_kayeton() ||
+    // At the settings last sent, as a camera keeps streaming.
+    settings_fetcher_.Fetch();
+    if (settings_fetcher_.get() == nullptr ||
+        !settings_fetcher_->has_kayeton() ||
         settings_fetcher_->kayeton()->video_type() != KayetonVideoType::RAW) {
       return;
     }
@@ -953,13 +956,45 @@ class TuningTest : public CalibrationServerTest {
   aos::TimerHandler *raw_timer_;
 };
 
+// Tags clipped far over (14x where 4x would do) only say they're at least so
+// bright: SOLVE_GAIN solves again from each gain it sets, measured there,
+// until it stops changing, so one press is enough.
+TEST_F(TuningTest, SolvesTheGainFromClippedTags) {
+  TuneCommand(CommandAction::START);
+  factory_.RunFor(std::chrono::milliseconds(800));
+  {
+    auto builder = command_sender_.MakeBuilder();
+    calibration::TuningSettings::Builder tuning(*builder.fbb());
+    tuning.add_analog_gain_code(62);
+    const auto settings = tuning.Finish();
+    calibration::Command::Builder command(*builder.fbb());
+    command.add_action(CommandAction::SET_TUNING);
+    command.add_camera(0);
+    command.add_tuning(settings);
+    builder.CheckOk(builder.Send(command.Finish()));
+  }
+  factory_.RunFor(std::chrono::milliseconds(1200));
+  ASSERT_GT(tuning::AnalogGainOfCode(Status().tuning()->settings()->analog_gain_code()),
+            10.0);
+  // Tag white clips.
+  EXPECT_GT(Status().tuning()->white_fraction()->Get(1), 0.99);
+
+  TuneCommand(CommandAction::SOLVE_GAIN);
+  factory_.RunFor(std::chrono::seconds(5));
+  const double gain = tuning::AnalogGainOfCode(
+      Status().tuning()->settings()->analog_gain_code());
+  EXPECT_LE(120 * gain * 0.8, 0.7 * 978 + 1);
+  EXPECT_GT(120 * gain * 0.8, 0.6 * 978);
+}
+
 // Tuning: raw from the camera, the tags measured, the gain, white balance and
 // white level solved from them, saved on the robot, and the camera back to
 // processed images after.
 TEST_F(TuningTest, TunesFromTheTags) {
   TuneCommand(CommandAction::START);
   EXPECT_EQ(Status().state(), SessionState::TUNING);
-  factory_.RunFor(std::chrono::milliseconds(600));
+  // The tags are measured once frames are at the gain sent.
+  factory_.RunFor(std::chrono::milliseconds(800));
   settings_fetcher_.Fetch();
   ASSERT_NE(settings_fetcher_.get(), nullptr);
   EXPECT_EQ(settings_fetcher_->kayeton()->video_type(), KayetonVideoType::RAW);
