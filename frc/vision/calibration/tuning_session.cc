@@ -751,10 +751,10 @@ void TuningSession::SendAnnotations(
   annotations.push_back(
       BuildPointsAnnotation(builder.fbb(), time, {}, {0.0, 0.85, 0.9, 1.0}, 6.0,
                             foxglove::PointsAnnotationType::POINTS));
-  // Each tag's white ring, the band measured (1.06 to 1.18 of the tag), between
-  // two boxes drawn just outside it: on a small tag it's only a few pixels
-  // wide, so lines on its edges would cover it.  camera_streamer draws a
-  // thickness t as t / 3 pixels wide.
+  // Each tag's white ring, the band measured (1.06 to 1.18 of the tag), boxed
+  // just outside: on a small tag it's only a few pixels wide, so a line on it
+  // would cover what's measured.  camera_streamer draws a thickness t as t / 3
+  // pixels wide.
   constexpr double kThickness = 6.0;
   constexpr double kClearPx = kThickness / 3 / 2 + 0.5;
   for (const std::array<cv::Point2f, 4> &corners : tags) {
@@ -763,13 +763,10 @@ void TuningSession::SendAnnotations(
       half += cv::norm(corners[i] - corners[(i + 1) % 4]) / 8;
     }
     if (half <= 0) continue;
-    for (const double factor :
-         {1.18 + kClearPx / half, 1.06 - kClearPx / half}) {
-      annotations.push_back(BuildPointsAnnotation(
-          builder.fbb(), time, scaled(ring(corners, factor)),
-          {0.0, 0.85, 0.9, 1.0}, kThickness,
-          foxglove::PointsAnnotationType::LINE_LOOP));
-    }
+    annotations.push_back(BuildPointsAnnotation(
+        builder.fbb(), time, scaled(ring(corners, 1.18 + kClearPx / half)),
+        {0.0, 0.85, 0.9, 1.0}, kThickness,
+        foxglove::PointsAnnotationType::LINE_LOOP));
   }
   if (chart_.has_value()) {
     for (const auto &patch : chart_->patches) {
