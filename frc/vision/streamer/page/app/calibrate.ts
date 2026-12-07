@@ -25,6 +25,15 @@ import {sharedMax} from '../lib/distortion.js';
 import {CalibrationSession} from './calibration';
 import {CameraStreams} from './streams';
 
+/** The Calibrate tab's steps, beside the live view. */
+type CalibrateStep =
+  | 'capture'
+  | 'coverage'
+  | 'board'
+  | 'camera'
+  | 'solve'
+  | 'validate';
+
 /** A board as the editor holds it: lengths in millimeters, as people measure them. */
 interface BoardForm {
   squaresX: number;
@@ -69,6 +78,17 @@ export class CalibratePanel {
 
   readonly dictionaries = DICTIONARIES.map(([name]) => name);
 
+  readonly steps: {key: CalibrateStep; name: string; sub: string}[] = [
+    {key: 'capture', name: 'Capture', sub: 'the board, all over'},
+    {key: 'coverage', name: 'Coverage', sub: "where it's unsure"},
+    {key: 'board', name: 'Board', sub: 'what it is'},
+    {key: 'camera', name: 'Camera', sub: 'its id and lens'},
+    {key: 'solve', name: 'Solve and save', sub: 'to download'},
+    {key: 'validate', name: 'Validate', sub: 'optional'},
+  ];
+  /** The step shown beside the live view; the rest are a click away. */
+  step: CalibrateStep = 'capture';
+
   /** The camera to start on. */
   camera: number | null = null;
   targetCaptures = 70;
@@ -110,6 +130,29 @@ export class CalibratePanel {
     readonly calibration: CalibrationSession,
     readonly streams: CameraStreams,
   ) {}
+
+  /** Whether `step` has what it's for. */
+  isDone(step: CalibrateStep): boolean {
+    const status = this.calibration.status;
+    const session = this.session;
+    switch (step) {
+      case 'capture':
+        return status?.verdict === 'TARGET_REACHED';
+      case 'coverage':
+        return (
+          status?.worstUncertaintyPx != null &&
+          status.worstUncertaintyPx <= status.goodPx
+        );
+      case 'board':
+        return (status?.captures ?? 0) > 0;
+      case 'camera':
+        return this.cameraIdValid;
+      case 'solve':
+        return !!session?.solve?.downloadPath;
+      case 'validate':
+        return (session?.validation.length ?? 0) > 0;
+    }
+  }
 
   /** Calibrating, that is: focusing and tuning sessions show on their own tabs. */
   get running(): boolean {

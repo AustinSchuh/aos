@@ -40,7 +40,24 @@
   <p class="warn" *ngIf="calibration.error">{{ calibration.error }}</p>
 </section>
 
-<ng-container *ngIf="running && calibration.status as status">
+<div
+  class="focus-layout calibrate-layout"
+  *ngIf="running && calibration.status as status"
+>
+  <ol class="focus-rail">
+    <li *ngFor="let s of steps">
+      <button
+        type="button"
+        [class.on]="step === s.key"
+        [class.done]="isDone(s.key)"
+        (click)="step = s.key"
+      >
+        {{ s.name }}
+        <small>{{ s.sub }}</small>
+      </button>
+    </li>
+  </ol>
+
   <section class="card calibrate-live">
     <div class="calibrate-head">
       <h2>Calibrating camera {{ status.camera }}</h2>
@@ -93,16 +110,42 @@
       {{ guidance.say }}
     </p>
     <p class="guidance-why">{{ guidance.why }}</p>
+    <p class="warn" *ngIf="calibration.error || status.error">
+      {{ calibration.error || status.error }}
+    </p>
+  </section>
+
+  <ng-container [ngSwitch]="step">
+    <section class="card calibrate-step" *ngSwitchCase="'capture'">
+      <h2>Capture</h2>
     <div class="readout">
       <div>
         <span class="value">{{ status.captures }}</span>
         <span class="label">
-          captures (stops at {{ status.targetCaptures }})
+          captures: at least {{ status.targetCaptures }}, then until the worst
+          is {{ status.goodPx }} px (at most {{ status.maxCaptures }})
         </span>
       </div>
       <div>
         <span class="value">{{ pixels(status.uncertaintyPx) }}</span>
         <span class="label">uncertainty, mean across the image</span>
+      </div>
+      <div>
+        <span
+          class="value"
+          [class.too-close]="
+            status.worstUncertaintyPx !== null &&
+            status.worstUncertaintyPx > status.goodPx
+          "
+        >
+          {{ pixels(status.worstUncertaintyPx) }}
+        </span>
+        <span class="label">
+          worst tenth of the image{{
+            status.captures >= status.targetCaptures ? ', what targets aim at now'
+            : ''
+          }}
+        </span>
       </div>
       <div>
         <span
@@ -194,12 +237,10 @@
         {{ status.state === 'SOLVING' ? 'Solving…' : 'Solve' }}
       </button>
     </div>
-    <p class="warn" *ngIf="calibration.error || status.error">
-      {{ calibration.error || status.error }}
-    </p>
-  </section>
+    </section>
 
-  <section class="card" *ngIf="session as session">
+    <ng-container *ngSwitchCase="'coverage'">
+      <section class="card calibrate-step" *ngIf="session as session">
     <h2>Where the lens is uncertain</h2>
     <samples-view
       [captures]="captures"
@@ -276,9 +317,11 @@
       Each capture's full image, with the board and the calibrate_images command
       to calibrate from them offline.
     </p>
-  </section>
+      </section>
+    </ng-container>
 
-  <section class="card" *ngIf="session as session">
+    <ng-container *ngSwitchCase="'board'">
+      <section class="card calibrate-step" *ngIf="session as session">
     <h2>Board</h2>
     <ng-container *ngIf="board as form">
       <div class="board-form">
@@ -376,9 +419,11 @@
         <button type="button" (click)="printBoard()">Print at 100%</button>
       </div>
     </div>
-  </section>
+      </section>
+    </ng-container>
 
-  <section class="card" *ngIf="session as session">
+    <ng-container *ngSwitchCase="'camera'">
+      <section class="card calibrate-step" *ngIf="session as session">
     <h2>Camera</h2>
     <div class="row">
       <label>
@@ -406,11 +451,12 @@
       </label>
       <button type="button" (click)="setTarget()">Set</button>
     </div>
-  </section>
-
+      </section>
   <lens-card *ngIf="session as session" [session]="session"></lens-card>
+    </ng-container>
 
-  <section class="card calibrate-solve" *ngIf="session?.solve as solve">
+    <ng-container *ngSwitchCase="'solve'">
+      <section class="card calibrate-solve calibrate-step" *ngIf="session?.solve as solve; else unsolved">
     <h2>Solve</h2>
     <p class="warn" *ngIf="solve.error">{{ solve.error }}</p>
     <ng-container *ngIf="solve.calibration as result">
@@ -507,9 +553,20 @@
         to commit to frc/vision/constants and add to constants.jinja2.json.
       </p>
     </ng-container>
-  </section>
+      </section>
+      <ng-template #unsolved>
+        <section class="card calibrate-step">
+          <h2>Solve</h2>
+          <p class="source">
+            Nothing solved yet: solves run by themselves as captures come, from 4
+            on, or press Solve on the Capture step.
+          </p>
+        </section>
+      </ng-template>
+    </ng-container>
 
-  <section class="card calibrate-validate" *ngIf="session as session">
+    <ng-container *ngSwitchCase="'validate'">
+      <section class="card calibrate-validate calibrate-step" *ngIf="session as session">
     <h2>Validate</h2>
     <p class="source">
       On new frames, not the captures: move the board (or the two-tag rig) all
@@ -605,5 +662,7 @@
         light is the largest of any grid in its row, and gray is unmeasured.
       </p>
     </ng-container>
-  </section>
-</ng-container>
+      </section>
+    </ng-container>
+  </ng-container>
+</div>

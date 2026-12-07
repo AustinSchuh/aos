@@ -394,6 +394,18 @@ calibrate-panel {
   display: contents;
 }
 
+/* Calibrating: the steps, the live view large, and the step chosen. */
+main.calibrate .calibrate-layout {
+  grid-column: 1 / -1;
+  grid-template-columns: 200px minmax(0, 1.8fr) minmax(0, 1fr);
+}
+
+@media (max-width: 1100px) {
+  main.calibrate .calibrate-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 main.calibrate .calibrate-live camera-tile {
   aspect-ratio: 1600 / 1304;
   margin: 8px 0;

@@ -820,15 +820,31 @@ test("calibrating: start, captures, export, download, cancel", async () => {
     ),
     /^[\d.]+ px$/,
   );
+  // The steps beside the live view, one at a time.
+  const step = (name) =>
+    page.evaluate(`(() => {
+      const button = [...document.querySelectorAll('.focus-rail button')]
+        .find((b) => b.firstChild.textContent.trim() === ${JSON.stringify(name)});
+      if (!button) throw new Error('No step ' + ${JSON.stringify(name)});
+      button.click();
+      return true;
+    })()`);
+  await page.waitFor(
+    `[...document.querySelectorAll('.calibrate-step button')].some((b) => b.textContent.trim() === 'Skip this target' && !b.disabled)`,
+    {what: "a target to skip"},
+  );
+  await step("Coverage");
   await page.waitFor(`document.querySelector('.uncertainty-ramp') !== null`, {
     what: "the uncertainty map",
   });
-  await screenshot("calibrating");
-  await page.waitFor(
-    `[...document.querySelectorAll('.calibrate-live button')].some((b) => b.textContent.trim() === 'Skip this target' && !b.disabled)`,
-    {what: "a target to skip"},
+  assert.equal(
+    await page.evaluate(`document.querySelector('.readout')`),
+    null,
+    "only the step chosen shows",
   );
+  await screenshot("calibrating");
 
+  await step("Camera");
   // The lens: the sensor is known by the image's size, 1600x1304 an OV2311's
   // with its own 3 um pixels.  A 3 mm lens at f/8, focused at its hyperfocal
   // distance, is in focus from 0.10 m, so the moving board stays capturable.
@@ -847,11 +863,13 @@ test("calibrating: start, captures, export, download, cancel", async () => {
     `[...document.querySelectorAll('.calibrate-lens dd')].some((d) => /^0\\.10 m to ∞$/.test(d.textContent.trim()))`,
     {what: "the distance in focus"},
   );
+  await step("Capture");
   await page.waitFor(
     `/in focus\\s+0\\.1 m to\\s+∞/.test(document.querySelector('.readout')?.textContent ?? '')`,
     {what: "the live distance in focus"},
   );
 
+  await step("Coverage");
   await page.clickButton("Export the images");
   const href = await page.waitFor(
     `(() => {
