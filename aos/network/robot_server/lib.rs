@@ -277,6 +277,38 @@ pub fn router(options: Options, api: mpsc::UnboundedSender<api::ApiRequest>) -> 
         // The pages change with every deploy.  Browsers may keep them, but must ask the robot
         // (a 304 if unchanged) before showing them, rather than guess from their age.
         .layer(axum::middleware::map_response(no_cache))
+        .layer(axum::middleware::from_fn(unchanged_only_if_same))
+}
+
+/// Answers a browser's If-Modified-Since with a 304 only for the very file it has: one with the
+/// same modification time.  ServeDir answers 304 for any file no newer than the browser's copy,
+/// but a robot without a clock deploys its pages with 1970 times, older than what the browser
+/// kept from a deploy made while the clock was set, so the browser would show that old page for
+/// good.
+async fn unchanged_only_if_same(
+    mut request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let since = request
+        .headers_mut()
+        .remove(axum::http::header::IF_MODIFIED_SINCE);
+    let response = next.run(request).await;
+    let same = response.status() == axum::http::StatusCode::OK
+        && since.is_some()
+        && response.headers().get(axum::http::header::LAST_MODIFIED) == since.as_ref();
+    if !same {
+        return response;
+    }
+    let mut unchanged = axum::http::StatusCode::NOT_MODIFIED.into_response();
+    for name in [
+        axum::http::header::LAST_MODIFIED,
+        axum::http::header::CACHE_CONTROL,
+    ] {
+        if let Some(value) = response.headers().get(&name) {
+            unchanged.headers_mut().insert(name, value.clone());
+        }
+    }
+    unchanged
 }
 
 async fn no_cache(mut response: Response) -> Response {
@@ -905,6 +937,11 @@ mod tests {
 
     /// GETs `path` over TLS, returning the response and the server's leaf certificate.
     async fn get(address: SocketAddr, path: &str) -> (String, Vec<u8>) {
+        get_with(address, path, "").await
+    }
+
+    /// GETs `path` with `headers` (each line ending in \r\n) added to the request.
+    async fn get_with(address: SocketAddr, path: &str, headers: &str) -> (String, Vec<u8>) {
         let tcp = tokio::net::TcpStream::connect(address).await.unwrap();
         let mut stream = client_tls()
             .connect(ServerName::try_from("127.0.0.1").unwrap(), tcp)
@@ -913,7 +950,9 @@ mod tests {
         let leaf = stream.get_ref().1.peer_certificates().unwrap()[0].to_vec();
         stream
             .write_all(
-                format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+                format!(
+                    "GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n{headers}\r\n"
+                )
                     .as_bytes(),
             )
             .await
@@ -955,6 +994,46 @@ mod tests {
 
         let (response, _) = get(address, "/healthz").await;
         assert!(response.ends_with("ok"), "{response}");
+    }
+
+    /// A browser's copy is only unchanged if it's from the same file: a page deployed while the
+    /// robot's clock said 1970 replaces one the browser kept from a deploy with the clock set.
+    #[tokio::test]
+    async fn serves_pages_older_than_the_browsers() {
+        let tls_dir = temp_dir("pages_older_tls");
+        install_cert(&tls_dir, "a");
+        let data_dir = temp_dir("pages_older_data");
+        let page = data_dir.join("field.html");
+        fs::write(&page, "<p>new</p>").unwrap();
+        fs::File::options()
+            .append(true)
+            .open(&page)
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(3600))
+            .unwrap();
+        let address = start(&tls_dir, options(&data_dir)).await;
+
+        let (response, _) = get_with(
+            address,
+            "/field.html",
+            "If-Modified-Since: Sun, 06 Dec 2026 09:00:00 GMT\r\n",
+        )
+        .await;
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        assert!(response.ends_with("<p>new</p>"), "{response}");
+
+        // The same file again is unchanged.
+        let (response, _) = get_with(
+            address,
+            "/field.html",
+            "If-Modified-Since: Thu, 01 Jan 1970 01:00:00 GMT\r\n",
+        )
+        .await;
+        assert!(response.starts_with("HTTP/1.1 304"), "{response}");
+        assert!(
+            response.to_ascii_lowercase().contains("cache-control: no-cache"),
+            "{response}"
+        );
     }
 
     /// A reissued certificate is served from the next connection on, without a restart.
