@@ -16,8 +16,8 @@
 //   kayeton_camera_cli --device=/dev/video2 --shutter_us=1500 --gain=4 \
 //     --raw_stats --white_balance=62,64,180 --srgb_white_level=1020
 //
-// --intrinsics_json stores a calibration's intrinsics on the camera (see
-// stored_intrinsics.h), e.g.
+// --intrinsics_json stores a calibration's intrinsics and camera_id on the
+// camera (see stored_camera_info.h), e.g.
 //   kayeton_camera_cli --device=/dev/video2 \
 //     --intrinsics_json=calibration_orin1-1868-2_cam-26-01.json
 
@@ -44,9 +44,10 @@
 #include "aos/init.h"
 #include "aos/json_to_flatbuffer.h"
 #include "aos/scoped/scoped_fd.h"
+#include "aos/time/time.h"
 #include "aos/util/status.h"
 #include "frc/vision/camera/kayeton_camera.h"
-#include "frc/vision/camera/stored_intrinsics.h"
+#include "frc/vision/camera/stored_camera_info.h"
 
 ABSL_FLAG(std::string, device, "/dev/video0", "V4L2 device to open.");
 ABSL_FLAG(int64_t, shutter_us, -1, "If >= 0, exposure time in microseconds.");
@@ -68,12 +69,13 @@ ABSL_FLAG(int64_t, jpeg_quality, -1,
           "If >= 0, the MJPEG quality (50-95, on the firmware's scale).  Lasts "
           "until the camera is unplugged.");
 ABSL_FLAG(std::string, intrinsics_json, "",
-          "If set, a file with a CameraCalibration in JSON whose intrinsics to "
-          "store on the camera (in user data flash), replacing what is there.  "
-          "Only the parts which belong to the camera are stored, and it "
-          "needs a camera_id, YY-NN.");
+          "If set, a file with a CameraCalibration in JSON whose intrinsics "
+          "and camera_id to store on the camera (in user data flash), "
+          "replacing what is there.  Only the parts which belong to the camera "
+          "are stored, and it needs a camera_id, YY-NN.");
 ABSL_FLAG(bool, clear_intrinsics, false,
-          "If true, erases the intrinsics stored on the camera.");
+          "If true, erases the camera info (id and intrinsics) stored on the "
+          "camera.");
 ABSL_FLAG(double, linear_tone_gain, 0,
           "If > 0, loads the gamma table which makes the output gain * raw "
           "(see KayetonCamera::LinearGammaTable).  Only works while another "
@@ -433,14 +435,18 @@ int Main() {
         camera->SetJpegQuality(absl::GetFlag(FLAGS_jpeg_quality)));
   }
   if (absl::GetFlag(FLAGS_clear_intrinsics)) {
-    aos::CheckExpected(camera->WriteUserData(kStoredIntrinsicsBlock, {}));
+    aos::CheckExpected(camera->WriteUserData(kStoredCameraInfoBlock, {}));
   }
   if (!absl::GetFlag(FLAGS_intrinsics_json).empty()) {
     const aos::FlatbufferDetachedBuffer<calibration::CameraCalibration>
         calibration = aos::JsonFileToFlatbuffer<calibration::CameraCalibration>(
             absl::GetFlag(FLAGS_intrinsics_json));
-    aos::CheckExpected(
-        WriteStoredIntrinsics(camera.get(), calibration.message()));
+    const aos::FlatbufferDetachedBuffer<StoredCameraInfo> info =
+        aos::CheckExpected(MakeStoredCameraInfo(
+            calibration.message(), aos::realtime_clock::now()
+                                       .time_since_epoch()
+                                       .count()));
+    aos::CheckExpected(WriteStoredCameraInfo(camera.get(), info.span()));
   }
   if (absl::GetFlag(FLAGS_raw_stats)) {
     RawStats(camera.get(), fd.get(), white_balance_flag);
@@ -474,16 +480,15 @@ int Main() {
       << "white_balance: " << white_balance.red << "," << white_balance.green
       << "," << white_balance.blue << "\n";
 
-  aos::Result<
-      std::optional<aos::FlatbufferVector<calibration::CameraCalibration>>>
-      intrinsics = ReadStoredIntrinsics(camera.get());
-  if (aos::HasError(intrinsics)) {
-    std::cout << "intrinsics: none (" << intrinsics.error() << ")\n";
-  } else if (!intrinsics->has_value()) {
-    std::cout << "intrinsics: none (nothing stored)\n";
+  aos::Result<std::optional<aos::FlatbufferVector<StoredCameraInfo>>> info =
+      ReadStoredCameraInfo(camera.get());
+  if (aos::HasError(info)) {
+    std::cout << "camera_info: none (" << info.error() << ")\n";
+  } else if (!info->has_value()) {
+    std::cout << "camera_info: none (nothing stored)\n";
   } else {
-    std::cout << "intrinsics: "
-              << aos::FlatbufferToJson(&(*intrinsics)->message(),
+    std::cout << "camera_info: "
+              << aos::FlatbufferToJson(&(*info)->message(),
                                        {.multi_line = true})
               << "\n";
   }

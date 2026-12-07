@@ -1,4 +1,4 @@
-#include "frc/vision/camera/stored_intrinsics.h"
+#include "frc/vision/camera/stored_camera_info.h"
 
 #include <algorithm>
 #include <cstring>
@@ -15,7 +15,7 @@ namespace {
 
 using calibration::CameraCalibration;
 
-constexpr char kMagic[8] = {'A', 'O', 'S', 'I', 'N', 'T', 'R', 'N'};
+constexpr char kMagic[8] = {'A', 'O', 'S', 'C', 'I', 'N', 'F', 'O'};
 constexpr uint32_t kVersion = 1;
 constexpr size_t kHeaderSize = 24;
 
@@ -40,7 +40,7 @@ uint32_t Crc(absl::Span<const uint8_t> data) {
 
 bool Verifies(absl::Span<const uint8_t> flatbuffer) {
   flatbuffers::Verifier verifier(flatbuffer.data(), flatbuffer.size());
-  return verifier.VerifyBuffer<CameraCalibration>(nullptr);
+  return verifier.VerifyBuffer<StoredCameraInfo>(nullptr);
 }
 
 }  // namespace
@@ -94,8 +94,9 @@ aos::FlatbufferDetachedBuffer<CameraCalibration> IntrinsicsOf(
   return aos::FlatbufferDetachedBuffer<CameraCalibration>(fbb.Release());
 }
 
-aos::Result<std::vector<uint8_t>> EncodeStoredIntrinsics(
-    const CameraCalibration &calibration) {
+aos::Result<aos::FlatbufferDetachedBuffer<StoredCameraInfo>>
+MakeStoredCameraInfo(const CameraCalibration &calibration,
+                     int64_t write_timestamp_ns) {
   if (!calibration.has_intrinsics() || calibration.intrinsics()->size() != 9) {
     return aos::MakeStringLiteralError(
         "Invalid argument: The calibration needs 9 intrinsics");
@@ -113,11 +114,27 @@ aos::Result<std::vector<uint8_t>> EncodeStoredIntrinsics(
   }
   const aos::FlatbufferDetachedBuffer<CameraCalibration> intrinsics =
       IntrinsicsOf(calibration);
-  const absl::Span<const uint8_t> flatbuffer = intrinsics.span();
+  flatbuffers::FlatBufferBuilder fbb;
+  const auto camera_id = fbb.CreateString(calibration.camera_id()->str());
+  const auto copy = aos::RecursiveCopyFlatBuffer(&intrinsics.message(), &fbb);
+  StoredCameraInfo::Builder builder(fbb);
+  builder.add_camera_id(camera_id);
+  builder.add_calibration(copy);
+  builder.add_write_timestamp_ns(write_timestamp_ns);
+  fbb.Finish(builder.Finish());
+  return aos::FlatbufferDetachedBuffer<StoredCameraInfo>(fbb.Release());
+}
+
+aos::Result<std::vector<uint8_t>> EncodeStoredCameraInfo(
+    absl::Span<const uint8_t> flatbuffer) {
+  if (!Verifies(flatbuffer)) {
+    return aos::MakeStringLiteralError(
+        "Invalid argument: Not a valid StoredCameraInfo");
+  }
   if (kHeaderSize + flatbuffer.size() > KayetonCamera::kUserDataBlockSize) {
-    return aos::MakeError(
-        absl::StrCat("Invalid argument: The intrinsics are ", flatbuffer.size(),
-                     " bytes, which don't fit in a user data block"));
+    return aos::MakeError(absl::StrCat(
+        "Invalid argument: The StoredCameraInfo is ", flatbuffer.size(),
+        " bytes, which doesn't fit in a user data block"));
   }
   std::vector<uint8_t> data(kHeaderSize + flatbuffer.size(), 0);
   std::memcpy(data.data(), kMagic, sizeof(kMagic));
@@ -128,11 +145,11 @@ aos::Result<std::vector<uint8_t>> EncodeStoredIntrinsics(
   return data;
 }
 
-aos::Result<std::optional<aos::FlatbufferVector<CameraCalibration>>>
-DecodeStoredIntrinsics(absl::Span<const uint8_t> data) {
+aos::Result<std::optional<aos::FlatbufferVector<StoredCameraInfo>>>
+DecodeStoredCameraInfo(absl::Span<const uint8_t> data) {
   if (data.size() < kHeaderSize) {
     return aos::MakeStringLiteralError(
-        "Data loss: Too short for stored intrinsics' header");
+        "Data loss: Too short for a stored camera info header");
   }
   if (std::all_of(data.begin(), data.begin() + kHeaderSize,
                   [](uint8_t b) { return b == 0xff; })) {
@@ -141,59 +158,60 @@ DecodeStoredIntrinsics(absl::Span<const uint8_t> data) {
   }
   if (std::memcmp(data.data(), kMagic, sizeof(kMagic)) != 0) {
     return aos::MakeStringLiteralError(
-        "Data loss: Something other than intrinsics is stored");
+        "Data loss: Something other than camera info is stored");
   }
   if (const uint32_t version = GetU32(&data[8]); version != kVersion) {
-    return aos::MakeError(
-        absl::StrCat("Data loss: Unknown stored intrinsics version ", version));
+    return aos::MakeError(absl::StrCat(
+        "Data loss: Unknown stored camera info version ", version));
   }
   const uint32_t length = GetU32(&data[12]);
   if (length > data.size() - kHeaderSize) {
-    return aos::MakeError(absl::StrCat("Data loss: Stored intrinsics' length ",
-                                       length, " is too long"));
+    return aos::MakeError(absl::StrCat(
+        "Data loss: Stored camera info's length ", length, " is too long"));
   }
   const absl::Span<const uint8_t> flatbuffer =
       data.subspan(kHeaderSize, length);
   if (Crc(flatbuffer) != GetU32(&data[16])) {
     return aos::MakeStringLiteralError(
-        "Data loss: Stored intrinsics' CRC doesn't match");
+        "Data loss: Stored camera info's CRC doesn't match");
   }
   if (!Verifies(flatbuffer)) {
     return aos::MakeStringLiteralError(
-        "Data loss: Stored intrinsics don't verify");
+        "Data loss: Stored camera info doesn't verify");
   }
   aos::ResizeableBuffer buffer;
   buffer.resize(flatbuffer.size());
   std::memcpy(buffer.data(), flatbuffer.data(), flatbuffer.size());
-  return aos::FlatbufferVector<CameraCalibration>(std::move(buffer));
+  return aos::FlatbufferVector<StoredCameraInfo>(std::move(buffer));
 }
 
-aos::Status WriteStoredIntrinsics(KayetonCamera *camera,
-                                  const CameraCalibration &calibration) {
-  aos::Result<std::vector<uint8_t>> data = EncodeStoredIntrinsics(calibration);
+aos::Status WriteStoredCameraInfo(KayetonCamera *camera,
+                                  absl::Span<const uint8_t> flatbuffer) {
+  aos::Result<std::vector<uint8_t>> data = EncodeStoredCameraInfo(flatbuffer);
   AOS_RETURN_IF_ERROR(data);
-  AOS_RETURN_IF_ERROR(camera->WriteUserData(kStoredIntrinsicsBlock, *data));
-  // Read them back, since this is flash.
-  aos::Result<std::optional<aos::FlatbufferVector<CameraCalibration>>>
-      read_back = ReadStoredIntrinsics(camera);
+  AOS_RETURN_IF_ERROR(camera->WriteUserData(kStoredCameraInfoBlock, *data));
+  // Read it back, since this is flash: it must be what was written.
+  aos::Result<std::vector<uint8_t>> read_back =
+      camera->ReadUserData(kStoredCameraInfoBlock);
   if (aos::HasError(read_back)) {
     return aos::MakeError(
-        absl::StrCat("Data loss: Reading back the stored intrinsics failed: ",
+        absl::StrCat("Data loss: Reading back the camera info failed: ",
                      read_back.error().message()));
   }
-  if (!read_back->has_value()) {
+  if (read_back->size() < data->size() ||
+      !std::equal(data->begin(), data->end(), read_back->begin())) {
     return aos::MakeStringLiteralError(
-        "Data loss: Reading back the intrinsics found nothing stored");
+        "Data loss: The camera info read back isn't what was written");
   }
   return aos::Ok();
 }
 
-aos::Result<std::optional<aos::FlatbufferVector<CameraCalibration>>>
-ReadStoredIntrinsics(KayetonCamera *camera) {
+aos::Result<std::optional<aos::FlatbufferVector<StoredCameraInfo>>>
+ReadStoredCameraInfo(KayetonCamera *camera) {
   aos::Result<std::vector<uint8_t>> data =
-      camera->ReadUserData(kStoredIntrinsicsBlock);
+      camera->ReadUserData(kStoredCameraInfoBlock);
   AOS_RETURN_IF_ERROR(data);
-  return DecodeStoredIntrinsics(*data);
+  return DecodeStoredCameraInfo(*data);
 }
 
 }  // namespace frc::vision

@@ -14,7 +14,7 @@
 
 #include "aos/scoped/scoped_fd.h"
 #include "aos/util/status.h"
-#include "frc/vision/camera/stored_intrinsics.h"
+#include "frc/vision/camera/stored_camera_info.h"
 
 ABSL_DECLARE_FLAG(uint32_t, imagewidth);
 ABSL_DECLARE_FLAG(uint32_t, imageheight);
@@ -43,24 +43,24 @@ KayetonV4L2Reader::KayetonV4L2Reader(aos::EventLoop *event_loop, aos::Aio *aio,
   ABSL_LOG(INFO) << "  KAYETON camera, ISP version "
                  << aos::CheckExpected(kayeton_->IspVersion());
 
-  const aos::Result<
-      std::optional<aos::FlatbufferVector<calibration::CameraCalibration>>>
-      intrinsics = ReadStoredIntrinsics(kayeton_.get());
-  if (aos::HasError(intrinsics)) {
-    ABSL_LOG(WARNING) << "  Can't read the intrinsics stored on the camera: "
-                      << intrinsics.error();
-  } else if (!intrinsics->has_value()) {
-    ABSL_LOG(INFO) << "  No intrinsics stored on the camera";
+  const aos::Result<std::optional<aos::FlatbufferVector<StoredCameraInfo>>>
+      info = ReadStoredCameraInfo(kayeton_.get());
+  if (aos::HasError(info)) {
+    ABSL_LOG(WARNING) << "  Can't read the camera info stored on the camera: "
+                      << info.error();
+  } else if (!info->has_value()) {
+    ABSL_LOG(INFO) << "  No camera info stored on the camera";
   } else {
-    stored_intrinsics_.emplace(std::move(**intrinsics));
-    const calibration::CameraCalibration &message =
-        stored_intrinsics_->message();
-    ABSL_LOG(INFO) << "  Intrinsics stored on the camera, camera_id \""
+    stored_camera_info_.emplace(std::move(**info));
+    const StoredCameraInfo &message = stored_camera_info_->message();
+    ABSL_LOG(INFO) << "  Camera info stored on the camera, camera_id \""
                    << (message.has_camera_id()
                            ? message.camera_id()->string_view()
                            : std::string_view())
                    << "\", calibration_timestamp "
-                   << message.calibration_timestamp();
+                   << (message.has_calibration()
+                           ? message.calibration()->calibration_timestamp()
+                           : 0);
   }
 
   ABSL_CHECK(pixel_format_ == V4L2_PIX_FMT_MJPEG ||

@@ -74,7 +74,7 @@ cc_library(
     deps = [
         "//frc/vision:camera_status_fbs",
         ":kayeton_camera",
-        ":stored_intrinsics",
+        ":stored_camera_info",
         ":v4l2_reader",
         "//aos/events:aio",
         "//aos/events:event_loop",
@@ -82,6 +82,7 @@ cc_library(
         "//aos/time",
         "//aos/util:status",
         "//frc/vision:camera_settings_fbs",
+        "//frc/vision:stored_camera_info_fbs",
         "@com_google_absl//absl/flags:flag",
         "@com_google_absl//absl/log:absl_check",
         "@com_google_absl//absl/log:absl_log",
@@ -97,10 +98,11 @@ cc_binary(
     visibility = ["//visibility:public"],
     deps = [
         ":kayeton_camera",
-        ":stored_intrinsics",
+        ":stored_camera_info",
         "//aos:init",
         "//aos:json_to_flatbuffer",
         "//aos/scoped:scoped_fd",
+        "//aos/time",
         "//aos/util:status",
         "//frc/vision:calibration_fbs",
         "@com_google_absl//absl/flags:flag",
@@ -110,11 +112,11 @@ cc_binary(
     ],
 )
 
-# A camera's intrinsics, stored in a KAYETON camera's flash.
+# A camera's identity and intrinsics, stored in a KAYETON camera's flash.
 cc_library(
-    name = "stored_intrinsics",
-    srcs = ["stored_intrinsics.cc"],
-    hdrs = ["stored_intrinsics.h"],
+    name = "stored_camera_info",
+    srcs = ["stored_camera_info.cc"],
+    hdrs = ["stored_camera_info.h"],
     target_compatible_with = ["@platforms//os:linux"],
     visibility = ["//visibility:public"],
     deps = [
@@ -123,6 +125,7 @@ cc_library(
         "//aos:flatbuffers",
         "//aos/util:status",
         "//frc/vision:calibration_fbs",
+        "//frc/vision:stored_camera_info_fbs",
         "@com_google_absl//absl/crc:crc32c",
         "@com_google_absl//absl/strings",
         "@com_google_absl//absl/types:span",
@@ -130,11 +133,11 @@ cc_library(
 )
 
 cc_test(
-    name = "stored_intrinsics_test",
-    srcs = ["stored_intrinsics_test.cc"],
+    name = "stored_camera_info_test",
+    srcs = ["stored_camera_info_test.cc"],
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
-        ":stored_intrinsics",
+        ":stored_camera_info",
         "//aos:json_to_flatbuffer",
         "//aos/testing:googletest",
         "//aos/util:status",

@@ -41,6 +41,13 @@ static_flatbuffer(
     visibility = ["//visibility:public"],
 )
 
+static_flatbuffer(
+    name = "stored_camera_info_fbs",
+    srcs = ["stored_camera_info.fbs"],
+    visibility = ["//visibility:public"],
+    deps = [":calibration_fbs"],
+)
+
 flatbuffer_ts_library(
     name = "calibration_ts_fbs",
     srcs = ["calibration.fbs"],
