@@ -298,6 +298,9 @@ class CalibrationServer {
 
   std::string error_;
   int ticks_ = 0;
+  // Status couldn't be sent, too soon after the last: it's sent on the next
+  // tick.
+  bool status_due_ = false;
   bool session_dirty_ = true;
   int session_sequence_ = 0;
   aos::monotonic_clock::time_point last_session_sent_ =

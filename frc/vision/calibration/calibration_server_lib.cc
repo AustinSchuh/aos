@@ -842,8 +842,9 @@ void CalibrationServer::Tick() {
       corners_ = 0;
     }
   }
-  if (ticks_ % 2 == 0) {
+  if (ticks_ % 2 == 0 || status_due_) {
     SendStatus();
+    status_due_ = false;
   }
   MaybeSendSession();
 }
@@ -1601,7 +1602,14 @@ void CalibrationServer::SendStatus() {
   status.add_target_captures(target_captures_);
   status.add_error(error);
   status.add_session_sequence(session_sequence_);
-  builder.CheckOk(builder.Send(status.Finish()));
+  // A burst of commands, each said at once, can be faster than /calibration
+  // allows: then it's said on the next tick.
+  const aos::RawSender::Error sent = builder.Send(status.Finish());
+  if (sent == aos::RawSender::Error::kMessagesSentTooFast) {
+    status_due_ = true;
+    return;
+  }
+  builder.CheckOk(sent);
 }
 
 void CalibrationServer::MaybeSendSession() {
