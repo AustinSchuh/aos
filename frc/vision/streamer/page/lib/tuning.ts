@@ -110,6 +110,7 @@ export interface TuningStatus {
   /** Each patch's ΔE with the matrix being tried; empty without a chart. */
   chartError: number[];
   verify: Verify | null;
+  /** The settings are the robot's saved ones: there's nothing to save. */
   saved: boolean;
 }
 

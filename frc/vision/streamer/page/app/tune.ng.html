@@ -490,11 +490,15 @@
         <button
           type="button"
           class="primary"
+          *ngIf="!t.saved"
           (click)="save()"
           [disabled]="calibration.busy"
         >
-          {{ t.saved ? 'Saved ✓' : 'Save camera ' + status.camera }}
+          Save camera {{ status.camera }}
         </button>
+        <span class="saved-note" *ngIf="t.saved">
+          Saved ✓: nothing differs from the robot's saved settings.
+        </span>
       </div>
       <p class="guidance-why">
         Save writes the robot's shutter and gain, and this camera's white

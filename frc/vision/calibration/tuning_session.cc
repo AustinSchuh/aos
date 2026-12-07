@@ -87,47 +87,64 @@ TuningSession::SavedSettings() const {
                                 *camera_);
 }
 
+TuningSession::Settings TuningSession::SettingsOf(
+    const CameraStreamSettings &s) {
+  const KayetonIspSettings *k = s.kayeton();
+  Settings settings;
+  settings.shutter_us =
+      k != nullptr && k->has_shutter_us()
+          ? k->shutter_us()
+          : (s.exposure_100us() > 0 ? s.exposure_100us() * 100 : 1500);
+  settings.analog_gain_code = tuning::AnalogGainCodeOf(
+      k != nullptr && k->has_analog_gain() ? k->analog_gain()
+      : s.has_gain() && s.gain() > 0       ? s.gain()
+                                           : 4.0);
+  if (k != nullptr && k->has_white_balance()) {
+    settings.white_balance = {k->white_balance()->red(),
+                               k->white_balance()->green(),
+                               k->white_balance()->blue()};
+  }
+  if (k != nullptr && k->has_srgb_white_level()) {
+    settings.white_level = k->srgb_white_level();
+  } else if (k != nullptr && k->has_srgb_tone_gain() &&
+             k->srgb_tone_gain() > 0) {
+    settings.white_level = 255.0 / k->srgb_tone_gain();
+  }
+  if (k != nullptr && k->has_color_matrix() && k->color_matrix()->size() == 9) {
+    tuning::ColorMatrix m;
+    for (int i = 0; i < 9; ++i) m[i / 3][i % 3] = k->color_matrix()->Get(i);
+    settings.color_matrix = m;
+  }
+  settings.noise_filter = k != nullptr && k->has_noise_filter()
+                               ? static_cast<int>(k->noise_filter())
+                               : 0;
+  settings.sharpness = k != nullptr && k->disable_sharpening() ? 0
+                        : s.has_sharpness()                     ? s.sharpness()
+                                                                : 0;
+  return settings;
+}
+
+bool TuningSession::Unsaved() const {
+  if (!saved_settings_.has_value()) return true;
+  const Settings &a = settings_, &b = *saved_settings_;
+  // The white level is kept as a float.
+  return a.shutter_us != b.shutter_us ||
+         a.analog_gain_code != b.analog_gain_code ||
+         a.white_balance != b.white_balance ||
+         std::abs(a.white_level - b.white_level) > 1e-4 * b.white_level ||
+         a.color_matrix != b.color_matrix ||
+         a.noise_filter != b.noise_filter || a.sharpness != b.sharpness;
+}
+
 void TuningSession::Start(int camera) {
   ABSL_CHECK(cameras_.contains(camera)) << camera;
   camera_ = camera;
   // From the camera's settings as they are.
   const aos::FlatbufferDetachedBuffer<CameraStreamSettings> saved =
       SavedSettings();
-  const CameraStreamSettings &s = saved.message();
-  const KayetonIspSettings *k = s.kayeton();
-  settings_ = Settings();
-  settings_.shutter_us =
-      k != nullptr && k->has_shutter_us()
-          ? k->shutter_us()
-          : (s.exposure_100us() > 0 ? s.exposure_100us() * 100 : 1500);
-  settings_.analog_gain_code = tuning::AnalogGainCodeOf(
-      k != nullptr && k->has_analog_gain() ? k->analog_gain()
-      : s.has_gain() && s.gain() > 0       ? s.gain()
-                                           : 4.0);
-  if (k != nullptr && k->has_white_balance()) {
-    settings_.white_balance = {k->white_balance()->red(),
-                               k->white_balance()->green(),
-                               k->white_balance()->blue()};
-  }
-  if (k != nullptr && k->has_srgb_white_level()) {
-    settings_.white_level = k->srgb_white_level();
-  } else if (k != nullptr && k->has_srgb_tone_gain() &&
-             k->srgb_tone_gain() > 0) {
-    settings_.white_level = 255.0 / k->srgb_tone_gain();
-  }
-  if (k != nullptr && k->has_color_matrix() && k->color_matrix()->size() == 9) {
-    tuning::ColorMatrix m;
-    for (int i = 0; i < 9; ++i) m[i / 3][i % 3] = k->color_matrix()->Get(i);
-    settings_.color_matrix = m;
-  }
-  settings_.noise_filter = k != nullptr && k->has_noise_filter()
-                               ? static_cast<int>(k->noise_filter())
-                               : 0;
-  settings_.sharpness = k != nullptr && k->disable_sharpening() ? 0
-                        : s.has_sharpness()                     ? s.sharpness()
-                                                                : 0;
+  settings_ = SettingsOf(saved.message());
+  saved_settings_ = settings_;
   raw_ = true;
-  saved_ = false;
   black_ = tuning::kDefaultBlack;
   black_measured_ = false;
   read_noise_ = 0;
@@ -206,7 +223,6 @@ void TuningSession::SendSettings() {
 }
 
 void TuningSession::Changed() {
-  saved_ = false;
   // Sent on the next tick, so a slider dragged sends at most one a tick.
   send_due_ = true;
 }
@@ -417,7 +433,7 @@ std::string TuningSession::HandleCommand(const calibration::Command &command) {
       const std::optional<int> most =
           tuning::MostGainCode(tags_, black_, tags_gain_, 0.7);
       if (most.has_value()) gain_limits_[*camera_] = *most;
-      saved_ = true;
+      saved_settings_ = settings_;
       return "";
     }
     default:
@@ -544,7 +560,6 @@ void TuningSession::LookAtRaw(const CameraImage &image) {
             .exposure = settings_.shutter_us * tags_gain_,
         };
         look_for_chart_ = false;
-        saved_ = false;
       }
     }
   }
@@ -1017,7 +1032,7 @@ flatbuffers::Offset<calibration::TuningStatus> TuningSession::PackStatus(
   builder.add_chart_captured(chart_capture_.has_value());
   builder.add_chart_error(errors);
   if (!verify.IsNull()) builder.add_verify(verify);
-  builder.add_saved(saved_);
+  builder.add_saved(!Unsaved());
   return builder.Finish();
 }
 

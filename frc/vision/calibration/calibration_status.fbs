@@ -101,7 +101,7 @@ table TuningStatus {
   // capture.
   chart_error:[double] (id: 12);
   verify:TuningVerify (id: 13);
-  // Saved to the robot since the last change.
+  // The settings are the robot's saved ones: there's nothing to save.
   saved:bool (id: 14);
 }
 

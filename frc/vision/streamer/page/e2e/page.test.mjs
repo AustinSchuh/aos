@@ -764,10 +764,30 @@ test("tuning: tags, gain, white balance, white level, verify, save, finish", asy
   );
   await screenshot("tune-verify");
   await click(`Save camera ${camera}`);
-  await page.waitFor(
-    `/Saved/.test([...document.querySelectorAll('.tune-step button')].map((b) => b.textContent).join(' '))`,
-    {what: "saved", timeoutMs: 10000},
-  );
+  const saveShown = `[...document.querySelectorAll('.tune-step button')].some((b) => b.textContent.trim().startsWith('Save camera'))`;
+  const savedNote = `/Saved/.test(document.querySelector('.tune-step .saved-note')?.textContent ?? '')`;
+  await page.waitFor(`${savedNote} && !${saveShown}`, {
+    what: "saved, with nothing left to save",
+    timeoutMs: 10000,
+  });
+  // Going to another step and back changes nothing, so there's still
+  // nothing to save.
+  await rail(3);
+  await rail(8);
+  await new Promise((resolve) => setTimeout(resolve, 1000));
+  assert.equal(await page.evaluate(saveShown), false);
+  // A change offers to save it; changing it back doesn't.
+  await rail(3);
+  await click("+");
+  await rail(8);
+  await page.waitFor(saveShown, {what: "something to save", timeoutMs: 10000});
+  await rail(3);
+  await click("−");
+  await rail(8);
+  await page.waitFor(`${savedNote} && !${saveShown}`, {
+    what: "nothing to save again",
+    timeoutMs: 10000,
+  });
   const saved = JSON.parse(
     fs.readFileSync(path.join(stateDir, "camera_settings.json"), "utf8"),
   );

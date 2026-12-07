@@ -130,6 +130,10 @@ class TuningSession {
   aos::FlatbufferDetachedBuffer<CameraStreamSettings> TriedSettings() const;
   void SendSettings();
   void Changed();
+  // The settings a camera's stream settings say.
+  static Settings SettingsOf(const CameraStreamSettings &s);
+  // Whether the settings differ from what's saved.
+  bool Unsaved() const;
 
   void LookAtRaw(const CameraImage &image);
   void LookAtProcessed(const CameraImage &image);
@@ -156,7 +160,9 @@ class TuningSession {
   std::optional<int> camera_;
   Settings settings_;
   bool raw_ = true;
-  bool saved_ = false;
+  // The settings as saved, when the session started or last saved: what
+  // there is to save is what differs from them.
+  std::optional<Settings> saved_settings_;
   double black_ = tuning::kDefaultBlack;
   bool black_measured_ = false;
   double read_noise_ = 0;
