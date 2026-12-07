@@ -491,7 +491,6 @@ void TuningSession::Tick() {
       LookAtProcessed(*image);
     }
   }
-  // Auto: the gain first, then, once frames are at it, the rest.
   // AUTO_TUNE, a step at a time, each once frames show the last one's change
   // (the gain needs new frames for the rest to solve from), so the page can
   // show each.
@@ -738,16 +737,25 @@ void TuningSession::SendAnnotations(
   annotations.push_back(
       BuildPointsAnnotation(builder.fbb(), time, {}, {0.0, 0.85, 0.9, 1.0}, 6.0,
                             foxglove::PointsAnnotationType::POINTS));
-  // Each tag's white ring, the band measured: a box around its outside,
-  // thick enough to see with the picture shrunk to fit the page, and a thin
-  // one inside.
+  // Each tag's white ring, the band measured (1.06 to 1.18 of the tag), between
+  // two boxes drawn just outside it: on a small tag it's only a few pixels
+  // wide, so lines on its edges would cover it.  camera_streamer draws a
+  // thickness t as t / 3 pixels wide.
+  constexpr double kThickness = 6.0;
+  constexpr double kClearPx = kThickness / 3 / 2 + 0.5;
   for (const std::array<cv::Point2f, 4> &corners : tags) {
-    annotations.push_back(BuildPointsAnnotation(
-        builder.fbb(), time, scaled(ring(corners, 1.18)),
-        {0.0, 0.85, 0.9, 1.0}, 12.0, foxglove::PointsAnnotationType::LINE_LOOP));
-    annotations.push_back(BuildPointsAnnotation(
-        builder.fbb(), time, scaled(ring(corners, 1.06)),
-        {0.0, 0.85, 0.9, 1.0}, 4.0, foxglove::PointsAnnotationType::LINE_LOOP));
+    double half = 0;
+    for (int i = 0; i < 4; ++i) {
+      half += cv::norm(corners[i] - corners[(i + 1) % 4]) / 8;
+    }
+    if (half <= 0) continue;
+    for (const double factor :
+         {1.18 + kClearPx / half, 1.06 - kClearPx / half}) {
+      annotations.push_back(BuildPointsAnnotation(
+          builder.fbb(), time, scaled(ring(corners, factor)),
+          {0.0, 0.85, 0.9, 1.0}, kThickness,
+          foxglove::PointsAnnotationType::LINE_LOOP));
+    }
   }
   if (chart_.has_value()) {
     for (const auto &patch : chart_->patches) {
@@ -764,16 +772,20 @@ void TuningSession::SendAnnotations(
 }
 
 void TuningSession::LookAtProcessed(const CameraImage &image) {
-  if (!verify_.has_value() || verify_->frames >= kVerifyFrames ||
-      !image.has_data()) {
-    return;
-  }
+  if (!image.has_data()) return;
   const bool color = image.format() == ImageFormat::YUV420;
   if (!color && image.format() != ImageFormat::MONO8) return;
   const int cols = image.cols(), rows = image.rows();
   const cv::Mat y(rows, cols, CV_8UC1,
                   const_cast<uint8_t *>(image.data()->data()));
   const std::vector<tuning::Tag> found = tuning::FindTags(y, 1.0);
+  // The white band, on every processed step, as on the raw ones.
+  {
+    std::vector<std::array<cv::Point2f, 4>> rings;
+    for (const tuning::Tag &tag : found) rings.push_back(tag.corners);
+    SendAnnotations(image.monotonic_timestamp_ns(), rings);
+  }
+  if (!verify_.has_value() || verify_->frames >= kVerifyFrames) return;
   Verify &v = *verify_;
   ++v.frames;
   v.detections += found.size();
@@ -824,12 +836,6 @@ void TuningSession::LookAtProcessed(const CameraImage &image) {
       bright_tag = &tag;
       v.tag_white = rgb;
     }
-  }
-  // Where verify measures, as on the raw steps.
-  {
-    std::vector<std::array<cv::Point2f, 4>> rings;
-    for (const tuning::Tag &tag : found) rings.push_back(tag.corners);
-    SendAnnotations(image.monotonic_timestamp_ns(), rings);
   }
   // The noise is measured on the brightest tag's ring and border, the
   // pixels taken from the first frame it's in.
