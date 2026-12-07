@@ -4,6 +4,7 @@ import {BrowserModule} from '@angular/platform-browser';
 
 import {App} from './app';
 import {CalibratePanel} from './calibrate';
+import {CameraFlashCard} from './camera_flash_card';
 import {CameraSettingsCard} from './camera_settings_card';
 import {CameraTile} from './camera_tile';
 import {DistortionMap} from './distortion_map';
@@ -23,6 +24,7 @@ import {ValidationGridView} from './validation_grid';
     DistortionMap,
     FocusPanel,
     IntrinsicsCard,
+    CameraFlashCard,
     LensCard,
     SamplesView,
     TunePanel,

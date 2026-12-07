@@ -8,6 +8,7 @@ package(default_visibility = ["//frc/vision/streamer/page:__subpackages__"])
 
 LIB_SRCS = [
     "calibration.ts",
+    "flash.ts",
     "focus.ts",
     "format.ts",
     "distortion.ts",

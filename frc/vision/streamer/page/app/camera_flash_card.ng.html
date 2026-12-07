@@ -1,0 +1,65 @@
+<h2>On each camera</h2>
+<p class="source">
+  What each camera keeps in its own flash, so it goes with the camera from robot
+  to robot: its id and its calibration. Read back from the camera by
+  camera_reader when it started, and again after each flash.
+</p>
+<ng-container *ngFor="let camera of cameras">
+  <h3>Camera {{ camera }}</h3>
+  <ng-container *ngIf="flashes.get(camera) as flash; else unheard">
+    <p class="source" *ngIf="!flash.hasFlash">
+      Not a KAYETON camera: it has no flash to keep them in.
+    </p>
+    <ng-container *ngIf="flash.hasFlash">
+      <p class="warn" *ngIf="flash.error">
+        Couldn't read it: {{ flash.error }}
+      </p>
+      <dl *ngIf="!flash.error">
+        <dt>Id</dt>
+        <dd>{{ flash.cameraId || 'none' }}</dd>
+        <ng-container *ngIf="flash.calibration as c; else uncalibrated">
+          <dt>Calibrated</dt>
+          <dd>
+            {{ c.date ? (c.date | date: 'yyyy-MM-dd HH:mm') : 'unknown' }}
+          </dd>
+          <dt>fx, fy</dt>
+          <dd>{{ c.fx | number: '1.1-1' }}, {{ c.fy | number: '1.1-1' }}</dd>
+          <dt>cx, cy</dt>
+          <dd>{{ c.cx | number: '1.1-1' }}, {{ c.cy | number: '1.1-1' }}</dd>
+          <dt>
+            Distortion, {{ c.kannalaBrandt ? 'Kannala-Brandt' : 'OpenCV' }}
+          </dt>
+          <dd class="dist">
+            <span *ngFor="let d of c.dist">{{ d | number: '1.4-4' }} </span>
+          </dd>
+          <dt>Reprojection error</dt>
+          <dd>
+            {{ c.reprojectionError === null ? 'unknown' :
+            (c.reprojectionError | number: '1.3-3') + ' px' }}
+          </dd>
+          <dt>Written</dt>
+          <dd>
+            {{ flash.written ? (flash.written | date: 'yyyy-MM-dd HH:mm') :
+            'unknown' }}
+          </dd>
+          <dt>The robot's</dt>
+          <dd
+            [class.ok]="matches(camera) === true"
+            [class.warn]="matches(camera) === false"
+          >
+            {{ matches(camera) === null ? 'no calibration for this camera in
+            /constants' : matches(camera) ? 'the same' : 'different: ' +
+            (robotCalibration(camera)?.cameraId || 'no id') }}
+          </dd>
+        </ng-container>
+        <ng-template #uncalibrated>
+          <dt>Calibration</dt>
+          <dd>none</dd>
+        </ng-template>
+      </dl>
+    </ng-container>
+  </ng-container>
+  <ng-template #unheard>
+    <p class="source">Nothing from its camera_reader yet.</p>
+  </ng-template>
+</ng-container>

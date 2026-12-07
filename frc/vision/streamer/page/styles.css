@@ -243,7 +243,8 @@ intrinsics-card h2,
   margin: 0 0 8px;
 }
 
-intrinsics-card h3 {
+intrinsics-card h3,
+camera-flash-card h3 {
   font-size: 12px;
   color: var(--muted);
   margin: 10px 0 4px;
@@ -273,6 +274,10 @@ intrinsics-card dd,
 .card dd {
   margin: 0;
   font-variant-numeric: tabular-nums;
+}
+
+.card dd.ok {
+  color: var(--ok);
 }
 
 /* The whole hash, to copy; it wraps rather than widen the card. */

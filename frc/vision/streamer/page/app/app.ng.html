@@ -144,6 +144,7 @@
   <p *ngIf="robot.calibrations.length === 0">
     No calibrations for node {{ node }} in /constants yet.
   </p>
+  <camera-flash-card class="card" [cameras]="cameras"></camera-flash-card>
 </main>
 
 <!-- The robot's own pages, served beside this one; only loaded while shown. -->
