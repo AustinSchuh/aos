@@ -797,6 +797,24 @@ test("tuning: tags, gain, white balance, white level, verify, save, finish", asy
   assert.equal(own.settings.kayeton.white_balance.green, 64);
   assert.ok(own.settings.kayeton.white_balance.blue > 120);
 
+  // Auto goes through gain, white balance and white level, showing each and
+  // checking it off, and ends on Verify.
+  await rail(0);
+  await click("Auto");
+  await page.waitFor(
+    `document.querySelector('.focus-rail button.on')?.firstChild.textContent.trim() === 'Analog gain'`,
+    {what: "Auto on the gain", timeoutMs: 10000},
+  );
+  await page.waitFor(
+    `(() => {
+      const on = document.querySelector('.focus-rail button.on')?.firstChild.textContent.trim();
+      const done = [...document.querySelectorAll('.focus-rail button.done')].map((b) => b.firstChild.textContent.trim());
+      if (on === 'Verify and save' && ['Analog gain', 'White balance', 'White level'].every((s) => done.includes(s))) return true;
+      throw new Error('on ' + on + ', done ' + done.join(',') + ', guidance ' + document.querySelector('.tune-step .guidance')?.textContent.trim().slice(0, 80));
+    })()`,
+    {what: "Auto done, on Verify", timeoutMs: 30000},
+  );
+
   await click("Finish");
   await page.waitFor(`document.querySelector('.tune-start') !== null`, {
     what: "the session to end",

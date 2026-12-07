@@ -37,6 +37,14 @@ export type TuneStep =
   | 'verify';
 
 /** Steps that look at raw frames; the rest at the camera's processed ones. */
+/** The step showing each of Auto's. */
+const AUTO_STEPS: Record<string, TuneStep> = {
+  GAIN: 'gain',
+  WHITE_BALANCE: 'wb',
+  WHITE_LEVEL: 'wl',
+  COLOR: 'color',
+};
+
 const RAW_STEPS = new Set<TuneStep>([
   'tags',
   'shutter',
@@ -88,6 +96,9 @@ export class TunePanel implements DoCheck {
   /** The tags to print, as typed. */
   printIds = '1-4';
   private wasTuning = false;
+  /** Pressed Auto here, and the step of it last shown. */
+  private followingAuto = false;
+  private autoShown = 'NONE';
   /** The page state shown, by CalibrationSession.pageVersion. */
   private pageShown = -1;
 
@@ -97,6 +108,7 @@ export class TunePanel implements DoCheck {
   ) {}
 
   ngDoCheck(): void {
+    this.followAuto();
     // Starting or finishing changes what the app streams.
     const tuning = this.calibration.tuning;
     if (tuning !== this.wasTuning) {
@@ -209,7 +221,30 @@ export class TunePanel implements DoCheck {
 
   /** Gain, white balance, white level, and color if a chart was captured, from the tags. */
   auto(): void {
+    this.followingAuto = true;
+    this.autoShown = 'NONE';
     void this.calibration.send({action: 'AUTO_TUNE'});
+  }
+
+  /**
+   * Shows Auto's steps as it goes, checking each off, and Verify at the end.  Only on the page
+   * which pressed Auto: the others follow it, as they do every step.
+   */
+  private followAuto(): void {
+    const step = this.tuning?.autoStep ?? 'NONE';
+    if (!this.followingAuto || step === this.autoShown) {
+      return;
+    }
+    this.autoShown = step;
+    if (step === 'NONE') {
+      this.followingAuto = false;
+      this.go('verify');
+      return;
+    }
+    const key = AUTO_STEPS[step];
+    if (key !== undefined && key !== this.step) {
+      this.go(key);
+    }
   }
 
   action(action: string): void {

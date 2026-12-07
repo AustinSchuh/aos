@@ -112,6 +112,8 @@ export interface TuningStatus {
   verify: Verify | null;
   /** The settings are the robot's saved ones: there's nothing to save. */
   saved: boolean;
+  /** What Auto is setting now: GAIN, WHITE_BALANCE, WHITE_LEVEL or COLOR; NONE when it isn't. */
+  autoStep: string;
 }
 
 type Json = Record<string, unknown>;
@@ -222,6 +224,7 @@ export function parseTuning(value: unknown): TuningStatus | null {
             detections: num(v['detections']),
           },
     saved: t['saved'] === true,
+    autoStep: typeof t['auto_step'] === 'string' ? t['auto_step'] : 'NONE',
   };
 }
 

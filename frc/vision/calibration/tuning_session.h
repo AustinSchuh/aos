@@ -195,7 +195,11 @@ class TuningSession {
   // The preview's buffers, kept between frames, and the sRGB curve's table.
   cv::Mat raw16_, bgr16_, linear_, bgr8_;
   std::vector<uint8_t> srgb_table_;
-  int auto_stage_ = 0;
+  // What AUTO_TUNE sets next, once frames show the last step's change, at
+  // auto_at_.
+  calibration::AutoStep auto_step_ = calibration::AutoStep::NONE;
+  // Auto has asked for the gain, and waits for its solves to settle.
+  bool auto_gain_started_ = false;
   // The gain code last sent to the camera, and when: frames until it
   // settles were taken at the one before.
   int sent_gain_code_ = -1;

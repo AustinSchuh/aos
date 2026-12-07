@@ -158,7 +158,8 @@ void TuningSession::Start(int camera) {
   chart_.reset();
   chart_capture_.reset();
   verify_.reset();
-  auto_stage_ = 0;
+  auto_step_ = calibration::AutoStep::NONE;
+  auto_gain_started_ = false;
   gain_passes_ = 0;
   sent_gain_code_ = -1;
   Changed();
@@ -372,7 +373,7 @@ std::string TuningSession::HandleCommand(const calibration::Command &command) {
         raw_ = true;
         Changed();
       }
-      auto_stage_ = 1;
+      auto_step_ = calibration::AutoStep::GAIN;
       auto_at_ = now + kSettle;
       return "";
     case CommandAction::SAVE_TUNING: {
@@ -491,32 +492,49 @@ void TuningSession::Tick() {
     }
   }
   // Auto: the gain first, then, once frames are at it, the rest.
-  if (auto_stage_ != 0 && now >= auto_at_ && !tags_.empty()) {
-    if (auto_stage_ == 1) {
+  // AUTO_TUNE, a step at a time, each once frames show the last one's change
+  // (the gain needs new frames for the rest to solve from), so the page can
+  // show each.
+  if (auto_step_ != calibration::AutoStep::NONE && now >= auto_at_ &&
+      !tags_.empty() &&
+      (auto_step_ == calibration::AutoStep::GAIN ||
+       std::abs(tags_gain_ - Gain(settings_.analog_gain_code)) < 1e-6)) {
+    const auto run = [this](CommandAction action) {
       flatbuffers::FlatBufferBuilder fbb;
       calibration::Command::Builder b(fbb);
-      b.add_action(CommandAction::SOLVE_GAIN);
+      b.add_action(action);
       fbb.Finish(b.Finish());
       HandleCommand(
           *flatbuffers::GetRoot<calibration::Command>(fbb.GetBufferPointer()));
-      auto_stage_ = 2;
-      auto_at_ = now + kSettle;
-    } else if (std::abs(tags_gain_ - Gain(settings_.analog_gain_code)) < 1e-6) {
-      for (CommandAction action :
-           {CommandAction::SOLVE_WHITE_BALANCE,
-            CommandAction::SOLVE_WHITE_LEVEL, CommandAction::FIT_COLOR}) {
-        if (action == CommandAction::FIT_COLOR && !chart_capture_.has_value()) {
-          continue;
+    };
+    switch (auto_step_) {
+      case calibration::AutoStep::GAIN:
+        // Once its solves have settled.
+        if (!auto_gain_started_) {
+          run(CommandAction::SOLVE_GAIN);
+          auto_gain_started_ = true;
+        } else if (gain_passes_ == 0) {
+          auto_gain_started_ = false;
+          auto_step_ = calibration::AutoStep::WHITE_BALANCE;
         }
-        flatbuffers::FlatBufferBuilder fbb;
-        calibration::Command::Builder b(fbb);
-        b.add_action(action);
-        fbb.Finish(b.Finish());
-        HandleCommand(*flatbuffers::GetRoot<calibration::Command>(
-            fbb.GetBufferPointer()));
-      }
-      auto_stage_ = 0;
+        break;
+      case calibration::AutoStep::WHITE_BALANCE:
+        run(CommandAction::SOLVE_WHITE_BALANCE);
+        auto_step_ = calibration::AutoStep::WHITE_LEVEL;
+        break;
+      case calibration::AutoStep::WHITE_LEVEL:
+        run(CommandAction::SOLVE_WHITE_LEVEL);
+        auto_step_ = chart_capture_.has_value() ? calibration::AutoStep::COLOR
+                                                : calibration::AutoStep::NONE;
+        break;
+      case calibration::AutoStep::COLOR:
+        run(CommandAction::FIT_COLOR);
+        auto_step_ = calibration::AutoStep::NONE;
+        break;
+      case calibration::AutoStep::NONE:
+        break;
     }
+    auto_at_ = now + kSettle;
   }
 }
 
@@ -1083,6 +1101,7 @@ flatbuffers::Offset<calibration::TuningStatus> TuningSession::PackStatus(
   builder.add_chart_error(errors);
   if (!verify.IsNull()) builder.add_verify(verify);
   builder.add_saved(!Unsaved());
+  builder.add_auto_step(auto_step_);
   return builder.Finish();
 }
 

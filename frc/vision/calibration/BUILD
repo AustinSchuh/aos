@@ -516,6 +516,7 @@ flatbuffer_ts_library(
         "frc/vision/calibration/session-state.ts",
         "frc/vision/calibration/frame-verdict.ts",
         "frc/vision/calibration/flash-state.ts",
+        "frc/vision/calibration/auto-step.ts",
         "frc/vision/calibration/status.ts",
         "frc/vision/calibration/corner.ts",
         "frc/vision/calibration/residual.ts",

@@ -71,6 +71,17 @@ table TuningVerify {
   detections:int (id: 5);
 }
 
+// What AUTO_TUNE is setting from the tags, a step at a time.
+enum AutoStep : ubyte {
+  // Not running.
+  NONE = 0,
+  GAIN = 1,
+  WHITE_BALANCE = 2,
+  WHITE_LEVEL = 3,
+  // Only with a chart captured.
+  COLOR = 4,
+}
+
 table TuningStatus {
   // Whether the camera is streaming raw now.
   raw:bool (id: 0);
@@ -103,6 +114,8 @@ table TuningStatus {
   verify:TuningVerify (id: 13);
   // The settings are the robot's saved ones: there's nothing to save.
   saved:bool (id: 14);
+  // What AUTO_TUNE is setting now; NONE once it's done.
+  auto_step:AutoStep (id: 15);
 }
 
 // How a camera's lens was focused, as the Focus tab checked it.
