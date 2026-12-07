@@ -7,6 +7,8 @@
 #include <limits>
 
 #include "absl/log/absl_check.h"
+#include "third_party/apriltag/apriltag.h"
+#include "third_party/apriltag/tag36h11.h"
 #include "opencv2/aruco.hpp"
 #include "opencv2/imgproc.hpp"
 #include "opencv2/mcc.hpp"
@@ -114,31 +116,54 @@ cv::Mat HalfColor(const Bayer &bayer, double black, double white,
 }
 
 std::vector<Tag> FindTags(const cv::Mat &gray, double scale) {
-#if CV_VERSION_MINOR >= 9
-  const cv::Ptr<cv::aruco::Dictionary> dictionary =
-      cv::makePtr<cv::aruco::Dictionary>(
-          cv::aruco::getPredefinedDictionary(cv::aruco::DICT_APRILTAG_36h11));
-#else
-  const cv::Ptr<cv::aruco::Dictionary> dictionary =
-      cv::aruco::getPredefinedDictionary(cv::aruco::DICT_APRILTAG_36h11);
-#endif
-  cv::Ptr<cv::aruco::DetectorParameters> parameters =
-      cv::makePtr<cv::aruco::DetectorParameters>();
-  parameters->cornerRefinementMethod = cv::aruco::CORNER_REFINE_APRILTAG;
-  std::vector<int> ids;
-  std::vector<std::vector<cv::Point2f>> corners;
-  cv::aruco::detectMarkers(gray, dictionary, corners, ids, parameters);
+  ABSL_CHECK_EQ(gray.type(), CV_8UC1);
+  // AprilRobotics' detector, made once: OpenCV's aruco, with its AprilTag
+  // corner refinement, ran a whole AprilTag quad search on top of its own,
+  // and was most of the Exposure tab's CPU.
+  static apriltag_family_t *const family = tag36h11_create();
+  static apriltag_detector_t *const detector = []() {
+    apriltag_detector_t *detector = apriltag_detector_create();
+    apriltag_detector_add_family_bits(detector, family, 1);
+    detector->nthreads = 2;
+    detector->quad_decimate = 1.0;
+    detector->refine_edges = true;
+    return detector;
+  }();
+  image_u8_t image{.width = gray.cols,
+                   .height = gray.rows,
+                   .stride = static_cast<int32_t>(gray.step[0]),
+                   .buf = const_cast<uint8_t *>(gray.ptr<uint8_t>())};
+  zarray_t *detections = apriltag_detector_detect(detector, &image);
   std::vector<Tag> tags;
-  for (size_t i = 0; i < ids.size(); ++i) {
+  for (int i = 0; i < zarray_size(detections); ++i) {
+    apriltag_detection_t *detection;
+    zarray_get(detections, i, &detection);
     Tag tag;
-    tag.id = ids[i];
+    tag.id = detection->id;
     for (int k = 0; k < 4; ++k) {
-      // Half size pixel centers are at 2x + 0.5 in full size ones.
-      tag.corners[k] = corners[i][k] * static_cast<float>(scale) +
+      // AprilRobotics' pixel centers are at x + 0.5, OpenCV's at x; and half
+      // size pixel centers are at 2x + 0.5 in full size ones.
+      const cv::Point2f at(detection->p[k][0] - 0.5, detection->p[k][1] - 0.5);
+      tag.corners[k] = at * static_cast<float>(scale) +
                        cv::Point2f(0.5f * (scale - 1), 0.5f * (scale - 1));
     }
+    // As OpenCV gives them: from the top left, clockwise on the screen.
+    cv::Point2f middle(0, 0);
+    for (const cv::Point2f &corner : tag.corners) middle += corner * 0.25f;
+    std::sort(tag.corners.begin(), tag.corners.end(),
+              [&](const cv::Point2f &a, const cv::Point2f &b) {
+                return std::atan2(a.y - middle.y, a.x - middle.x) <
+                       std::atan2(b.y - middle.y, b.x - middle.x);
+              });
+    const auto top_left = std::min_element(
+        tag.corners.begin(), tag.corners.end(),
+        [](const cv::Point2f &a, const cv::Point2f &b) {
+          return a.x + a.y < b.x + b.y;
+        });
+    std::rotate(tag.corners.begin(), top_left, tag.corners.end());
     tags.push_back(tag);
   }
+  apriltag_detections_destroy(detections);
   return tags;
 }
 

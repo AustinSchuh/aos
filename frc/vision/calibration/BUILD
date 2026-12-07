@@ -82,6 +82,7 @@ cc_library(
     deps = [
         "//frc/vision/camera:kayeton_camera",
         "//third_party:opencv",
+        "//third_party/apriltag",
         "@com_google_absl//absl/log:absl_check",
     ],
 )
