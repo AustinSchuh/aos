@@ -27,6 +27,18 @@
       "frequency": 20
     },
     {
+      "name": "/camera0",
+      "type": "frc.vision.CameraStatus",
+      "max_size": 4096,
+      "frequency": 20
+    },
+    {
+      "name": "/camera0",
+      "type": "frc.vision.StoreCameraInfo",
+      "max_size": 4096,
+      "frequency": 20
+    },
+    {
       "name": "/camera0/calibration",
       "type": "foxglove.ImageAnnotations",
       "max_size": 16384,

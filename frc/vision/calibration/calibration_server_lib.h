@@ -11,12 +11,15 @@
 #include <vector>
 
 #include "absl/status/status.h"
+#include "absl/status/statusor.h"
 #include "opencv2/core.hpp"
 
 #include "ImageAnnotations_generated.h"
 #include "aos/events/event_loop.h"
 #include "aos/flatbuffers.h"
 #include "frc/vision/calibration/calibration_command_generated.h"
+#include "frc/vision/camera_status_generated.h"
+#include "frc/vision/store_camera_info_generated.h"
 #include "frc/vision/calibration/calibration_session_generated.h"
 #include "frc/vision/calibration/calibration_status_generated.h"
 #include "frc/vision/calibration/charuco_detector.h"
@@ -129,6 +132,13 @@ class CalibrationServer {
   absl::Status Start(const calibration::Command &command);
   absl::Status UseBoard(const BoardSpec &board);
   absl::Status Save(bool force);
+  // Asks camera_reader to store the solve in the camera's flash.
+  absl::Status Flash(bool force);
+  // Checks there's a solve to save or flash, and builds its calibration.
+  absl::StatusOr<aos::FlatbufferDetachedBuffer<calibration::CameraCalibration>>
+  SolvedCalibration(bool force, aos::realtime_clock::time_point now) const;
+  // Hears from camera_reader how the flash went.
+  void CheckFlash();
   absl::Status ExportImages();
   // Where this session keeps its captures' images.
   std::filesystem::path SessionFolder() const;
@@ -191,6 +201,8 @@ class CalibrationServer {
   aos::Fetcher<CameraConstants> constants_fetcher_;
   std::map<int, aos::Fetcher<CameraImage>> image_fetchers_;
   std::map<int, aos::Sender<foxglove::ImageAnnotations>> annotation_senders_;
+  std::map<int, aos::Sender<StoreCameraInfo>> store_senders_;
+  std::map<int, aos::Fetcher<CameraStatus>> camera_status_fetchers_;
   aos::TimerHandler *timer_;
 
   // What's kept between sessions.
@@ -247,6 +259,12 @@ class CalibrationServer {
   // session's.
   int session_version_ = 0;
   std::string solve_error_;
+  // Storing the solve in the camera's flash: how it's going, the sequence
+  // camera_reader will answer with and when it was asked, and why it failed.
+  calibration::FlashState flash_state_ = calibration::FlashState::NONE;
+  int flash_sequence_ = 0;
+  aos::monotonic_clock::time_point flash_sent_;
+  std::string flash_error_;
 
   // The last frame looked at.
   calibration::FrameVerdict verdict_ = calibration::FrameVerdict::NO_IMAGE;

@@ -84,6 +84,11 @@ enum CommandAction : ubyte {
   // Tuning: solves the gain, then the white balance and white level, and
   // the color matrix if a chart's captured.
   AUTO_TUNE = 33,
+  // Stores the solve, with the session's camera_id, in the camera's own
+  // flash, through camera_reader, replacing whatever is stored there; like
+  // SAVE, `force` stores it though it fails validation.  Status says how it
+  // went.
+  FLASH = 34,
 }
 
 table Command {

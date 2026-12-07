@@ -1,18 +1,22 @@
 #include <filesystem>
 #include <random>
 
+#include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "opencv2/aruco.hpp"
 #include "opencv2/calib3d.hpp"
 #include "opencv2/imgproc.hpp"
 
 #include "aos/events/simulated_event_loop.h"
+#include "aos/flatbuffer_merge.h"
 #include "aos/testing/path.h"
 #include "aos/testing/tmpdir.h"
 #include "frc/vision/calibration/calibration_server_lib.h"
 #include "frc/vision/calibration/charuco_detector.h"
 #include "frc/vision/calibration/charuco_rendering.h"
 #include "frc/vision/calibration/tuning.h"
+#include "frc/vision/camera_status_generated.h"
+#include "frc/vision/store_camera_info_generated.h"
 #include "frc/vision/stream_settings.h"
 
 namespace frc::vision::testing {
@@ -305,6 +309,83 @@ TEST_F(CalibrationServerTest, CollectsUntilTheWorstIsGood) {
   EXPECT_NEAR(Status().good_px(), 1e-6, 1e-12);
   EXPECT_EQ(Status().max_captures(), 500);
   EXPECT_GT(Status().worst_uncertainty_px(), Status().uncertainty_px());
+}
+
+// FLASH stores the solve in the camera's flash through camera_reader, and says
+// how it went.
+TEST_F(CalibrationServerTest, FlashesTheSolveThroughCameraReader) {
+  // camera_reader with a KAYETON camera: it keeps what it's asked to store,
+  // and says so.
+  std::unique_ptr<aos::EventLoop> reader_loop =
+      factory_.MakeEventLoop("camera_reader");
+  aos::Sender<CameraStatus> camera_status =
+      reader_loop->MakeSender<CameraStatus>("/camera0");
+  std::optional<aos::FlatbufferDetachedBuffer<StoredCameraInfo>> stored;
+  std::optional<int> answered;
+  bool kayeton = true;
+  const auto send_status = [&]() {
+    auto builder = camera_status.MakeBuilder();
+    flatbuffers::Offset<KayetonStatus> kayeton_status;
+    if (kayeton) {
+      const auto info =
+          stored.has_value()
+              ? aos::RecursiveCopyFlatBuffer(&stored->message(), builder.fbb())
+              : flatbuffers::Offset<StoredCameraInfo>();
+      const auto error = builder.fbb()->CreateString("");
+      KayetonStatus::Builder k(*builder.fbb());
+      if (!info.IsNull()) {
+        k.add_stored(info);
+      }
+      if (answered.has_value()) {
+        k.add_store_sequence(*answered);
+        k.add_store_error(error);
+      }
+      kayeton_status = k.Finish();
+    }
+    CameraStatus::Builder status = builder.MakeBuilder<CameraStatus>();
+    if (!kayeton_status.IsNull()) {
+      status.add_kayeton(kayeton_status);
+    }
+    builder.CheckOk(builder.Send(status.Finish()));
+  };
+  reader_loop->MakeWatcher("/camera0", [&](const StoreCameraInfo &request) {
+    stored.emplace(aos::RecursiveCopyFlatBuffer(request.info_nested_root()));
+    answered = request.sequence();
+    send_status();
+  });
+  send_status();
+
+  Command(CommandAction::START, Args().Target(10));
+  ShowPoses(12);
+  Command(CommandAction::SOLVE);
+  WaitForSolve();
+  EXPECT_TRUE(Status().camera_has_flash());
+  EXPECT_FALSE(Status().has_stored_camera_id());
+  EXPECT_EQ(Status().flash_state(), calibration::FlashState::NONE);
+
+  Command(CommandAction::FLASH, Args().Force());
+  EXPECT_EQ(Status().error()->string_view(), "");
+  factory_.RunFor(std::chrono::milliseconds(300));
+  EXPECT_EQ(Status().flash_state(), calibration::FlashState::FLASHED);
+  EXPECT_EQ(Status().flash_error()->string_view(), "");
+  // The session's camera_id and the solve, not the robot's parts.
+  ASSERT_TRUE(stored.has_value());
+  EXPECT_EQ(stored->message().camera_id()->string_view(), "25-01");
+  ASSERT_TRUE(stored->message().has_calibration());
+  EXPECT_EQ(stored->message().calibration()->intrinsics()->size(), 9u);
+  EXPECT_FALSE(stored->message().calibration()->has_fixed_extrinsics());
+  EXPECT_FALSE(stored->message().calibration()->has_node_name());
+  EXPECT_GT(stored->message().write_timestamp_ns(), 0);
+  // And it says what the camera has now.
+  EXPECT_EQ(Status().stored_camera_id()->string_view(), "25-01");
+  EXPECT_TRUE(Status().has_stored_calibration_timestamp());
+
+  // A camera without flash says so.
+  kayeton = false;
+  send_status();
+  Command(CommandAction::FLASH, Args().Force());
+  EXPECT_THAT(Status().error()->string_view(),
+              ::testing::HasSubstr("isn't a KAYETON camera"));
 }
 
 TEST_F(CalibrationServerTest, CalibratesSavesAndRemembers) {

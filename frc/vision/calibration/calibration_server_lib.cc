@@ -19,6 +19,7 @@
 #include "frc/vision/calibration/calibration_validator.h"
 #include "frc/vision/calibration/charuco_detector.h"
 #include "frc/vision/calibration/intrinsics_calibration_lib.h"
+#include "frc/vision/camera/stored_camera_info.h"
 #include "frc/vision/util/charuco_lib.h"
 #include "frc/vision/util/vision_util_lib.h"
 #include "frc/vision/util/zip_writer.h"
@@ -162,6 +163,11 @@ CalibrationServer::CalibrationServer(aos::EventLoop *event_loop,
     annotation_senders_.emplace(
         camera, event_loop_->MakeSender<foxglove::ImageAnnotations>(
                     absl::StrCat("/camera", camera, "/calibration")));
+    store_senders_.emplace(camera, event_loop_->MakeSender<StoreCameraInfo>(
+                                       absl::StrCat("/camera", camera)));
+    camera_status_fetchers_.emplace(
+        camera, event_loop_->MakeFetcher<CameraStatus>(
+                    absl::StrCat("/camera", camera)));
   }
   tuning_.emplace(event_loop_,
                   TuningSession::Options{
@@ -397,6 +403,8 @@ absl::Status CalibrationServer::Execute(const calibration::Command &command) {
     }
     case CommandAction::SAVE:
       return Save(command.force());
+    case CommandAction::FLASH:
+      return Flash(command.force());
     case CommandAction::FINISH:
     case CommandAction::CANCEL:
       // robot_server stops this process; until then, stop collecting.  A
@@ -546,6 +554,8 @@ absl::Status CalibrationServer::Start(const calibration::Command &command) {
   images_download_path_.clear();
   images_exported_ = 0;
   solved_.reset();
+  flash_state_ = calibration::FlashState::NONE;
+  flash_error_.clear();
   session_version_ = ++captures_version_;
   solved_version_ = -1;
   failed_version_ = -1;
@@ -798,6 +808,7 @@ bool CalibrationServer::CollectedEnough() const {
 
 void CalibrationServer::Tick() {
   ++ticks_;
+  CheckFlash();
   CollectSolve();
   MaybeSolve();
   if (state_ == SessionState::TUNING) {
@@ -1098,6 +1109,11 @@ void CalibrationServer::CollectSolve() {
           DistortionModelOf(solution->model));
   const absl::Status validation = ValidateCalibration(
       calibration.message(), image_size_.width, image_size_.height);
+  // A new solve isn't the one stored, if one was.
+  if (flash_state_ != calibration::FlashState::FLASHING) {
+    flash_state_ = calibration::FlashState::NONE;
+    flash_error_.clear();
+  }
   solved_.emplace(Solved{.solution = *std::move(solution),
                          .calibration = std::move(calibration),
                          .captures = solving_captures_,
@@ -1115,7 +1131,9 @@ void CalibrationServer::CollectSolve() {
   }
 }
 
-absl::Status CalibrationServer::Save(bool force) {
+absl::StatusOr<aos::FlatbufferDetachedBuffer<calibration::CameraCalibration>>
+CalibrationServer::SolvedCalibration(bool force,
+                                     aos::realtime_clock::time_point now) const {
   if (!solved_.has_value()) {
     return absl::FailedPreconditionError("Nothing solved to save");
   }
@@ -1127,12 +1145,87 @@ absl::Status CalibrationServer::Save(bool force) {
     return absl::FailedPreconditionError(
         absl::StrCat("It fails validation: ", solved_->validation.message()));
   }
-  const aos::realtime_clock::time_point now = event_loop_->realtime_now();
-  solved_->calibration = IntrinsicsCalibration::BuildCalibration(
+  return IntrinsicsCalibration::BuildCalibration(
       solved_->solution.camera_matrix, solved_->solution.dist_coeffs, now,
       options_.node_name, absl::StrCat("/camera", camera_), camera_id_,
       options_.team_number, solved_->solution.reprojection_error, board_,
       DistortionModelOf(solved_->solution.model));
+}
+
+absl::Status CalibrationServer::Flash(bool force) {
+  const aos::realtime_clock::time_point now = event_loop_->realtime_now();
+  absl::StatusOr<aos::FlatbufferDetachedBuffer<calibration::CameraCalibration>>
+      calibration = SolvedCalibration(force, now);
+  if (!calibration.ok()) {
+    return calibration.status();
+  }
+  aos::Fetcher<CameraStatus> &status = camera_status_fetchers_.at(camera_);
+  status.Fetch();
+  if (status.get() == nullptr) {
+    return absl::UnavailableError(absl::StrCat(
+        "Nothing from camera ", camera_, "'s camera_reader: is it running?"));
+  }
+  if (!status->has_kayeton()) {
+    return absl::FailedPreconditionError(
+        absl::StrCat("Camera ", camera_,
+                     " isn't a KAYETON camera: it has no flash to store in"));
+  }
+  aos::Result<aos::FlatbufferDetachedBuffer<StoredCameraInfo>> info =
+      MakeStoredCameraInfo(calibration->message(),
+                           now.time_since_epoch().count());
+  if (aos::HasError(info)) {
+    return absl::InvalidArgumentError(info.error().message());
+  }
+  aos::Sender<StoreCameraInfo>::Builder builder =
+      store_senders_.at(camera_).MakeBuilder();
+  const auto bytes = builder.fbb()->CreateVector(info->span().data(),
+                                                  info->span().size());
+  StoreCameraInfo::Builder request = builder.MakeBuilder<StoreCameraInfo>();
+  request.add_info(bytes);
+  request.add_sequence(++flash_sequence_);
+  if (builder.Send(request.Finish()) != aos::RawSender::Error::kOk) {
+    return absl::UnavailableError("Couldn't send to camera_reader");
+  }
+  flash_state_ = calibration::FlashState::FLASHING;
+  flash_sent_ = event_loop_->monotonic_now();
+  flash_error_.clear();
+  return absl::OkStatus();
+}
+
+void CalibrationServer::CheckFlash() {
+  if (flash_state_ != calibration::FlashState::FLASHING) {
+    return;
+  }
+  aos::Fetcher<CameraStatus> &status = camera_status_fetchers_.at(camera_);
+  status.Fetch();
+  if (status.get() != nullptr && status->has_kayeton() &&
+      status->kayeton()->has_store_sequence() &&
+      status->kayeton()->store_sequence() == flash_sequence_) {
+    const std::string_view error =
+        status->kayeton()->has_store_error()
+            ? status->kayeton()->store_error()->string_view()
+            : std::string_view();
+    flash_state_ = error.empty() ? calibration::FlashState::FLASHED
+                                 : calibration::FlashState::FAILED;
+    flash_error_ = error;
+    return;
+  }
+  // camera_reader says within a second or two; flash is slow, but not that.
+  if (event_loop_->monotonic_now() - flash_sent_ > std::chrono::seconds(15)) {
+    flash_state_ = calibration::FlashState::FAILED;
+    flash_error_ = absl::StrCat("Camera ", camera_,
+                                "'s camera_reader didn't say it stored it");
+  }
+}
+
+absl::Status CalibrationServer::Save(bool force) {
+  const aos::realtime_clock::time_point now = event_loop_->realtime_now();
+  absl::StatusOr<aos::FlatbufferDetachedBuffer<calibration::CameraCalibration>>
+      calibration = SolvedCalibration(force, now);
+  if (!calibration.ok()) {
+    return calibration.status();
+  }
+  solved_->calibration = *std::move(calibration);
   std::stringstream time;
   time << now;
   const std::string path = CalibrationFilename(
@@ -1403,8 +1496,47 @@ void CalibrationServer::SendStatus() {
       state_ == SessionState::TUNING
           ? tuning_->PackStatus(builder.fbb())
           : flatbuffers::Offset<calibration::TuningStatus>();
+  const flatbuffers::Offset<flatbuffers::String> flash_error =
+      builder.fbb()->CreateString(flash_error_);
+  // What the camera has in its flash.
+  bool camera_has_flash = false;
+  flatbuffers::Offset<flatbuffers::String> stored_camera_id, stored_error;
+  std::optional<int64_t> stored_calibration_timestamp;
+  if (state_ != SessionState::IDLE && camera_status_fetchers_.contains(camera_)) {
+    aos::Fetcher<CameraStatus> &camera_status =
+        camera_status_fetchers_.at(camera_);
+    camera_status.Fetch();
+    if (camera_status.get() != nullptr && camera_status->has_kayeton()) {
+      const KayetonStatus &kayeton = *camera_status->kayeton();
+      camera_has_flash = true;
+      if (kayeton.has_stored() && kayeton.stored()->has_camera_id()) {
+        stored_camera_id = builder.fbb()->CreateString(
+            kayeton.stored()->camera_id()->string_view());
+      }
+      if (kayeton.has_stored() && kayeton.stored()->has_calibration()) {
+        stored_calibration_timestamp =
+            kayeton.stored()->calibration()->calibration_timestamp();
+      }
+      if (kayeton.has_stored_error()) {
+        stored_error =
+            builder.fbb()->CreateString(kayeton.stored_error()->string_view());
+      }
+    }
+  }
   calibration::Status::Builder status(*builder.fbb());
   status.add_session_id(session_id);
+  status.add_flash_state(flash_state_);
+  status.add_flash_error(flash_error);
+  status.add_camera_has_flash(camera_has_flash);
+  if (!stored_camera_id.IsNull()) {
+    status.add_stored_camera_id(stored_camera_id);
+  }
+  if (stored_calibration_timestamp.has_value()) {
+    status.add_stored_calibration_timestamp(*stored_calibration_timestamp);
+  }
+  if (!stored_error.IsNull()) {
+    status.add_stored_error(stored_error);
+  }
   status.add_state(state_);
   status.add_camera(camera_);
   status.add_verdict(state_ == SessionState::IDLE ? FrameVerdict::NOT_COLLECTING

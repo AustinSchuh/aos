@@ -201,6 +201,18 @@ table LensSpec {
 }
 
 // About 5 Hz, small.
+// Storing the solve in the camera's flash (FLASH).
+enum FlashState : ubyte {
+  // Not asked for since the last solve.
+  NONE = 0,
+  // Sent to camera_reader; waiting to hear.
+  FLASHING = 1,
+  // Stored, and read back.
+  FLASHED = 2,
+  // See flash_error.
+  FAILED = 3,
+}
+
 table Status {
   session_id:string (id: 0);
   state:SessionState (id: 1);
@@ -265,6 +277,16 @@ table Status {
   worst_uncertainty_px:double (id: 31);
   good_px:double (id: 32);
   max_captures:int (id: 33);
+  // Storing the solve in the camera's flash, and why it failed.
+  flash_state:FlashState (id: 34);
+  flash_error:string (id: 35);
+  // What the camera has in its flash, as camera_reader last said: whether
+  // it has flash at all (a KAYETON camera), the camera_id and calibration
+  // time stored there (absent if none), or why it couldn't be read.
+  camera_has_flash:bool (id: 36);
+  stored_camera_id:string (id: 37);
+  stored_calibration_timestamp:int64 = null (id: 38);
+  stored_error:string (id: 39);
 }
 
 root_type Status;
