@@ -48,6 +48,13 @@ static_flatbuffer(
     deps = [":calibration_fbs"],
 )
 
+static_flatbuffer(
+    name = "store_camera_info_fbs",
+    srcs = ["store_camera_info.fbs"],
+    visibility = ["//visibility:public"],
+    deps = [":stored_camera_info_fbs"],
+)
+
 flatbuffer_ts_library(
     name = "calibration_ts_fbs",
     srcs = ["calibration.fbs"],
@@ -101,6 +108,7 @@ aos_config(
         ":camera_constants_fbs",
         ":turbojpeg_decoder_status_fbs",
         ":camera_status_fbs",
+        ":store_camera_info_fbs",
         "//aos/events:event_loop_fbs",
         "//aos/logging:log_message_fbs",
         "//aos/starter:starter_fbs",
@@ -208,6 +216,7 @@ static_flatbuffer(
     visibility = ["//visibility:public"],
     deps = [
         ":camera_settings_fbs",
+        ":stored_camera_info_fbs",
     ],
 )
 

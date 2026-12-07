@@ -1,4 +1,5 @@
 include "frc/vision/camera_settings.fbs";
+include "frc/vision/stored_camera_info.fbs";
 
 namespace frc.vision;
 
@@ -67,6 +68,15 @@ table KayetonStatus {
   // Whether the ISP's 2x gain in front of the tone curve is on (see
   // KayetonIspSettings.color_double_gain).
   double_gain:bool (id: 13);
+  // What's stored on the camera (stored_camera_info.h), as read when it
+  // started or written since: absent if nothing is, and why in stored_error
+  // if it couldn't be read.
+  stored:StoredCameraInfo (id: 14);
+  stored_error:string (id: 15);
+  // The last StoreCameraInfo done, by its sequence, and why it failed: empty
+  // if it didn't.  Absent until one is.
+  store_sequence:int = null (id: 16);
+  store_error:string (id: 17);
 }
 
 table CameraStatus {

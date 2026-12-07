@@ -138,6 +138,15 @@ void CameraReaderMain() {
         }
       });
 
+  // The page flashes a calibration to a KAYETON camera through here, since
+  // this process owns the camera.
+  if (kayeton_reader != nullptr) {
+    event_loop.MakeWatcher("/camera",
+                           [kayeton_reader](const StoreCameraInfo &request) {
+                             kayeton_reader->Store(request);
+                           });
+  }
+
   // Realtime, at the priority the config gives it.
   RequireRealtime(&event_loop);
   event_loop.Run();

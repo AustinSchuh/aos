@@ -6,12 +6,15 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <string>
 
 #include "absl/flags/declare.h"
 #include "absl/flags/flag.h"
 #include "absl/log/absl_check.h"
 #include "absl/log/absl_log.h"
 
+#include "aos/flatbuffer_merge.h"
+#include "aos/realtime.h"
 #include "aos/scoped/scoped_fd.h"
 #include "aos/util/status.h"
 #include "frc/vision/camera/stored_camera_info.h"
@@ -43,25 +46,7 @@ KayetonV4L2Reader::KayetonV4L2Reader(aos::EventLoop *event_loop, aos::Aio *aio,
   ABSL_LOG(INFO) << "  KAYETON camera, ISP version "
                  << aos::CheckExpected(kayeton_->IspVersion());
 
-  const aos::Result<std::optional<aos::FlatbufferVector<StoredCameraInfo>>>
-      info = ReadStoredCameraInfo(kayeton_.get());
-  if (aos::HasError(info)) {
-    ABSL_LOG(WARNING) << "  Can't read the camera info stored on the camera: "
-                      << info.error();
-  } else if (!info->has_value()) {
-    ABSL_LOG(INFO) << "  No camera info stored on the camera";
-  } else {
-    stored_camera_info_.emplace(std::move(**info));
-    const StoredCameraInfo &message = stored_camera_info_->message();
-    ABSL_LOG(INFO) << "  Camera info stored on the camera, camera_id \""
-                   << (message.has_camera_id()
-                           ? message.camera_id()->string_view()
-                           : std::string_view())
-                   << "\", calibration_timestamp "
-                   << (message.has_calibration()
-                           ? message.calibration()->calibration_timestamp()
-                           : 0);
-  }
+  ReadStored();
 
   ABSL_CHECK(pixel_format_ == V4L2_PIX_FMT_MJPEG ||
              pixel_format_ == V4L2_PIX_FMT_YUYV);
@@ -548,9 +533,76 @@ bool KayetonV4L2Reader::ApplyPendingSettings(
   return monotonic_eof < drop_frames_until_;
 }
 
+void KayetonV4L2Reader::ReadStored() {
+  stored_camera_info_.reset();
+  stored_error_.clear();
+  aos::Result<std::optional<aos::FlatbufferVector<StoredCameraInfo>>> info =
+      ReadStoredCameraInfo(kayeton_.get());
+  if (aos::HasError(info)) {
+    stored_error_ = info.error().message();
+    ABSL_LOG(WARNING) << "  Can't read the camera info stored on the camera: "
+                      << stored_error_;
+  } else if (!info->has_value()) {
+    ABSL_LOG(INFO) << "  No camera info stored on the camera";
+  } else {
+    stored_camera_info_.emplace(std::move(**info));
+    const StoredCameraInfo &message = stored_camera_info_->message();
+    ABSL_LOG(INFO) << "  Camera info stored on the camera, camera_id \""
+                   << (message.has_camera_id()
+                           ? message.camera_id()->string_view()
+                           : std::string_view())
+                   << "\", calibration_timestamp "
+                   << (message.has_calibration()
+                           ? message.calibration()->calibration_timestamp()
+                           : 0);
+  }
+}
+
+void KayetonV4L2Reader::Store(const StoreCameraInfo &request) {
+  // Erasing and programming the flash blocks for a while, and its errors are
+  // built as strings: not realtime work.  It's done rarely, when a person
+  // asks, and the frames it holds up are only late.
+  aos::ScopedNotRealtime not_realtime;
+  store_sequence_ = request.sequence();
+  if (!request.has_info()) {
+    store_error_ = "No camera info to store";
+    return;
+  }
+  const aos::Status written = WriteStoredCameraInfo(
+      kayeton_.get(),
+      absl::Span<const uint8_t>(request.info()->data(), request.info()->size()));
+  store_error_ =
+      aos::HasError(written) ? std::string(written.error().message()) : "";
+  ABSL_LOG(INFO) << "Stored camera info on the camera: "
+                 << (store_error_.empty() ? "ok" : store_error_);
+  ReadStored();
+}
+
 flatbuffers::Offset<KayetonStatus> KayetonV4L2Reader::PackStatus(
     flatbuffers::FlatBufferBuilder *fbb) const {
+  const flatbuffers::Offset<StoredCameraInfo> stored =
+      stored_camera_info_.has_value()
+          // Copied by its extent, which doesn't allocate, unlike
+          // RecursiveCopyFlatBuffer: this runs in realtime.
+          ? aos::CopyFlatBuffer(&stored_camera_info_->message(), fbb)
+          : flatbuffers::Offset<StoredCameraInfo>();
+  const flatbuffers::Offset<flatbuffers::String> stored_error =
+      stored_error_.empty() ? flatbuffers::Offset<flatbuffers::String>()
+                            : fbb->CreateString(stored_error_);
+  const flatbuffers::Offset<flatbuffers::String> store_error =
+      store_sequence_.has_value() ? fbb->CreateString(store_error_)
+                                  : flatbuffers::Offset<flatbuffers::String>();
   KayetonStatus::Builder status(*fbb);
+  if (!stored.IsNull()) {
+    status.add_stored(stored);
+  }
+  if (!stored_error.IsNull()) {
+    status.add_stored_error(stored_error);
+  }
+  if (store_sequence_.has_value()) {
+    status.add_store_sequence(*store_sequence_);
+    status.add_store_error(store_error);
+  }
   status.add_video_type(raw_ ? KayetonVideoType::RAW
                              : video_type_.value_or(KayetonVideoType::COLOR));
   if (applied_shutter_us_.has_value()) {

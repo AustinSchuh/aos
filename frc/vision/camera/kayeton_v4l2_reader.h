@@ -18,6 +18,7 @@
 #include "frc/vision/camera/v4l2_reader.h"
 #include "frc/vision/camera_settings_generated.h"
 #include "frc/vision/camera_status_generated.h"
+#include "frc/vision/store_camera_info_generated.h"
 #include "frc/vision/stored_camera_info_generated.h"
 
 namespace frc::vision {
@@ -70,6 +71,10 @@ class KayetonV4L2Reader : public V4L2ReaderBase {
   flatbuffers::Offset<KayetonStatus> PackStatus(
       flatbuffers::FlatBufferBuilder *fbb) const;
 
+  // Stores request's camera info on the camera, replacing what's there, for
+  // the page to flash a calibration to it.  The status says how it went.
+  void Store(const StoreCameraInfo &request);
+
   // The id and intrinsics stored on the camera (see stored_camera_info.h), if
   // it has any.
   const StoredCameraInfo *stored_camera_info() const {
@@ -112,7 +117,15 @@ class KayetonV4L2Reader : public V4L2ReaderBase {
   bool raw_ = false;
   // Whether the constructor has started streaming.
   bool streaming_ = false;
+  // Reads what's stored on the camera into stored_camera_info_, or why it
+  // can't into stored_error_.
+  void ReadStored();
+
   std::optional<aos::FlatbufferVector<StoredCameraInfo>> stored_camera_info_;
+  std::string stored_error_;
+  // The last Store, by its sequence, and why it failed, empty if it didn't.
+  std::optional<int32_t> store_sequence_;
+  std::string store_error_;
 
   // The last integer gain set, if any.
   std::optional<uint32_t> gain_;
