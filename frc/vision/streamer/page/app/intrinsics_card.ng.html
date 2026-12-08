@@ -18,6 +18,8 @@
     {{ calibration.cx | number: '1.1-1' }}, {{ calibration.cy | number: '1.1-1'
     }}
   </dd>
+  <dt>Field of view</dt>
+  <dd><field-of-view [fov]="fov"></field-of-view></dd>
   <dt>Reprojection error</dt>
   <dd [class.warn]="warn">
     {{ calibration.reprojectionError === null ? 'unknown' :

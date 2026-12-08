@@ -7,6 +7,8 @@ import {
   imageSize,
   sharedMax,
   distort,
+  fieldOfView,
+  ray,
   Lens,
   undistort,
 } from './distortion.js';
@@ -102,4 +104,51 @@ test('kannala-brandt distorts by the angle, and inverts', () => {
   const d = displacement(lens, 0, 0);
   assert.ok(d !== null);
   assert.ok(d[0] < -100 && d[1] < -100);
+});
+
+test('a pinhole sees 2·atan(w/2f) across', () => {
+  const lens: Lens = {fx: 800, fy: 800, cx: 800, cy: 600, dist: []};
+  const fov = fieldOfView(lens, 1600, 1200);
+  const expect = (half: number) => (2 * Math.atan(half / 800) * 180) / Math.PI;
+  assert.ok(Math.abs(fov.horizontal! - 90) < 1e-9);
+  assert.ok(Math.abs(fov.vertical! - expect(600)) < 1e-9);
+  assert.ok(Math.abs(fov.diagonal! - expect(1000)) < 1e-9);
+});
+
+test('Kannala-Brandt with no terms is equidistant', () => {
+  // r = f·θ, so 800 px each side at f = 800 is 1 rad each side.
+  const lens: Lens = {
+    fx: 800,
+    fy: 800,
+    cx: 800,
+    cy: 600,
+    dist: [],
+    kannalaBrandt: true,
+  };
+  const fov = fieldOfView(lens, 1600, 1200);
+  assert.ok(Math.abs(fov.horizontal! - (2 * 180) / Math.PI) < 1e-6);
+});
+
+test('barrel distortion widens the field of view', () => {
+  const pinhole: Lens = {fx: 1000, fy: 1000, cx: 800, cy: 650, dist: []};
+  const barrel: Lens = {...pinhole, dist: [-0.05]};
+  assert.ok(
+    fieldOfView(barrel, 1600, 1300).horizontal! >
+      fieldOfView(pinhole, 1600, 1300).horizontal!,
+  );
+});
+
+test('Kannala-Brandt rays invert distort', () => {
+  const lens: Lens = {
+    fx: 900,
+    fy: 900,
+    cx: 800,
+    cy: 600,
+    dist: [0.05, -0.01, 0.002, -0.0005],
+    kannalaBrandt: true,
+  };
+  const r = ray(lens, 100, 200)!;
+  const [x, y] = distort(lens.dist, r[0] / r[2], r[1] / r[2], true);
+  assert.ok(Math.abs(x * lens.fx + lens.cx - 100) < 1e-6);
+  assert.ok(Math.abs(y * lens.fy + lens.cy - 200) < 1e-6);
 });

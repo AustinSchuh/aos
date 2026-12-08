@@ -1,6 +1,6 @@
 import {Component, Input} from '@angular/core';
 
-import {imageSize} from '../lib/distortion.js';
+import {FieldOfView, fieldOfView, imageSize} from '../lib/distortion.js';
 import {Calibration, REPROJECTION_WARNING_PX} from '../lib/intrinsics.js';
 
 /** One camera's calibration, as the Intrinsics tab shows it. */
@@ -22,6 +22,11 @@ export class IntrinsicsCard {
 
   get height(): number {
     return imageSize(this.calibration, this.imageWidth, this.imageHeight)[1];
+  }
+
+  /** Through the lens's distortion, as the camera sees it. */
+  get fov(): FieldOfView {
+    return fieldOfView(this.calibration, this.width, this.height);
   }
 
   readonly warningPx = REPROJECTION_WARNING_PX;

@@ -26,6 +26,8 @@
           <dd>{{ c.fx | number: '1.1-1' }}, {{ c.fy | number: '1.1-1' }}</dd>
           <dt>cx, cy</dt>
           <dd>{{ c.cx | number: '1.1-1' }}, {{ c.cy | number: '1.1-1' }}</dd>
+          <dt>Field of view</dt>
+          <dd><field-of-view [fov]="fov(c)"></field-of-view></dd>
           <dt>
             Distortion, {{ c.kannalaBrandt ? 'Kannala-Brandt' : 'OpenCV' }}
           </dt>

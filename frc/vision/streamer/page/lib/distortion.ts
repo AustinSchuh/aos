@@ -202,3 +202,91 @@ export function sharedMax(
   }
   return max;
 }
+
+/**
+ * The unit direction the camera's pixel (u, v) looks along, in the camera's frame (z out of the
+ * lens), or null where the model doesn't invert.  Through the angle for Kannala-Brandt, so a lens
+ * that sees past 90° from its axis still has one.
+ */
+export function ray(
+  lens: Lens,
+  u: number,
+  v: number,
+): [number, number, number] | null {
+  const xd = (u - lens.cx) / lens.fx;
+  const yd = (v - lens.cy) / lens.fy;
+  if (lens.kannalaBrandt) {
+    const rd = Math.hypot(xd, yd);
+    if (rd < 1e-12) {
+      return [0, 0, 1];
+    }
+    // The angle θ that the polynomial takes to rd, by Newton's method from rd.
+    const c = (i: number) => lens.dist[i] ?? 0;
+    let theta = rd;
+    for (let i = 0; i < 50; ++i) {
+      const t2 = theta * theta;
+      const f =
+        theta * (1 + t2 * (c(0) + t2 * (c(1) + t2 * (c(2) + t2 * c(3))))) -
+        rd;
+      const df =
+        1 +
+        t2 * (3 * c(0) + t2 * (5 * c(1) + t2 * (7 * c(2) + t2 * 9 * c(3))));
+      if (!Number.isFinite(df) || Math.abs(df) < 1e-12) {
+        return null;
+      }
+      theta -= f / df;
+      if (Math.abs(f) < 1e-12) {
+        break;
+      }
+    }
+    if (!Number.isFinite(theta) || theta < 0 || theta > Math.PI) {
+      return null;
+    }
+    const s = Math.sin(theta) / rd;
+    return [xd * s, yd * s, Math.cos(theta)];
+  }
+  const point = undistort(lens.dist, xd, yd);
+  if (point === null) {
+    return null;
+  }
+  const n = Math.hypot(point[0], point[1], 1);
+  return [point[0] / n, point[1] / n, 1 / n];
+}
+
+/** The angle between the rays through two pixels, in degrees, or null. */
+function angleDeg(
+  lens: Lens,
+  a: [number, number],
+  b: [number, number],
+): number | null {
+  const ra = ray(lens, ...a);
+  const rb = ray(lens, ...b);
+  if (ra === null || rb === null) {
+    return null;
+  }
+  const dot = ra[0] * rb[0] + ra[1] * rb[1] + ra[2] * rb[2];
+  return (Math.acos(Math.min(1, Math.max(-1, dot))) * 180) / Math.PI;
+}
+
+/** What a `width` by `height` image takes in, edge to edge, in degrees; null where unknown. */
+export interface FieldOfView {
+  horizontal: number | null;
+  vertical: number | null;
+  diagonal: number | null;
+}
+
+/**
+ * The field of view of the image `lens` is calibrated for, through the lens's distortion: the
+ * angle between the rays through the middles of opposite edges, and through opposite corners.
+ */
+export function fieldOfView(
+  lens: Lens,
+  width: number,
+  height: number,
+): FieldOfView {
+  return {
+    horizontal: angleDeg(lens, [0, lens.cy], [width, lens.cy]),
+    vertical: angleDeg(lens, [lens.cx, 0], [lens.cx, height]),
+    diagonal: angleDeg(lens, [0, 0], [width, height]),
+  };
+}

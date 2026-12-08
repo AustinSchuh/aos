@@ -1,6 +1,12 @@
 import {Component, Input, NgZone, OnDestroy, OnInit} from '@angular/core';
 
-import {CameraFlash, flashMatches, parseCameraFlash} from '../lib/flash.js';
+import {FieldOfView, fieldOfView, imageSize} from '../lib/distortion.js';
+import {
+  CameraFlash,
+  flashMatches,
+  parseCameraFlash,
+  StoredCalibration,
+} from '../lib/flash.js';
 import {Calibration} from '../lib/intrinsics.js';
 import {Robot} from './robot';
 
@@ -43,6 +49,16 @@ export class CameraFlashCard implements OnInit, OnDestroy {
   /** The robot's calibration for `camera`, if it has one. */
   robotCalibration(camera: number): Calibration | null {
     return this.robot.calibrations.find((c) => c.camera === camera) ?? null;
+  }
+
+  /** What `c` takes in, at the robot's image size (or as if centered). */
+  fov(c: StoredCalibration): FieldOfView {
+    const [w, h] = imageSize(
+      c,
+      this.robot.settings?.imageWidth ?? null,
+      this.robot.settings?.imageHeight ?? null,
+    );
+    return fieldOfView(c, w, h);
   }
 
   matches(camera: number): boolean | null {
