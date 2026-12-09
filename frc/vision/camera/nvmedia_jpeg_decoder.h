@@ -21,7 +21,7 @@ namespace frc::vision {
 // the CPU, and the Y plane is copied out (0.1 ms for 1280x800).  The CPU
 // sleeps in the kernel while the engine works.  There is no CPU fallback:
 // construction dies if the engine is unusable, and a frame the engine cannot
-// decode entirely in hardware fails.
+// decode entirely in hardware fails.  DecodeToI420 copies out the chroma too.
 //
 // Usage (per camera stream):
 //   NvMediaJpegDecoder decoder(/*engine=*/1);
@@ -58,9 +58,26 @@ class NvMediaJpegDecoder {
                                                     uint8_t *gray_out,
                                                     size_t max_out_size);
 
+  // Like DecodeToGray, but copies out the whole image as I420, which is
+  // ImageFormat::YUV420.  That is the Y plane, then the U plane, then the V
+  // plane.  U and V each have (width + 1) / 2 columns and (height + 1) / 2
+  // rows.  |max_out_size| has to be at least I420Size().
+  [[nodiscard]] aos::Result<ImageSize> DecodeToI420(const uint8_t *jpeg_data,
+                                                    size_t jpeg_size,
+                                                    uint8_t *i420_out,
+                                                    size_t max_out_size);
+
+  // Returns the size of a |width| x |height| I420 image, in bytes.
+  static size_t I420Size(uint32_t width, uint32_t height);
+
   int engine() const { return engine_; }
 
  private:
+  // Decodes into the stream's surface.  Returns an error if the output, which
+  // is I420 if |color| and gray otherwise, won't fit in |max_out_size| bytes.
+  aos::Result<ImageSize> Decode(const uint8_t *jpeg_data, size_t jpeg_size,
+                                size_t max_out_size, bool color);
+
   struct Modules;
   // The decoder, its output surface and its fence, for one image size.
   class Stream;
