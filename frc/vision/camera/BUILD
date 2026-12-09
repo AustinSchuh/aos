@@ -389,6 +389,8 @@ cc_binary(
         ":v4l2_reader",
         "//aos:init",
         "//aos/events:shm_event_loop",
+        "//aos/logging",
         "//frc/constants:constants_sender_lib",
+        "@com_google_absl//absl/log:absl_log",
     ],
 )

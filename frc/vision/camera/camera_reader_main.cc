@@ -1,8 +1,10 @@
 #include "absl/flags/flag.h"
 #include "absl/log/absl_check.h"
+#include "absl/log/absl_log.h"
 
 #include "aos/events/shm_event_loop.h"
 #include "aos/init.h"
+#include "aos/logging/logging.h"
 #include "frc/constants/constants_sender_lib.h"
 #include "frc/vision/camera/v4l2_reader.h"
 #include "frc/vision/camera_constants_generated.h"
@@ -43,6 +45,7 @@ void CameraReaderMain() {
   // If the exposure flag is set to override the constants, use it.
   const int32_t exposure_flag = absl::GetFlag(FLAGS_exposure);
   if (exposure_flag >= 0) {
+    last_exposure = exposure_flag;
     if (exposure_flag > 0) {
       ABSL_LOG(INFO)
           << "Setting camera to Manual Exposure mode with exposure = "
@@ -59,7 +62,16 @@ void CameraReaderMain() {
                                         const CameraStreamSettings &settings) {
     if (settings.has_exposure_100us() &&
         settings.exposure_100us() != last_exposure) {
-      v4l2_reader.SetExposure(settings.exposure_100us());
+      // 0 means auto exposure, like it does in the constants.
+      if (settings.exposure_100us() == 0) {
+        // AOS_LOG doesn't allocate, unlike ABSL_LOG.  This can be realtime.
+        AOS_LOG(INFO, "Switching to auto exposure\n");
+        v4l2_reader.UseAutoExposure();
+      } else {
+        AOS_LOG(INFO, "Setting exposure to %.1f ms\n",
+                settings.exposure_100us() / 10.0);
+        v4l2_reader.SetExposure(settings.exposure_100us());
+      }
       last_exposure = settings.exposure_100us();
     }
 
