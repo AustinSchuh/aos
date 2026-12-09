@@ -2,25 +2,29 @@
 //! shows the pose that the localizer gets, so a wrong pose is easy to see.
 //!
 //! The detector's poses are in the frame of an undistorted camera, but the box is drawn on the raw
-//! image.  So each point is projected with the camera's intrinsics, and then distorted with
-//! OpenCV's model.  ReDistort in frc/orin/distortion.h does the same.  Distortion bends straight
-//! lines, so each edge of the box is split into short segments that follow the curve.
+//! image.  So each point is projected with the camera's intrinsics, and then distorted with the
+//! calibration's model.  That is either OpenCV's or Kannala-Brandt's.  ReDistort in
+//! frc/orin/distortion.h does the same.  Distortion bends straight lines, so each edge of the box
+//! is split into short segments that follow the curve.
 
 use camera_constants_rust_fbs::frc::vision as constants;
+use camera_constants_rust_fbs::frc::vision::calibration::DistortionModel;
 use target_map_rust_fbs::frc::vision as target_map;
 
 use crate::overlay::{Lines, Overlay, Rgba};
 
-/// A camera's intrinsics and its distortion with OpenCV's model, from its calibration.
+/// A camera's intrinsics and distortion, from its calibration.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Intrinsics {
     pub fx: f64,
     pub fy: f64,
     pub cx: f64,
     pub cy: f64,
-    /// The distortion coefficients k1, k2, p1, p2, k3, k4, k5 and k6, for the model with 5 or 8
-    /// parameters.  The missing ones are 0.
+    /// The distortion coefficients.  For OpenCV's model with 5 or 8 parameters, these are k1, k2,
+    /// p1, p2, k3, k4, k5 and k6.  For Kannala-Brandt's, they are k1 to k4.  The unused ones are 0.
     pub dist: [f64; 8],
+    /// Which model `dist` is for.
+    pub model: DistortionModel,
 }
 
 impl Intrinsics {
@@ -48,6 +52,7 @@ impl Intrinsics {
             fy: k.get(4) as f64,
             cy: k.get(5) as f64,
             dist,
+            model: calibration.distortion_model(),
         })
     }
 
@@ -60,13 +65,44 @@ impl Intrinsics {
             return None;
         }
         let (x, y) = (p[0] / p[2], p[1] / p[2]);
-        let [k1, k2, p1, p2, k3, k4, k5, k6] = self.dist;
-        let r2 = x * x + y * y;
-        let radial =
-            (1.0 + r2 * (k1 + r2 * (k2 + r2 * k3))) / (1.0 + r2 * (k4 + r2 * (k5 + r2 * k6)));
-        let xd = x * radial + 2.0 * p1 * x * y + p2 * (r2 + 2.0 * x * x);
-        let yd = y * radial + p1 * (r2 + 2.0 * y * y) + 2.0 * p2 * x * y;
-        Some((self.fx * xd + self.cx, self.fy * yd + self.cy))
+        match self.model {
+            DistortionModel::KANNALA_BRANDT => {
+                // Kannala-Brandt's model distorts the angle from the camera's axis:
+                //
+                //   r = |(x, y)|, theta = atan(r)
+                //   theta' = theta (1 + k1 theta^2 + k2 theta^4 + k3 theta^6 + k4 theta^8)
+                //   (x', y') = (x, y) theta' / r
+                //
+                // On the axis, theta' / r approaches 1.
+                let [k1, k2, k3, k4, ..] = self.dist;
+                let r = (x * x + y * y).sqrt();
+                let scale = if r < 1e-12 {
+                    1.0
+                } else {
+                    let theta = r.atan();
+                    let t2 = theta * theta;
+                    theta * (1.0 + t2 * (k1 + t2 * (k2 + t2 * (k3 + t2 * k4)))) / r
+                };
+                Some((self.fx * x * scale + self.cx, self.fy * y * scale + self.cy))
+            }
+            DistortionModel::OPENCV | DistortionModel::OPENCV_RATIONAL => {
+                // OpenCV's model has a radial part and a tangential part:
+                //
+                //   r^2 = x^2 + y^2
+                //   radial = (1 + k1 r^2 + k2 r^4 + k3 r^6) / (1 + k4 r^2 + k5 r^4 + k6 r^6)
+                //   x' = x radial + 2 p1 x y + p2 (r^2 + 2 x^2)
+                //   y' = y radial + p1 (r^2 + 2 y^2) + 2 p2 x y
+                let [k1, k2, p1, p2, k3, k4, k5, k6] = self.dist;
+                let r2 = x * x + y * y;
+                let radial = (1.0 + r2 * (k1 + r2 * (k2 + r2 * k3)))
+                    / (1.0 + r2 * (k4 + r2 * (k5 + r2 * k6)));
+                let xd = x * radial + 2.0 * p1 * x * y + p2 * (r2 + 2.0 * x * x);
+                let yd = y * radial + p1 * (r2 + 2.0 * y * y) + 2.0 * p2 * x * y;
+                Some((self.fx * xd + self.cx, self.fy * yd + self.cy))
+            }
+            // A model from newer code than this.
+            _ => None,
+        }
     }
 }
 
@@ -256,6 +292,7 @@ mod tests {
         cx: 800.0,
         cy: 650.0,
         dist: [0.0; 8],
+        model: DistortionModel::OPENCV,
     };
 
     /// Makes a TargetMap of tags, each with a position and a quaternion in w, x, y, z order.
@@ -406,6 +443,20 @@ mod tests {
     }
 
     #[test]
+    fn kannala_brandt_projects_by_the_angle() {
+        // Without coefficients, the distorted radius is the angle.  So a point 45 degrees off the
+        // axis is pi / 4 focal lengths from the center, instead of 1.
+        let mut lens = CAMERA.clone();
+        lens.model = DistortionModel::KANNALA_BRANDT;
+        let (u, v) = lens.project([1.0, 0.0, 1.0]).unwrap();
+        assert!((u - (800.0 + 1000.0 * std::f64::consts::FRAC_PI_4)).abs() < 1e-9);
+        assert!((v - 650.0).abs() < 1e-9);
+        // A positive k1 moves it farther out.
+        lens.dist[0] = 0.1;
+        assert!(lens.project([1.0, 0.0, 1.0]).unwrap().0 > u);
+    }
+
+    #[test]
     fn nearer_edges_are_drawn_over_farther_ones() {
         // There are two tags.  The second is nearer.  It is also tilted, so its edges are at
         // different depths.
@@ -458,11 +509,36 @@ mod tests {
     }
 
     fn camera_constants(calibrations: &[(&str, i32, [f32; 9], &[f32])]) -> Vec<u8> {
+        camera_constants_with_model(
+            &calibrations
+                .iter()
+                .map(|&(node, camera, k, dist)| {
+                    (
+                        node,
+                        camera,
+                        k,
+                        dist,
+                        constants::calibration::DistortionModel::OPENCV,
+                    )
+                })
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    fn camera_constants_with_model(
+        calibrations: &[(
+            &str,
+            i32,
+            [f32; 9],
+            &[f32],
+            constants::calibration::DistortionModel,
+        )],
+    ) -> Vec<u8> {
         use constants::calibration as cal;
         let mut fbb = FlatBufferBuilder::new();
         let calibrations: Vec<_> = calibrations
             .iter()
-            .map(|&(node, camera, k, dist)| {
+            .map(|&(node, camera, k, dist, model)| {
                 let node_name = fbb.create_string(node);
                 let intrinsics = fbb.create_vector(&k);
                 let dist_coeffs = fbb.create_vector(dist);
@@ -473,6 +549,7 @@ mod tests {
                         camera_number: camera,
                         intrinsics: Some(intrinsics),
                         dist_coeffs: Some(dist_coeffs),
+                        distortion_model: model,
                         ..Default::default()
                     },
                 )
@@ -507,5 +584,20 @@ mod tests {
         assert_eq!(Intrinsics::find(&data, "imu", 0).unwrap().fx, 1200.0);
         assert_eq!(Intrinsics::find(&data, "orin", 2), None);
         assert_eq!(Intrinsics::find(&[], "orin", 0), None);
+        assert_eq!(zero.model, DistortionModel::OPENCV);
+
+        let fisheye = camera_constants_with_model(&[(
+            "orin",
+            0,
+            k(650.0),
+            &[0.025, 0.001, 0.004, -0.002],
+            constants::calibration::DistortionModel::KANNALA_BRANDT,
+        )]);
+        let lens = Intrinsics::find(&fisheye, "orin", 0).unwrap();
+        assert_eq!(lens.model, DistortionModel::KANNALA_BRANDT);
+        assert_eq!(
+            lens.dist[..4],
+            [0.025f32, 0.001, 0.004, -0.002].map(f64::from)
+        );
     }
 }
