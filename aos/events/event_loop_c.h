@@ -90,6 +90,9 @@ typedef void (*aos_watcher_callback_t)(const aos_context_t *context,
 typedef void (*aos_no_arg_watcher_callback_t)(const aos_context_t *context,
                                               void *user_data);
 typedef void (*aos_timer_callback_t)(void *user_data);
+// Gets the `size` bytes at `data`, which are only valid during the call.
+typedef void (*aos_bytes_callback_t)(const char *data, size_t size,
+                                     void *user_data);
 typedef void (*aos_on_run_callback_t)(void *user_data);
 typedef void (*aos_on_startup_callback_t)(void *user_data);
 typedef void (*aos_before_run_callback_t)(aos_event_loop_t *event_loop,
@@ -338,6 +341,28 @@ const char *aos_configuration_channel_name(const aos_channel_t *channel);
 // Returns the number of messages in the channel's queue.
 size_t aos_configuration_queue_size(const aos_configuration_t *config,
                                     const aos_channel_t *channel);
+
+// Converts a message on `channel` to single line JSON, and calls `callback`
+// with it.  The message is the `size` bytes at `data`.  The contents of vectors
+// longer than `max_vector_size` are left out.
+//
+// Returns false, and doesn't call `callback`, if the channel has no schema, or
+// if the message doesn't verify against it.
+bool aos_configuration_channel_message_to_json(const aos_channel_t *channel,
+                                               const void *data, size_t size,
+                                               size_t max_vector_size,
+                                               aos_bytes_callback_t callback,
+                                               void *user_data);
+// Converts JSON to a message on `channel`, and calls `callback` with it.  The
+// JSON is the `json_size` bytes at `json`.
+//
+// Returns false, and doesn't call `callback`, if the channel has no schema, or
+// if the JSON doesn't parse as the channel's type.
+bool aos_configuration_channel_json_to_message(const aos_channel_t *channel,
+                                               const char *json,
+                                               size_t json_size,
+                                               aos_bytes_callback_t callback,
+                                               void *user_data);
 
 // All aos_simulated_event_loop_* functions may move to a different file, once
 // we decide on a path for scalable shared libraries.

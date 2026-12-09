@@ -9,6 +9,7 @@
 #include "absl/log/absl_log.h"
 #include "absl/log/die_if_null.h"
 #include "flatbuffers/buffer.h"
+#include "flatbuffers/reflection.h"
 
 #include "aos/configuration.h"
 #include "aos/configuration_generated.h"
@@ -19,6 +20,7 @@
 #include "aos/events/shm_event_loop.h"
 #include "aos/events/simulated_event_loop.h"
 #include "aos/init.h"
+#include "aos/json_to_flatbuffer.h"
 
 namespace {
 
@@ -640,6 +642,52 @@ size_t aos_configuration_queue_size(const aos_configuration_t *config,
   return aos::configuration::QueueSize(
       reinterpret_cast<const aos::Configuration *>(ABSL_DIE_IF_NULL(config)),
       reinterpret_cast<const aos::Channel *>(ABSL_DIE_IF_NULL(channel)));
+}
+
+bool aos_configuration_channel_message_to_json(const aos_channel_t *channel,
+                                               const void *data, size_t size,
+                                               size_t max_vector_size,
+                                               aos_bytes_callback_t callback,
+                                               void *user_data) {
+  const aos::Channel *c =
+      reinterpret_cast<const aos::Channel *>(ABSL_DIE_IF_NULL(channel));
+  ABSL_CHECK(callback != nullptr);
+  if (!c->has_schema() || c->schema()->root_table() == nullptr ||
+      data == nullptr) {
+    return false;
+  }
+  const uint8_t *bytes = static_cast<const uint8_t *>(data);
+  if (!flatbuffers::Verify(*c->schema(), *c->schema()->root_table(), bytes,
+                           size)) {
+    return false;
+  }
+  const std::string json = aos::FlatbufferToJson(
+      c->schema(), bytes,
+      {.multi_line = false, .max_vector_size = max_vector_size});
+  callback(json.data(), json.size(), user_data);
+  return true;
+}
+
+bool aos_configuration_channel_json_to_message(const aos_channel_t *channel,
+                                               const char *json,
+                                               size_t json_size,
+                                               aos_bytes_callback_t callback,
+                                               void *user_data) {
+  const aos::Channel *c =
+      reinterpret_cast<const aos::Channel *>(ABSL_DIE_IF_NULL(channel));
+  ABSL_CHECK(callback != nullptr);
+  if (!c->has_schema() || c->schema()->root_table() == nullptr ||
+      json == nullptr) {
+    return false;
+  }
+  const flatbuffers::DetachedBuffer message = aos::JsonToFlatbuffer(
+      std::string_view(json, json_size), aos::FlatbufferType(c->schema()));
+  if (message.size() == 0) {
+    return false;
+  }
+  callback(reinterpret_cast<const char *>(message.data()), message.size(),
+           user_data);
+  return true;
 }
 
 bool aos_configuration_node_has_name(const aos_node_t *node) {
