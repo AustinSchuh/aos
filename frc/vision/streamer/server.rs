@@ -1,5 +1,6 @@
 //! The server part of camera_streamer.  It takes the cameras' images from AOS.  For each viewer, it
 //! serves a signalling websocket and sends the video over WebRTC.  On the robot, main.rs runs this.
+//! `camera_streamer_add_to_simulation_with_flags` runs it in a simulation.
 
 use std::cell::RefCell;
 use std::net::TcpListener as StdTcpListener;
@@ -16,13 +17,14 @@ use anyhow::Context;
 use aos_events_event_loop_runtime::{
     CallbackDeliveryStrategy, EventLoopRuntime, RawWatcher, Timer,
 };
+use aos_flatbuffers::Flatbuffer;
 use clap::Parser;
 use futures::{future::LocalBoxFuture, never::Never, stream::FuturesUnordered, SinkExt, StreamExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::tungstenite::Message;
 use vision_rust_fbs::frc::vision;
 
-/// camera_streamer's flags: its command line.
+/// camera_streamer's flags: its command line, and what a simulation starts it with.
 #[derive(Parser, Debug)]
 #[command(name = "camera_streamer")]
 pub struct Flags {
@@ -348,4 +350,93 @@ pub fn serve<'a>(
         never
     };
     Ok(serve)
+}
+
+/// Adds camera_streamer to a simulation that a C++ program set up with
+/// `aos/events/tokio_simulation.h`.  It serves signalling on 127.0.0.1, on the port from `--port`.
+///
+/// `argv` is camera_streamer's command line, with `argc` arguments.  The first is the program's
+/// name.  `config` is the simulation's configuration, as a flatbuffer of `config_size` bytes.  It
+/// is used instead of `--config`.
+///
+/// Returns false if camera_streamer can't start, and logs why.
+///
+/// # Safety
+///
+/// `simulation` must be a live `aos_tokio_simulation_t` that hasn't run yet, and `event_loop` must
+/// be one of its event loops.  `config` must point to `config_size` bytes, and `argv` to `argc` C
+/// strings.
+#[no_mangle]
+pub unsafe extern "C" fn camera_streamer_add_to_simulation_with_flags(
+    simulation: *mut aos_events_tokio::Simulation,
+    event_loop: *mut aos_events_event_loop_c::aos_event_loop_t,
+    config: *const u8,
+    config_size: usize,
+    argc: std::os::raw::c_int,
+    argv: *const *const std::os::raw::c_char,
+) -> bool {
+    // Set up logging the way aos/init.rs does for a separate process, unless the simulation already
+    // has a logger.
+    let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
+        .try_init();
+    // SAFETY: The caller guarantees that `config` points to `config_size` bytes.
+    let bytes = unsafe { std::slice::from_raw_parts(config, config_size) }.to_vec();
+    // This is never freed, because the server's tasks use it until the process exits.
+    let config: &'static _ = match aos_flatbuffers::NonSizePrefixedFlatbuffer::<
+        aos_configuration_fbs::aos::Configuration<'static>,
+        Vec<u8>,
+    >::new(bytes)
+    {
+        Ok(config) => Box::leak(Box::new(config)),
+        Err(error) => {
+            log::error!("camera_streamer: the configuration isn't one: {error}");
+            return false;
+        }
+    };
+    let mut args = Vec::new();
+    for i in 0..argc.max(0) as usize {
+        // SAFETY: The caller guarantees that `argv` points to `argc` C strings.
+        match unsafe { std::ffi::CStr::from_ptr(*argv.add(i)) }.to_str() {
+            Ok(arg) => args.push(arg.to_string()),
+            Err(_) => {
+                log::error!("camera_streamer: argument {i} isn't UTF-8");
+                return false;
+            }
+        }
+    }
+    let flags = match Flags::try_parse_from(&args) {
+        Ok(flags) => flags,
+        Err(error) => {
+            log::error!("camera_streamer: {error}");
+            return false;
+        }
+    };
+    if let Err(error) = gstreamer::init() {
+        log::error!("camera_streamer: GStreamer won't start: {error}");
+        return false;
+    }
+    let listener = match StdTcpListener::bind(("127.0.0.1", flags.port)) {
+        Ok(listener) => listener,
+        Err(error) => {
+            log::error!("camera_streamer: can't listen on {}: {error}", flags.port);
+            return false;
+        }
+    };
+    // SAFETY: The caller guarantees that `simulation` is live.
+    let simulation = unsafe { &mut *simulation };
+    let mut started = false;
+    // SAFETY: The caller guarantees that `event_loop` belongs to `simulation`, which hasn't run
+    // yet.
+    unsafe {
+        simulation.add_application(event_loop, |aos| {
+            match serve(aos, config.message(), flags, listener) {
+                Ok(server) => {
+                    aos.spawn(server);
+                    started = true;
+                }
+                Err(error) => log::error!("camera_streamer: {error:#}"),
+            }
+        })
+    };
+    started
 }
