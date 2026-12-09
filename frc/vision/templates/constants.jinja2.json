@@ -79,6 +79,30 @@
         ],
         "default_camera_stream_settings": {% include 'frc/vision/constants/camera_settings_1868-bot1.json' %}
       }
+    },
+    {
+      "team": 1868,
+      /* orin-1868-1, with a KAYETON AR0234 on camera 0 (/dev/videoa).  Its
+         settings are the ones tuned in the garage with an AICO ACOF10118
+         lens; see frc/vision/camera/kayeton_tuning.md. */
+      "robot_name": "kayeton",
+      "data": {
+        /* Camera 0 is the KAYETON with the ACOF10118, calibrated at
+           1920x1200; its fixed_extrinsics are still supernova's camera 0's,
+           until it's mounted and measured.  Cameras 1 and 2 are stand-ins
+           until they are calibrated: supernova's glued calibrations, from the
+           software repo's 2026/vision/constants, for their fixed_extrinsics,
+           which the localizer needs.  Camera 3 is a placeholder for a camera
+           which isn't there: camera 0's lens, where supernova's camera 3
+           is. */
+        "calibration": [
+          {% include 'frc/vision/constants/calibration_orin-1868-0_cam-26-00_2026-12-07_11-57-13.json' %},
+          {% include 'frc/vision/constants/supernova_calibration_orin-1868-1_cam-26-05_02-21-26.json' %},
+          {% include 'frc/vision/constants/supernova_calibration_orin-1868-2_cam-26-16_01-31-26.json' %},
+          {% include 'frc/vision/constants/calibration_orin-1868-3-fake.json' %}
+        ],
+        "default_camera_stream_settings": {% include 'frc/vision/constants/camera_settings_1868-kayeton.json' %}
+      }
     }
   ]
 }
