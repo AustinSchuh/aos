@@ -67,6 +67,21 @@ table CameraCalibration {
   // Intrinsics for the camera.
   //
   // This is the standard OpenCV intrinsics matrix in row major order (3x3).
+  //
+  // Places in an image, cx and cy too, are measured in pixels from the upper left
+  // corner of its first pixel.  That pixel covers 0 to 1, so its middle is at
+  // (0.5, 0.5).
+  //
+  // The other common convention has (0, 0) at the middle of the first pixel.
+  // Corners found in one, used with a calibration in the other, are half a pixel
+  // off, which turns every tag's pose by half a pixel's angle.  The reprojection
+  // error can't show it: a solve moves cx and cy to make up for it.
+  //
+  // Everything in our code uses this one: the AprilTag detector (and the AprilTag
+  // library), CornerMatcher, DetectCharuco, charuco_lib and YOLO's boxes.  Whatever
+  // finds places in an image and doesn't, has to shift them where they're found,
+  // and say so there.  OpenCV mostly doesn't: see "Where a Pixel Is" in
+  // frc/vision/README.md.
   intrinsics:[float] (id: 2);
 
   // Fixed extrinsics for the camera. This transforms from camera coordinates to

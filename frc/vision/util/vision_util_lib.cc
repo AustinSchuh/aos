@@ -1,5 +1,6 @@
 #include "frc/vision/util/vision_util_lib.h"
 
+#include <algorithm>
 #include <numeric>
 
 #include "absl/log/absl_check.h"
@@ -47,6 +48,159 @@ cv::Mat CameraDistCoeffs(
                            camera_calibration->dist_coeffs()->data())));
   ABSL_CHECK_EQ(result.total(), camera_calibration->dist_coeffs()->size());
   return result;
+}
+
+CameraLens CameraLens::FromCalibration(
+    const frc::vision::calibration::CameraCalibration *camera_calibration) {
+  CameraLens lens;
+  CameraIntrinsics(camera_calibration).convertTo(lens.camera_matrix, CV_64F);
+  CameraDistCoeffs(camera_calibration).convertTo(lens.dist_coeffs, CV_64F);
+  lens.distortion_model = camera_calibration->distortion_model();
+  return lens;
+}
+
+namespace {
+
+// Whether `points` are all on one line, or in one place.
+bool OnALine(const std::vector<cv::Point3f> &points) {
+  cv::Point3f along(0, 0, 0);
+  for (const cv::Point3f &p : points) {
+    if (cv::norm(p - points[0]) > cv::norm(along)) along = p - points[0];
+  }
+  const double length = cv::norm(along);
+  return std::all_of(points.begin(), points.end(), [&](const cv::Point3f &p) {
+    // The distance from the line, times its length.
+    return cv::norm((p - points[0]).cross(along)) <= 1e-5 * length * length;
+  });
+}
+
+// A pinhole camera's view: where it has the points, and its distortion.
+struct PinholeView {
+  std::vector<cv::Point2f> points;
+  cv::Mat dist_coeffs;
+};
+
+// `points` in `lens`'s image as OpenCV's functions which know only its own
+// models can take them, with the same camera matrix.
+PinholeView AsPinhole(const CameraLens &lens,
+                      const std::vector<cv::Point2f> &points) {
+  switch (lens.distortion_model) {
+    case calibration::DistortionModel::KANNALA_BRANDT:
+      return {.points = lens.Undistort(points), .dist_coeffs = cv::Mat()};
+    case calibration::DistortionModel::OPENCV:
+      return {.points = points, .dist_coeffs = lens.dist_coeffs};
+  }
+  ABSL_LOG(FATAL) << "Unknown distortion model "
+                  << static_cast<int>(lens.distortion_model);
+}
+
+}  // namespace
+
+std::vector<cv::Point2f> CameraLens::Undistort(
+    const std::vector<cv::Point2f> &points) const {
+  std::vector<cv::Point2f> undistorted;
+  if (points.empty()) {
+    return undistorted;
+  }
+  switch (distortion_model) {
+    case calibration::DistortionModel::KANNALA_BRANDT:
+      cv::fisheye::undistortPoints(points, undistorted, camera_matrix,
+                                   dist_coeffs, cv::noArray(), camera_matrix);
+      return undistorted;
+    case calibration::DistortionModel::OPENCV:
+      cv::undistortPoints(points, undistorted, camera_matrix, dist_coeffs,
+                          cv::noArray(), camera_matrix);
+      return undistorted;
+  }
+  ABSL_LOG(FATAL) << "Unknown distortion model "
+                  << static_cast<int>(distortion_model);
+}
+
+std::vector<cv::Point2f> CameraLens::Project(
+    const std::vector<cv::Point3f> &object, const cv::Vec3d &rvec,
+    const cv::Vec3d &tvec) const {
+  std::vector<cv::Point2f> projected;
+  if (object.empty()) {
+    return projected;
+  }
+  switch (distortion_model) {
+    case calibration::DistortionModel::KANNALA_BRANDT:
+      cv::fisheye::projectPoints(object, projected, rvec, tvec, camera_matrix,
+                                 dist_coeffs);
+      return projected;
+    case calibration::DistortionModel::OPENCV:
+      cv::projectPoints(object, rvec, tvec, camera_matrix, dist_coeffs,
+                        projected);
+      return projected;
+  }
+  ABSL_LOG(FATAL) << "Unknown distortion model "
+                  << static_cast<int>(distortion_model);
+}
+
+bool CameraLens::SolvePnP(const std::vector<cv::Point3f> &object,
+                          const std::vector<cv::Point2f> &image,
+                          cv::Vec3d &rvec, cv::Vec3d &tvec, int flags,
+                          bool refine) const {
+  if (object.size() < 4 || OnALine(object)) {
+    return false;
+  }
+  const PinholeView view = AsPinhole(*this, image);
+  if (!cv::solvePnP(object, view.points, camera_matrix, view.dist_coeffs, rvec,
+                    tvec, false, flags)) {
+    return false;
+  }
+  if (refine) {
+    const auto error = [&](const cv::Vec3d &r, const cv::Vec3d &t) {
+      const std::vector<cv::Point2f> projected = Project(object, r, t);
+      double sum = 0;
+      for (size_t i = 0; i < projected.size(); ++i) {
+        const cv::Point2f d = image[i] - projected[i];
+        sum += d.dot(d);
+      }
+      return sum;
+    };
+    cv::Vec3d refined_rvec = rvec, refined_tvec = tvec;
+    cv::solvePnPRefineLM(object, view.points, camera_matrix, view.dist_coeffs,
+                         refined_rvec, refined_tvec);
+    if (refined_tvec[2] > 0 &&
+        error(refined_rvec, refined_tvec) < error(rvec, tvec)) {
+      rvec = refined_rvec;
+      tvec = refined_tvec;
+    }
+  }
+  return true;
+}
+
+cv::Mat CameraLens::UndistortImage(const cv::Mat &image) const {
+  // From the first pixel's middle, as OpenCV reads images.
+  cv::Mat from_middle;
+  camera_matrix.convertTo(from_middle, CV_64F);
+  from_middle.at<double>(0, 2) -= 0.5;
+  from_middle.at<double>(1, 2) -= 0.5;
+  cv::Mat undistorted;
+  switch (distortion_model) {
+    case calibration::DistortionModel::KANNALA_BRANDT:
+      cv::fisheye::undistortImage(image, undistorted, from_middle, dist_coeffs,
+                                  from_middle);
+      return undistorted;
+    case calibration::DistortionModel::OPENCV:
+      cv::undistort(image, undistorted, from_middle, dist_coeffs);
+      return undistorted;
+  }
+  ABSL_LOG(FATAL) << "Unknown distortion model "
+                  << static_cast<int>(distortion_model);
+}
+
+void CameraLens::DrawAxes(const cv::Vec3d &rvec, const cv::Vec3d &tvec,
+                          double length, cv::Mat *image) const {
+  const float l = length;
+  std::vector<cv::Point2f> ends =
+      Project({{0, 0, 0}, {l, 0, 0}, {0, l, 0}, {0, 0, l}}, rvec, tvec);
+  // From the first pixel's middle, as OpenCV draws.
+  for (cv::Point2f &p : ends) p -= cv::Point2f(0.5f, 0.5f);
+  cv::line(*image, ends[0], ends[1], cv::Scalar(0, 0, 255), 3);
+  cv::line(*image, ends[0], ends[2], cv::Scalar(0, 255, 0), 3);
+  cv::line(*image, ends[0], ends[3], cv::Scalar(255, 0, 0), 3);
 }
 
 std::optional<uint16_t> CameraNumberFromChannel(std::string camera_channel) {

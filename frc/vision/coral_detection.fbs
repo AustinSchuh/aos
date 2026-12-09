@@ -11,7 +11,8 @@ table BoundingBox {
   confidence:float (id: 1);
 
   // Location of upper left corner in pixels.
-  // 0, 0 is the upper left corner, x is horizontal.
+  // 0, 0 is the upper left corner of the image's first pixel (see intrinsics in
+  // calibration.fbs), x is horizontal.
   x0:float (id: 2);
   y0:float (id: 3);
 

@@ -14,6 +14,8 @@
 // calibration with the same code.
 namespace frc::apriltag {
 
+// In pixels from the upper left corner of the image's first pixel, as tags'
+// corners are found: see intrinsics in frc/vision/calibration.fbs.
 struct CameraMatrix {
   double fx;
   double cx;

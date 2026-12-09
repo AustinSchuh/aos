@@ -83,7 +83,8 @@ CameraCalibration::CameraCalibration(
                                  calibration->dist_coeffs()->data())));
         ABSL_CHECK_EQ(result.total(), calibration->dist_coeffs()->size());
         return result;
-      }()) {}
+      }()),
+      lens_(CameraLens::FromCalibration(calibration)) {}
 
 CameraImageCallback::CameraImageCallback(
     aos::EventLoop *event_loop, std::string_view channel,
@@ -351,6 +352,29 @@ void CharucoExtractor::SetupTargetData() {
   }
 }
 
+namespace {
+
+// Adds the pose of each square target, `side` across, from its corners.  A
+// target's frame is as OpenCV's estimatePoseSingleMarkers has it: at its
+// middle, x right, y up and z out of it.
+void SolveSquares(const CameraLens &lens,
+                  const std::vector<std::vector<cv::Point2f>> &squares,
+                  double side, std::vector<cv::Vec3d> *rvecs,
+                  std::vector<cv::Vec3d> *tvecs) {
+  const float half = side / 2;
+  const std::vector<cv::Point3f> object = {
+      {-half, half, 0}, {half, half, 0}, {half, -half, 0}, {-half, -half, 0}};
+  for (const std::vector<cv::Point2f> &corners : squares) {
+    // One which can't be solved still needs its place, to match the ids.
+    cv::Vec3d rvec, tvec;
+    lens.SolvePnP(object, corners, rvec, tvec);
+    rvecs->push_back(rvec);
+    tvecs->push_back(tvec);
+  }
+}
+
+}  // namespace
+
 void CharucoExtractor::DrawTargetPoses(cv::Mat rgb_image,
                                        std::vector<cv::Vec3d> rvecs,
                                        std::vector<cv::Vec3d> tvecs) {
@@ -387,16 +411,8 @@ void CharucoExtractor::DrawTargetPoses(cv::Mat rgb_image,
       ABSL_LOG(INFO) << "Skipping, due to z value too small: " << result.z();
     } else if (absl::GetFlag(FLAGS_draw_axes) == true) {
       result /= result.z();
-      if (target_type_ == TargetType::kCharuco ||
-          target_type_ == TargetType::kAprilTag) {
-        cv::drawFrameAxes(rgb_image, calibration_.CameraIntrinsics(),
-                          calibration_.CameraDistCoeffs(), rvecs[i], tvecs[i],
-                          square_length_);
-      } else {
-        cv::drawFrameAxes(rgb_image, calibration_.CameraIntrinsics(),
-                          calibration_.CameraDistCoeffs(), rvecs[i], tvecs[i],
-                          square_length_);
-      }
+      calibration_.Lens().DrawAxes(rvecs[i], tvecs[i], square_length_,
+                                   &rgb_image);
     }
     std::stringstream ss;
     ss << "tvec[" << i << "] = " << tvecs[i];
@@ -546,13 +562,24 @@ void CharucoExtractor::ProcessImage(
 
         std::vector<cv::Point2f> charuco_corners_with_calibration;
         std::vector<int> charuco_ids_with_calibration;
-
-        // This call uses a previous intrinsic calibration to get more
-        // accurate marker locations, for a better pose estimate
-        cv::aruco::interpolateCornersCharuco(
-            marker_corners, marker_ids, rgb_image, board_,
-            charuco_corners_with_calibration, charuco_ids_with_calibration,
-            calibration_.CameraIntrinsics(), calibration_.CameraDistCoeffs());
+        const CameraLens &lens = calibration_.Lens();
+        switch (lens.distortion_model) {
+          case calibration::DistortionModel::KANNALA_BRANDT:
+            // OpenCV finds corners with a calibration only in its own models:
+            // use those it found without one.
+            charuco_corners_with_calibration = charuco_corners;
+            charuco_ids_with_calibration = charuco_ids;
+            break;
+          case calibration::DistortionModel::OPENCV:
+            // This call uses a previous intrinsic calibration to get more
+            // accurate marker locations, for a better pose estimate
+            cv::aruco::interpolateCornersCharuco(
+                marker_corners, marker_ids, rgb_image, board_,
+                charuco_corners_with_calibration, charuco_ids_with_calibration,
+                calibration_.CameraIntrinsics(),
+                calibration_.CameraDistCoeffs());
+            break;
+        }
 
         if (charuco_ids.size() >= absl::GetFlag(FLAGS_min_charucos)) {
           if (absl::GetFlag(FLAGS_draw_axes)) {
@@ -561,10 +588,19 @@ void CharucoExtractor::ProcessImage(
           }
 
           cv::Vec3d rvec, tvec;
-          valid = cv::aruco::estimatePoseCharucoBoard(
-              charuco_corners_with_calibration, charuco_ids_with_calibration,
-              board_, calibration_.CameraIntrinsics(),
-              calibration_.CameraDistCoeffs(), rvec, tvec);
+#if CV_VERSION_MINOR >= 9
+          const std::vector<cv::Point3f> board_corners =
+              board_->getChessboardCorners();
+#else
+          const std::vector<cv::Point3f> &board_corners =
+              board_->chessboardCorners;
+#endif
+          std::vector<cv::Point3f> object;
+          for (const int id : charuco_ids_with_calibration) {
+            object.push_back(board_corners[id]);
+          }
+          valid = lens.SolvePnP(object, charuco_corners_with_calibration, rvec,
+                                tvec);
 
           // if charuco pose is valid, return pose, with ids and corners
           if (valid) {
@@ -600,9 +636,8 @@ void CharucoExtractor::ProcessImage(
       // estimate pose for arucos doesn't return valid, so marking true
       valid = true;
       std::vector<cv::Vec3d> rvecs, tvecs;
-      cv::aruco::estimatePoseSingleMarkers(
-          marker_corners, square_length_, calibration_.CameraIntrinsics(),
-          calibration_.CameraDistCoeffs(), rvecs, tvecs);
+      SolveSquares(calibration_.Lens(), marker_corners, square_length_, &rvecs,
+                   &tvecs);
       DrawTargetPoses(rgb_image, rvecs, tvecs);
       PackPoseResults(rvecs, tvecs, &rvecs_eigen, &tvecs_eigen);
 
@@ -644,9 +679,8 @@ void CharucoExtractor::ProcessImage(
           // true
           valid = true;
           std::vector<cv::Vec3d> rvecs, tvecs;
-          cv::aruco::estimatePoseSingleMarkers(
-              diamond_corners, square_length_, calibration_.CameraIntrinsics(),
-              calibration_.CameraDistCoeffs(), rvecs, tvecs);
+          SolveSquares(calibration_.Lens(), diamond_corners, square_length_,
+                       &rvecs, &tvecs);
 
           DrawTargetPoses(rgb_image, rvecs, tvecs);
           PackPoseResults(rvecs, tvecs, &rvecs_eigen, &tvecs_eigen);

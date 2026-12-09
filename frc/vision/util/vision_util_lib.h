@@ -2,10 +2,12 @@
 #define FRC_VISION_UTIL_VISION_UTIL_LIB_H_
 #include <optional>
 #include <string_view>
+#include <vector>
 
 #include "Eigen/Dense"
 #include "Eigen/Geometry"
 #include "Eigen/SVD"
+#include "opencv2/calib3d.hpp"
 #include "opencv2/imgproc.hpp"
 
 #include "frc/vision/calibration_generated.h"
@@ -23,6 +25,55 @@ cv::Mat CameraIntrinsics(
 // Extract the CameraDistCoeffs from a CameraCalibration struct
 cv::Mat CameraDistCoeffs(
     const frc::vision::calibration::CameraCalibration *camera_calibration);
+
+// A camera's lens, as OpenCV's functions take it: its camera matrix and
+// distortion coefficients, which distortion_model says are its pinhole model's,
+// or Kannala-Brandt's k1..k4, which its fisheye functions take.  Code that
+// undistorts, projects or fits poses goes through this, so it works with either
+// model.
+//
+// Places in an image are from the upper left corner of its first pixel: see
+// intrinsics in calibration.fbs.  OpenCV's functions that read an image's
+// pixels have that pixel's middle at (0, 0) instead.
+struct CameraLens {
+  // 3x3.
+  cv::Mat camera_matrix;
+  cv::Mat dist_coeffs;
+  calibration::DistortionModel distortion_model =
+      calibration::DistortionModel::OPENCV;
+
+  // `calibration`'s, as CV_64F.
+  static CameraLens FromCalibration(
+      const frc::vision::calibration::CameraCalibration *calibration);
+
+  // Where `points` would be without the lens's distortion, as pixels of a
+  // pinhole camera with the same camera matrix.
+  std::vector<cv::Point2f> Undistort(
+      const std::vector<cv::Point2f> &points) const;
+
+  // Where `object` lands in the image at the pose (rvec, tvec).
+  std::vector<cv::Point2f> Project(const std::vector<cv::Point3f> &object,
+                                   const cv::Vec3d &rvec,
+                                   const cv::Vec3d &tvec) const;
+
+  // The pose of `object` seen at `image`, as cv::solvePnP finds it: for
+  // Kannala-Brandt, from the undistorted points.  `refine` polishes it with
+  // solvePnPRefineLM, keeping it only if it fits better.  Returns false for
+  // points which don't say: fewer than 4, or all on a line.
+  bool SolvePnP(const std::vector<cv::Point3f> &object,
+                const std::vector<cv::Point2f> &image, cv::Vec3d &rvec,
+                cv::Vec3d &tvec, int flags = cv::SOLVEPNP_ITERATIVE,
+                bool refine = false) const;
+
+  // `image` undistorted, as a pinhole camera with the same camera matrix sees
+  // it.
+  cv::Mat UndistortImage(const cv::Mat &image) const;
+
+  // Draws the axes at the pose (rvec, tvec) on `image`, `length` long: x red, y
+  // green and z blue, as cv::drawFrameAxes does.
+  void DrawAxes(const cv::Vec3d &rvec, const cv::Vec3d &tvec, double length,
+                cv::Mat *image) const;
+};
 
 // Get the camera number from a camera channel name, e.g., return 2 from
 // "/camera2".  Returns nullopt if string doesn't start with "/camera" or does

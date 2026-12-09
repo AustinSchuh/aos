@@ -31,6 +31,10 @@ struct QuadCorners {
 };
 
 // GPU based april tag detector.
+//
+// Tags' corners are in pixels from the upper left corner of the image's first
+// pixel, as the AprilTag library has them: see intrinsics in
+// frc/vision/calibration.fbs.
 class GpuDetector {
  public:
   // The number of blobs we will consider when counting april tags.
