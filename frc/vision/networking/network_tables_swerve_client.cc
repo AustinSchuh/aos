@@ -14,6 +14,7 @@
 
 #include "Eigen/Dense"
 #include "Eigen/Geometry"
+#include "absl/cleanup/cleanup.h"
 #include "absl/flags/flag.h"
 #include "absl/log/absl_check.h"
 #include "absl/log/absl_log.h"
@@ -431,6 +432,12 @@ int Main() {
       builder.CheckOk(builder.Send());
     }
   });
+  // Every fd has to be removed from the event loop's Aio before the event loop
+  // is destroyed.  Use absl::Cleanup so that this also happens on an early
+  // return.
+  absl::Cleanup forget_drive_state_socket = [&]() {
+    event_loop.aio()->DeleteFd(drive_state_socket.fd());
+  };
 
   nt::BooleanTopic autonomous_topic;
   nt::BooleanSubscriber autonomous_subscriber;
@@ -536,6 +543,9 @@ int Main() {
     publish_robot_state();
     ABSL_VLOG(1) << "Got " << events << " wakeups.";
   });
+  absl::Cleanup forget_enabled_eventfd = [&]() {
+    event_loop.aio()->DeleteFd(enabled_eventfd.fd());
+  };
 
   {
     std::unique_lock<std::mutex> lock(connection_mutex);
@@ -637,9 +647,6 @@ int Main() {
   });
 
   event_loop.Run();
-
-  event_loop.aio()->DeleteFd(enabled_eventfd.fd());
-  event_loop.aio()->DeleteFd(drive_state_socket.fd());
 
   instance.StopClient();
   {

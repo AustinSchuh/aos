@@ -91,6 +91,7 @@ cc_binary(
         "//frc/vision/field_map:udp_status_fbs",
         "@com_github_wpilibsuite_allwpilib//ntcore:ntcore.static",
         "@com_github_wpilibsuite_allwpilib//wpimath:wpimath.static",
+        "@com_google_absl//absl/cleanup",
         "@com_google_absl//absl/log:die_if_null",
         "@eigen",
     ],
