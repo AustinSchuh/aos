@@ -1,5 +1,5 @@
 //! Streams the robot's cameras to the browser over WebRTC, with a box drawn on each AprilTag.  Each
-//! camera is encoded once with H.264, and that stream is sent to every viewer.
+//! camera is encoded once, as H.264 or VP8, and that stream is sent to all of its viewers.
 
 pub use camera_streamer_core::{annotations, draw, frame, join, overlay, signalling, tag_box};
 

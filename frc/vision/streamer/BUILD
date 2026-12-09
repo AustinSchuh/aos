@@ -27,7 +27,7 @@ rust_library(
 )
 
 # Streams the cameras to the browser over WebRTC.  See lib.rs.  Running a real
-# pipeline needs GStreamer's x264, webrtc and nice plugins.
+# pipeline needs GStreamer's x264 (or vpx), webrtc and nice plugins.
 rust_library(
     name = "camera_streamer_lib",
     srcs = [
@@ -63,6 +63,7 @@ rust_library(
         "@crate_index//:gstreamer-sdp",
         "@crate_index//:gstreamer-video",
         "@crate_index//:gstreamer-webrtc",
+        "@crate_index//:libc",
         "@crate_index//:log",
         "@crate_index//:tokio",
         "@crate_index//:tokio-tungstenite",

@@ -1,12 +1,13 @@
 //! The GStreamer pipeline that encodes the cameras and sends them to the viewers.  There is one
-//! encoder for each camera, shared by every viewer.  There is one WebRTC session for each viewer,
-//! which carries every camera it watches.
+//! encoder for each camera, shared by its viewers.  There is one WebRTC session for each viewer, which carries every camera it watches.
 //!
 //! ```text
 //! appsrc (I420) -> x264enc -> h264 caps -> tee -+-> queue -> rtph264pay -> caps -+-> webrtcbin
-//!   ...one encoder per watched camera           |     ...one branch per camera   |   (send only)
+//!   ...one encoder per camera                   |     ...one branch per camera   |   (send only)
 //!                                               +-> other viewers                +<- other cameras
 //! ```
+//!
+//! With `--codec=vp8`, the encoder is vp8enc and the payloader is rtpvp8pay.
 //!
 //! A viewer's webrtcbin takes all of its cameras.  Each one is a video track, and they are bundled
 //! onto one ICE and DTLS transport.  So a viewer needs one peer connection, instead of one per
@@ -14,11 +15,12 @@
 //!
 //! An encoder only gets frames while someone is watching its camera.  A new session asks its
 //! encoders for a keyframe, so that its video can start right away.  If the browser loses the
-//! picture, it sends a PLI (picture loss indication).  That reaches the encoder through rtph264pay
-//! as a force-key-unit event, which also asks for a keyframe.
+//! picture, it sends a PLI (picture loss indication).  That reaches the encoder through the
+//! payloader as a force-key-unit event, which also asks for a keyframe.
 
+use std::cell::Cell;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -34,16 +36,29 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::signalling::ToBrowser;
 
+/// What the cameras are encoded with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum Codec {
+    /// H.264 Main, from x264.
+    H264,
+    /// VP8, from libvpx: every browser decodes it, Chromium without its proprietary codecs too.
+    Vp8,
+}
+
 /// The settings for the encoders and WebRTC.
 #[derive(Clone, Debug)]
 pub struct Settings {
-    /// x264's target bitrate for each camera, in kbit/s.
+    pub codec: Codec,
+    /// The encoder's target bitrate for each camera, in kbit/s.
     pub bitrate_kbps: u32,
     /// The longest time between keyframes, in frames.
     pub keyframe_interval: u32,
     /// The range of UDP ports WebRTC may use, inclusive.
     pub min_port: u32,
     pub max_port: u32,
+    /// The addresses to gather ICE candidates on.  If this is empty, libnice uses the address of
+    /// every interface except loopback.
+    pub ice_addresses: Vec<String>,
 }
 
 /// Makes a GStreamer element of type `factory`.
@@ -57,6 +72,9 @@ fn element(factory: &str) -> anyhow::Result<gst::Element> {
 /// connects to.
 struct Encoder {
     appsrc: gst_app::AppSrc,
+    /// The number of frames pushed since the last statistics, and how many of those appsrc refused.
+    pushed: Cell<u64>,
+    refused: Cell<u64>,
     encoder: gst::Element,
     tee: gst::Element,
     elements: Vec<gst::Element>,
@@ -65,11 +83,25 @@ struct Encoder {
 
 /// One camera's part of a session.  It goes from the encoder's tee to the session's webrtcbin.
 struct Branch {
+    camera: u32,
     tee: gst::Element,
     tee_pad: gst::Pad,
     /// The pad requested from webrtcbin.  It must be released, or webrtcbin is never freed.
     sink: gst::Pad,
     elements: Vec<gst::Element>,
+    /// The number of frames that came in from the tee, and of RTP packets that went out to
+    /// webrtcbin.
+    frames_in: Arc<AtomicU64>,
+    packets_out: Arc<AtomicU64>,
+}
+
+/// Adds the number of buffers that pass through `pad` to `count`, from now on.
+fn count_buffers(pad: &gst::Pad, count: &Arc<AtomicU64>) {
+    let count = count.clone();
+    pad.add_probe(gst::PadProbeType::BUFFER, move |_, _| {
+        count.fetch_add(1, Ordering::Relaxed);
+        gst::PadProbeReturn::Ok
+    });
 }
 
 /// One viewer's peer connection.  Its webrtcbin has one video track for each of `cameras`, in
@@ -146,31 +178,55 @@ impl Pipeline {
             .max_buffers(2)
             .leaky_type(gst_app::AppLeakyType::Downstream)
             .build();
-        let encoder = element("x264enc")?;
-        encoder.set_property_from_str("tune", "zerolatency");
-        // Use the superfast preset and Main profile, for its CABAC.  This gives the same picture as
-        // ultrafast and constrained baseline in a third of the bits.  It takes about half again as
-        // much CPU: 7.4 ms a frame instead of 4.4 ms, on one Orin Nano core at 600 kbit/s.  There
-        // are still no B-frames, so it doesn't add latency.
-        //
-        // High profile isn't an option, because Chrome's WebRTC doesn't offer to decode it.  Its
-        // 8x8 transforms would gain almost nothing here anyway.  At 600 kbit/s, the SSIM is 0.844
-        // instead of 0.842.
-        encoder.set_property_from_str("speed-preset", "superfast");
-        encoder.set_property("bitrate", self.settings.bitrate_kbps);
-        encoder.set_property("key-int-max", self.settings.keyframe_interval);
-        encoder.set_property("bframes", 0u32);
-        let h264 = element("capsfilter")?;
-        h264.set_property(
-            "caps",
-            gst::Caps::builder("video/x-h264")
-                .field("profile", "main")
-                .field("stream-format", "byte-stream")
-                .build(),
-        );
+        let (encoder, encoded) = match self.settings.codec {
+            Codec::H264 => {
+                let encoder = element("x264enc")?;
+                encoder.set_property_from_str("tune", "zerolatency");
+                // Use the superfast preset and Main profile, for its CABAC.  This gives the same
+                // picture as ultrafast and constrained baseline in a third of the bits.  It takes
+                // about half again as much CPU: 7.4 ms a frame instead of 4.4 ms, on one Orin Nano
+                // core at 600 kbit/s.  There are still no B-frames, so it doesn't add latency.
+                //
+                // High profile isn't an option, because Chrome's WebRTC doesn't offer to decode it.
+                // Its 8x8 transforms would gain almost nothing here anyway.  At 600 kbit/s, the
+                // SSIM is 0.844 instead of 0.842.
+                encoder.set_property_from_str("speed-preset", "superfast");
+                encoder.set_property("bitrate", self.settings.bitrate_kbps);
+                encoder.set_property("key-int-max", self.settings.keyframe_interval);
+                encoder.set_property("bframes", 0u32);
+                (
+                    encoder,
+                    gst::Caps::builder("video/x-h264")
+                        .field("profile", "main")
+                        .field("stream-format", "byte-stream")
+                        .build(),
+                )
+            }
+            Codec::Vp8 => {
+                let encoder = element("vp8enc")?;
+                // These settings are for realtime.  Each frame is output as soon as it is encoded,
+                // at a constant bitrate.
+                encoder.set_property("deadline", 1i64);
+                encoder.set_property("lag-in-frames", 0i32);
+                encoder.set_property_from_str("end-usage", "cbr");
+                encoder.set_property("cpu-used", 8i32);
+                encoder.set_property(
+                    "target-bitrate",
+                    i32::try_from(self.settings.bitrate_kbps.saturating_mul(1000))
+                        .unwrap_or(i32::MAX),
+                );
+                encoder.set_property(
+                    "keyframe-max-dist",
+                    i32::try_from(self.settings.keyframe_interval).unwrap_or(i32::MAX),
+                );
+                (encoder, gst::Caps::builder("video/x-vp8").build())
+            }
+        };
+        let caps = element("capsfilter")?;
+        caps.set_property("caps", encoded);
         let tee = element("tee")?;
         tee.set_property("allow-not-linked", true);
-        let elements = vec![appsrc.clone().upcast(), encoder.clone(), h264, tee.clone()];
+        let elements = vec![appsrc.clone().upcast(), encoder.clone(), caps, tee.clone()];
         self.pipeline.add_many(&elements)?;
         gst::Element::link_many(&elements)?;
         for element in &elements {
@@ -180,6 +236,8 @@ impl Pipeline {
             camera,
             Encoder {
                 appsrc,
+                pushed: Cell::new(0),
+                refused: Cell::new(0),
                 encoder,
                 tee,
                 elements,
@@ -228,7 +286,71 @@ impl Pipeline {
             .set_pts(pts);
         // A full appsrc drops a frame without returning an error.  An error means that the pipeline
         // is shutting down.
-        let _ = encoder.appsrc.push_buffer(buffer);
+        encoder.pushed.set(encoder.pushed.get() + 1);
+        if encoder.appsrc.push_buffer(buffer).is_err() {
+            encoder.refused.set(encoder.refused.get() + 1);
+        }
+    }
+
+    /// Logs how many frames were pushed to each encoder since the last call, and resets the counts.
+    pub fn log_statistics(&self) {
+        let mut cameras: Vec<_> = self.encoders.keys().copied().collect();
+        cameras.sort();
+        for camera in cameras {
+            let encoder = &self.encoders[&camera];
+            log::info!(
+                "Camera {camera}: {} frames to encode, {} refused",
+                encoder.pushed.replace(0),
+                encoder.refused.replace(0)
+            );
+        }
+    }
+
+    /// Logs what `session` has sent so far, labeled with `viewer`. webrtcbin gathers its statistics
+    /// asynchronously, so its part is logged later.
+    pub fn log_session_statistics(&self, viewer: String, session: &Session) {
+        for branch in &session.branches {
+            log::info!(
+                "{viewer}: camera {}: {} frames in, {} RTP packets to webrtcbin",
+                branch.camera,
+                branch.frames_in.load(Ordering::Relaxed),
+                branch.packets_out.load(Ordering::Relaxed)
+            );
+        }
+        // Log the statistics for each RTP stream that webrtcbin sends.
+        let promise = gst::Promise::with_change_func(move |reply| {
+            let Ok(Some(reply)) = reply else {
+                return;
+            };
+            for (_, value) in reply.iter() {
+                let Ok(stats) = value.get::<gst::Structure>() else {
+                    continue;
+                };
+                if stats.get::<gst_webrtc::WebRTCStatsType>("type")
+                    != Ok(gst_webrtc::WebRTCStatsType::OutboundRtp)
+                {
+                    continue;
+                }
+                let field = |name: &str| {
+                    stats
+                        .value(name)
+                        .ok()
+                        .and_then(|value| value.serialize().ok())
+                        .map_or_else(|| "?".to_string(), |value| value.to_string())
+                };
+                log::info!(
+                    "{viewer}: SSRC {} sent {} packets, {} bytes; {} PLIs, {} NACKs",
+                    field("ssrc"),
+                    field("packets-sent"),
+                    field("bytes-sent"),
+                    field("pli-count"),
+                    field("nack-count")
+                );
+            }
+        });
+        session
+            .webrtcbin
+            .emit_by_name::<()>("get-stats", &[&None::<gst::Pad>, &promise]);
     }
 
     /// Starts a viewer's session with `cameras`.  Each camera must already have an encoder.  The
@@ -249,9 +371,25 @@ impl Pipeline {
         // 5. Ask the encoders for a keyframe.
         let webrtcbin = element("webrtcbin")?;
         webrtcbin.set_property_from_str("bundle-policy", "max-bundle");
+        // Log each change of the connection's state, to debug video that doesn't arrive.
+        webrtcbin.connect_notify(Some("connection-state"), |webrtcbin, _| {
+            let state =
+                webrtcbin.property::<gst_webrtc::WebRTCPeerConnectionState>("connection-state");
+            log::info!("{}: connection {state:?}", webrtcbin.name());
+        });
+        webrtcbin.connect_notify(Some("ice-connection-state"), |webrtcbin, _| {
+            let state =
+                webrtcbin.property::<gst_webrtc::WebRTCICEConnectionState>("ice-connection-state");
+            log::info!("{}: ICE {state:?}", webrtcbin.name());
+        });
         let ice: gst::glib::Object = webrtcbin.property("ice-agent");
         ice.set_property("min-rtp-port", self.settings.min_port);
         ice.set_property("max-rtp-port", self.settings.max_port);
+        for address in &self.settings.ice_addresses {
+            if !ice.emit_by_name::<bool>("add-local-ip-address", &[address]) {
+                log::warn!("ICE won't gather on {address}");
+            }
+        }
         let signalling = Arc::new(Mutex::new(Signalling::default()));
         {
             let to_browser = to_browser.clone();
@@ -286,7 +424,7 @@ impl Pipeline {
                     .encoders
                     .get(&camera)
                     .ok_or_else(|| anyhow!("Camera {camera} has no encoder yet"))?;
-                let branch = self.add_branch(encoder, &webrtcbin, index)?;
+                let branch = self.add_branch(camera, encoder, &webrtcbin, index)?;
                 session.branches.push(branch);
                 session.cameras.push(camera);
             }
@@ -312,6 +450,7 @@ impl Pipeline {
                     let webrtcbin = values[0]
                         .get::<gst::Element>()
                         .expect("on-negotiation-needed's webrtcbin");
+                    log::info!("{}: offering", webrtcbin.name());
                     create_offer(
                         &webrtcbin,
                         offer_cameras.clone(),
@@ -355,6 +494,7 @@ impl Pipeline {
     /// start_session() links it to the encoder's tee later.
     fn add_branch(
         &self,
+        camera: u32,
         encoder: &Encoder,
         webrtcbin: &gst::Element,
         index: usize,
@@ -368,25 +508,35 @@ impl Pipeline {
         queue.set_property("max-size-time", 200_000_000u64);
         // Give each track its own payload type, so the browser can't confuse them.
         let payload_type = 96 + index as u32;
-        let payloader = element("rtph264pay")?;
-        payloader.set_property("config-interval", -1i32);
+        let rtp_caps = gst::Caps::builder("application/x-rtp")
+            .field("media", "video")
+            .field("payload", payload_type as i32)
+            .field("clock-rate", 90000i32);
+        let (payloader, rtp_caps) = match self.settings.codec {
+            Codec::H264 => {
+                let payloader = element("rtph264pay")?;
+                payloader.set_property("config-interval", -1i32);
+                payloader.set_property_from_str("aggregate-mode", "zero-latency");
+                (
+                    payloader,
+                    rtp_caps
+                        .field("encoding-name", "H264")
+                        // Say in the offer that this is Main profile at level 3.1.  Without this, a
+                        // browser assumes constrained baseline (RFC 6184), and may pick a decoder
+                        // that can't do CABAC.
+                        .field("profile-level-id", "4d001f")
+                        .field("packetization-mode", "1"),
+                )
+            }
+            Codec::Vp8 => {
+                let payloader = element("rtpvp8pay")?;
+                payloader.set_property_from_str("picture-id-mode", "15-bit");
+                (payloader, rtp_caps.field("encoding-name", "VP8"))
+            }
+        };
         payloader.set_property("pt", payload_type);
-        payloader.set_property_from_str("aggregate-mode", "zero-latency");
         let rtp = element("capsfilter")?;
-        rtp.set_property(
-            "caps",
-            gst::Caps::builder("application/x-rtp")
-                .field("media", "video")
-                .field("encoding-name", "H264")
-                .field("payload", payload_type as i32)
-                .field("clock-rate", 90000i32)
-                // Say in the offer that this is Main profile at level 3.1.  Without this, a browser
-                // assumes constrained baseline (RFC 6184), and may pick a decoder that can't do
-                // CABAC.
-                .field("profile-level-id", "4d001f")
-                .field("packetization-mode", "1")
-                .build(),
-        );
+        rtp.set_property("caps", rtp_caps.build());
         let elements = vec![queue.clone(), payloader, rtp.clone()];
         self.pipeline.add_many(&elements)?;
         gst::Element::link_many(&elements)?;
@@ -404,11 +554,21 @@ impl Pipeline {
         for element in &elements {
             element.sync_state_with_parent()?;
         }
+        let frames_in = Arc::new(AtomicU64::new(0));
+        let packets_out = Arc::new(AtomicU64::new(0));
+        count_buffers(&tee_pad, &frames_in);
+        count_buffers(
+            &rtp.static_pad("src").expect("A capsfilter has a src pad"),
+            &packets_out,
+        );
         Ok(Branch {
+            camera,
             tee: encoder.tee.clone(),
             tee_pad,
             sink,
             elements,
+            frames_in,
+            packets_out,
         })
     }
 
@@ -420,6 +580,7 @@ impl Pipeline {
             .map_err(|_| anyhow!("Couldn't parse the answer's SDP"))?;
         let answer =
             gst_webrtc::WebRTCSessionDescription::new(gst_webrtc::WebRTCSDPType::Answer, message);
+        log::info!("{}: answered", session.webrtcbin.name());
         let name = session.webrtcbin.name();
         let set = gst::Promise::with_change_func(move |reply| {
             if let Some(error) = description_error(reply) {
