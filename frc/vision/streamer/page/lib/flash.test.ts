@@ -1,7 +1,11 @@
 import {strict as assert} from 'node:assert';
 import {test} from 'node:test';
 
-import {flashMatches, parseCameraFlash} from './flash.js';
+import {
+  flashMatches,
+  parseCameraFlash,
+  parseDetectorCalibration,
+} from './flash.js';
 import {parseCalibration} from './intrinsics.js';
 
 const STORED = {
@@ -63,4 +67,22 @@ test("the flash is checked against the robot's calibration", () => {
   );
   assert.equal(flashMatches(flash, null), null);
   assert.equal(flashMatches(parseCameraFlash({kayeton: {}})!, robot), null);
+});
+
+test("a detector says whose calibration it's using, and why", () => {
+  const flash = parseDetectorCalibration({
+    source: 'CAMERA_FLASH',
+    why: '',
+    calibration: {camera_id: '26-00', calibration_timestamp: 1796644636531940994},
+  })!;
+  assert.equal(flash.source, 'flash');
+  assert.equal(flash.cameraId, '26-00');
+  assert.equal(flash.date?.getTime(), 1796644636531);
+  const constants = parseDetectorCalibration({
+    why: 'the camera keeps no calibration in its flash',
+    calibration: {camera_id: '26-05'},
+  })!;
+  assert.equal(constants.source, 'constants');
+  assert.equal(constants.why, 'the camera keeps no calibration in its flash');
+  assert.equal(parseDetectorCalibration(null), null);
 });

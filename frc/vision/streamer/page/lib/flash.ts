@@ -93,6 +93,37 @@ export function parseCameraFlash(message: unknown): CameraFlash | null {
   };
 }
 
+/** Which calibration a camera's AprilTag detector is using (its DetectorCalibration). */
+export interface DetectorCalibration {
+  /** 'flash': the camera's own, from its flash; 'constants': the robot's. */
+  source: 'flash' | 'constants';
+  /** Why it's the constants', when it is. */
+  why: string;
+  cameraId: string;
+  date: Date | null;
+}
+
+/** A DetectorCalibration, as /api/latest gives it, or null if it isn't one. */
+export function parseDetectorCalibration(
+  message: unknown,
+): DetectorCalibration | null {
+  if (typeof message !== 'object' || message === null) {
+    return null;
+  }
+  const m = message as Record<string, unknown>;
+  const c =
+    typeof m['calibration'] === 'object' && m['calibration'] !== null
+      ? (m['calibration'] as Record<string, unknown>)
+      : {};
+  return {
+    // CONSTANTS is the default, so may be left out.
+    source: m['source'] === 'CAMERA_FLASH' ? 'flash' : 'constants',
+    why: str(m['why']),
+    cameraId: str(c['camera_id']),
+    date: date(c['calibration_timestamp']),
+  };
+}
+
 /** How far apart two numbers may be and still be the same, stored as floats. */
 function same(a: number, b: number): boolean {
   return Math.abs(a - b) <= 1e-4 * Math.max(1, Math.abs(a), Math.abs(b));

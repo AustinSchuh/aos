@@ -1,11 +1,23 @@
 <h2>On each camera</h2>
 <p class="source">
-  What each camera keeps in its own flash, so it goes with the camera from robot
-  to robot: its id and its calibration. Read back from the camera by
-  camera_reader when it started, and again after each flash.
+  Source: each camera's own flash, so it goes with the camera from robot to
+  robot: its id and its calibration. Read back from the camera by
+  camera_reader when it started, and again after each flash. Each camera's
+  AprilTag detector uses the calibration there when there is one, read when the
+  detector starts, with where the camera's mounted from the robot's constants.
 </p>
 <ng-container *ngFor="let camera of cameras">
   <h3>Camera {{ camera }}</h3>
+  <dl>
+    <dt>Its AprilTag detector is using</dt>
+    <dd
+      class="detector-source"
+      [class.ok]="detectors.get(camera)?.source === 'flash'"
+      [class.warn]="detectors.get(camera) === null"
+    >
+      {{ detectorText(camera) }}
+    </dd>
+  </dl>
   <ng-container *ngIf="flashes.get(camera) as flash; else unheard">
     <p class="source" *ngIf="!flash.hasFlash">
       Not a KAYETON camera: it has no flash to keep them in.
