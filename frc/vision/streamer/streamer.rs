@@ -8,6 +8,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::draw::{self, Frame};
 use crate::frame;
 use crate::join::{Join, JoinOptions, Ready};
+use crate::overlay::Overlay;
 use crate::pipeline::{Pipeline, Session, Settings};
 use crate::signalling::ToBrowser;
 use crate::tag_box::{self, Intrinsics};
@@ -35,6 +36,15 @@ pub struct Options {
     pub tag_size: f64,
 }
 
+/// calibration_server's latest corners are drawn on the frames captured from this long before the
+/// frame they were found in, to this long after it.
+///
+/// calibration_server only looks at some of the frames, and it can take longer than the time
+/// between them.  So the corners are held until new ones arrive.  When they were only drawn on
+/// frames close to their own, there were gaps, and the corners flashed.
+const CORNERS_SHOWN_BEFORE_NS: i64 = 150_000_000;
+const CORNERS_HELD_FOR_NS: i64 = 500_000_000;
+
 struct Camera {
     last_sent_ns: Option<i64>,
     /// Frames waiting for their overlays.
@@ -44,6 +54,8 @@ struct Camera {
     /// The calibration in the vision constants, or `None` if there isn't one.  It is used to draw
     /// the boxes on the tags.
     intrinsics: Option<Intrinsics>,
+    /// The latest corners that calibration_server found with this camera.
+    corners: Option<Overlay>,
 }
 
 struct Viewer {
@@ -77,6 +89,7 @@ impl Streamer {
                             join: Join::new(options.join),
                             scale: 1.0,
                             intrinsics: None,
+                            corners: None,
                         },
                     )
                 })
@@ -252,6 +265,19 @@ impl Streamer {
             if let Some(overlay) = overlay {
                 draw::draw(&mut frame, &overlay, scale);
             }
+            // calibration_server only looks at about one frame in three.  So its corners are drawn
+            // on every frame close in time to the one they were found in, instead of only on that
+            // one.
+            if let Some(corners) = self
+                .cameras
+                .get(&camera)
+                .and_then(|state| state.corners.as_ref())
+            {
+                let since = capture_ns - corners.capture_ns;
+                if (-CORNERS_SHOWN_BEFORE_NS..=CORNERS_HELD_FOR_NS).contains(&since) {
+                    draw::draw(&mut frame, corners, scale);
+                }
+            }
             self.pipeline.push(camera, frame.i420, capture_ns);
         }
     }
@@ -359,6 +385,13 @@ impl Streamer {
         };
         let ready = state.join.add_overlay(overlay, now_ns);
         self.send(camera, ready);
+    }
+
+    /// Handles the corners that calibration_server found in one of `camera`'s images.
+    pub fn on_corners(&mut self, camera: u32, corners: Overlay) {
+        if let Some(state) = self.cameras.get_mut(&camera) {
+            state.corners = Some(corners);
+        }
     }
 
     /// Returns the earliest deadline of `camera`'s frames that are waiting for overlays, or `None`
