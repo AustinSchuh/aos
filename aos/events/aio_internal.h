@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <utility>
 #include <vector>
@@ -416,6 +417,29 @@ struct Aio::Impl {
   virtual bool should_run() const = 0;
   virtual bool Poll(bool block) = 0;
   virtual void Quit() = 0;
+
+  // See Aio::PrepareToWait() and Aio::WaitFd().  The default implementations
+  // die.  They are for backends that another event loop can't drive, like IOCP.
+  // Aio checks that these aren't called while InPoll() is true.
+  virtual Aio::ExternalWait PrepareToWait();
+  virtual FileDescriptor WaitFd();
+  // Whether Poll() is running callbacks, or the before-wait functions are
+  // running.
+  virtual bool InPoll() const;
+  // Dies if InPoll().  `function` is the name to put in the message.
+  void CheckNotInPoll(const char *function) const;
+
+  // Rebuilds the kernel objects if this process was forked since the last call.
+  // Backends that can't fork, like IOCP, don't need this.
+  virtual void CheckForFork() {}
+
+  // The fork count when Aio::WaitFd() was last called, or nullopt if it hasn't
+  // been.  Aio uses this to check that the calls are in the right order.
+  std::optional<size_t> wait_fd_fork_count_;
+  // Whether another event loop does the waiting.  Then PrepareToWait() runs the
+  // before-wait functions, and Poll() must not.  They could undo what the wait
+  // was for.  For example, scheduling a timer again clears its expiration.
+  bool driven_externally() const { return wait_fd_fork_count_.has_value(); }
 
   virtual void AsyncRead(FileDescriptor fd, std::span<char> buffer,
                          AsyncRequest *request) = 0;

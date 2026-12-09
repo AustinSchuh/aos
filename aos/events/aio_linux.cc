@@ -705,6 +705,20 @@ class IoUringImpl : public Aio::Impl {
   void Quit() override;
   void Wakeup();
 
+  Aio::ExternalWait PrepareToWait() override;
+  FileDescriptor WaitFd() override;
+  bool InPoll() const override {
+    return in_poll_ || before_wait_functions_.running();
+  }
+
+  // Checks for a fork, and binds the ring to this thread.  Poll() and
+  // PrepareToWait() both start with this.
+  void CheckForForkAndBind();
+  void RunBeforeWaitFunctions();
+  // Logs the result of a submit if it failed.  That isn't fatal, because the
+  // next Poll() tries again.
+  static void LogSubmitError(int ret);
+
   void AsyncRead(FileDescriptor fd, std::span<char> buffer,
                  AsyncRequest *request) override;
   void AsyncWrite(FileDescriptor fd, std::span<const char> buffer,
@@ -771,7 +785,7 @@ class IoUringImpl : public Aio::Impl {
   // the top of every public entry point that touches the ring, so a forked
   // child that submits work before its first Poll() uses the live ring, not
   // the stale inherited one.  Also runs CheckSubmitterThread() -- see there.
-  void CheckForFork();
+  void CheckForFork() override;
 
   // Acquires an SQE for arming one kernel op -- every steady-state arm site
   // goes through here -- and does the queue-capacity accounting that makes
@@ -1944,15 +1958,7 @@ void IoUringImpl::CheckForParentFork() {
   }
 }
 
-bool IoUringImpl::Poll(bool block) {
-  // Not reentrant: a nested Poll() can never dispatch (the outer loop owns
-  // delivery), so reentry could only silently starve its caller.  Die at
-  // the call site instead; fatal is RT-clean.
-  ABSL_CHECK(!in_poll_ && !before_wait_functions_.running())
-      << "Aio::Poll() reentered from inside a completion callback, a "
-         "before-wait function, or a destructor the loop ran; wait by "
-         "returning to the event loop instead";
-
+void IoUringImpl::CheckForForkAndBind() {
   // Before EnsureBound(), not after.  The ring's kernel object is inherited
   // across fork() and stays alive, shared by reference count, until
   // HandleFork() replaces it.  Enabling is one-shot per task, so if
@@ -1965,13 +1971,42 @@ bool IoUringImpl::Poll(bool block) {
   // something actually forks.
   CheckForFork();
   EnsureBound();
+}
 
+void IoUringImpl::RunBeforeWaitFunctions() {
   if (!before_wait_functions_.empty()) {
     before_wait_functions_.Run();
     // Again, since a before-wait function may have forked, and the child
     // would otherwise deliver the parent's completions or drive its ring.
-    CheckForFork();
-    EnsureBound();
+    CheckForForkAndBind();
+  }
+}
+
+void IoUringImpl::LogSubmitError(int ret) {
+  if (ret < 0 && ret != -EINTR && ret != -EAGAIN) {
+    // ABSL_VLOG, not ABSL_LOG: Poll() legitimately runs under
+    // ScopedRealtime, where default-on logging either allocates (ABSL_LOG,
+    // fatal via the malloc hook) or blocks in a write(2) from the RT thread
+    // (RAW_LOG) -- and fatal would turn an absorbable transient
+    // submit error into a crash.  The error is absorbed either way
+    // (the staged SQEs stay put and the next Poll() retries); a user
+    // who wants to see it enables verbosity, an explicit opt-in.
+    ABSL_VLOG(1) << "io_uring submit failed: " << aos_strerror(-ret);
+  }
+}
+
+bool IoUringImpl::Poll(bool block) {
+  // Not reentrant: a nested Poll() can never dispatch (the outer loop owns
+  // delivery), so reentry could only silently starve its caller.  Die at
+  // the call site instead; fatal is RT-clean.
+  ABSL_CHECK(!InPoll())
+      << "Aio::Poll() reentered from inside a completion callback, a "
+         "before-wait function, or a destructor the loop ran; wait by "
+         "returning to the event loop instead";
+
+  CheckForForkAndBind();
+  if (!driven_externally()) {
+    RunBeforeWaitFunctions();
   }
 
   // A due timer goes ahead of completions, unless the previous delivery was
@@ -1982,7 +2017,6 @@ bool IoUringImpl::Poll(bool block) {
     return ReapCompletions();
   }
 
-  int ret;
   // Already-queued completions are delivered before going back to the
   // kernel at all.  One CQ drain yields a whole batch but Poll() dispatches
   // one of them (see ReapCompletions()), so the rest are delivered by the
@@ -2003,38 +2037,76 @@ bool IoUringImpl::Poll(bool block) {
   // strictly shrinks and the next empty-queue Poll() goes to the kernel.
   if (!pending_dispatch_.empty()) {
     if (io_uring_sq_ready(&ring) > 0) {
-      ret = io_uring_submit_and_get_events(&ring);
-      if (ret < 0 && ret != -EINTR && ret != -EAGAIN) {
-        // ABSL_VLOG, not ABSL_LOG: Poll() legitimately runs under
-        // ScopedRealtime, where default-on logging either allocates (ABSL_LOG,
-        // fatal via the malloc hook) or blocks in a write(2) from the RT thread
-        // (RAW_LOG) -- and fatal would turn an absorbable transient
-        // submit error into a crash.  The error is absorbed either way
-        // (the staged SQEs stay put and the next Poll() retries); a user
-        // who wants to see it enables verbosity, an explicit opt-in.
-        ABSL_VLOG(1) << "io_uring submit failed: " << aos_strerror(-ret);
-      }
+      LogSubmitError(io_uring_submit_and_get_events(&ring));
     }
     return ReapCompletions();
   }
   if (block) {
     // pending_dispatch_ is necessarily empty here (the short-circuit above
     // returned otherwise), so blocking cannot stall queued work.
-    ret = WaitForCompletionOrTimer();
+    LogSubmitError(WaitForCompletionOrTimer());
   } else {
     // Not io_uring_submit(): DEFER_TASKRUN only delivers completions on
     // an enter with IORING_ENTER_GETEVENTS set, which a bare submit
     // doesn't do.  submit_and_get_events() sets it with min_complete=0 --
     // still non-blocking, but delivery actually happens.
-    ret = io_uring_submit_and_get_events(&ring);
-  }
-
-  if (ret < 0 && ret != -EINTR && ret != -EAGAIN) {
-    // ABSL_VLOG for the same RT-safety reasons as the short-circuit path above.
-    ABSL_VLOG(1) << "io_uring submit failed: " << aos_strerror(-ret);
+    LogSubmitError(io_uring_submit_and_get_events(&ring));
   }
 
   return ReapCompletions();
+}
+
+Aio::ExternalWait IoUringImpl::PrepareToWait() {
+  CheckForForkAndBind();
+  RunBeforeWaitFunctions();
+
+  Aio::ExternalWait wait;
+  // Poll(false) has work to do if there are completions that haven't been
+  // delivered yet, or requests that haven't been submitted yet.  A request that
+  // finishes after this makes WaitFd() readable.
+  wait.poll_now = !pending_dispatch_.empty() || io_uring_sq_ready(&ring) > 0;
+  // The kernel doesn't know about our timers (see IoUringTimers).  A blocking
+  // Poll() uses the earliest one as the timeout for its wait, so the outer loop
+  // has to do the same.
+  if (!timers_.empty()) {
+    wait.deadline = timers_.front_deadline();
+  }
+  return wait;
+}
+
+FileDescriptor IoUringImpl::WaitFd() {
+  // This returns the ring's own fd, which becomes readable once there is a
+  // completion in the completion queue (CQ).
+  //
+  // That doesn't work when the ring uses DEFER_TASKRUN.  Finished requests then
+  // stay as deferred task work until this thread calls io_uring_enter() with
+  // GETEVENTS.  They don't reach the CQ before that, so the fd never becomes
+  // readable.
+  //
+  // Registering an eventfd with the ring doesn't solve this.  When the work
+  // came from another eventfd's wakeup, like Quit() or a thread signal, the
+  // kernel defers signaling the registered eventfd through RCU.  The signal
+  // arrives 20-40 ms late.
+  //
+  // So, move the ring to the COOP_TASKRUN tier.  There, finishing a request
+  // wakes this thread wherever it is sleeping.  The thread runs the task work
+  // on its way back to userspace, and that puts the completion in the CQ.  The
+  // kernel uses TWA_SIGNAL_NO_IPI for this, so it doesn't send an IPI if the
+  // thread is already running.
+  //
+  // The extra cost is on this thread, and not on whoever finishes its requests.
+  // They pay for one try_to_wake_up() per batch, the same as with
+  // DEFER_TASKRUN.  See
+  // documentation/adr/0008-tokio-on-the-event-loop-thread.md.
+  //
+  // DowngradeFromSingleIssuer() rebuilds the ring.  It registers the persistent
+  // requests again, but it can't do that for AsyncRead() and AsyncWrite()
+  // requests.  Aio::WaitFd() has checked that there aren't any in flight.
+  if (single_issuer_) {
+    DowngradeFromSingleIssuer();
+  }
+  EnsureBound();
+  return ring.ring_fd;
 }
 
 int IoUringImpl::WaitForCompletionOrTimer() {
@@ -2943,6 +3015,10 @@ class EpollImpl : public internal::ReadinessBackend {
   IntrusiveDoublyLinkedList<Aio::TimerState, ActiveTimerTraits> active_timers_;
   void WakeLoop() override;
   FileDescriptor wakeup_fd() const override { return event_fd_.fd(); }
+  // An epoll instance's fd is readable while any fd registered with it is
+  // ready.  Every fd, every timerfd and the wakeup eventfd are registered with
+  // it, so this covers everything.
+  FileDescriptor WaitFd() override { return epoll_fd_; }
   const char *OwnFdName(FileDescriptor fd) override;
   void CheckOwnFdsOpenAfterFork() override;
   ssize_t DoRawIo(internal::FdRegistration *reg, Direction direction,

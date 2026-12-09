@@ -1,6 +1,7 @@
 #include "aos/events/aio_test_lib.h"
 
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #ifndef _WIN32
 #include <sys/mman.h>
@@ -281,7 +282,7 @@ bool IoUringUnsupportedHere() {
 #endif
 
 std::string BackendTestName(const ::testing::TestParamInfo<AioBackend> &info) {
-  return info.param.name;
+  return info.param.name + (info.param.driven_externally ? "_external" : "");
 }
 
 void PrintTo(const AioBackend &backend, std::ostream *os) {
@@ -338,6 +339,45 @@ TestAio::TestAio() {
 }
 
 TestAio::~TestAio() = default;
+
+#ifndef _WIN32
+// WaitFd() has to come before any raw requests, so call it right away.
+ExternalAioDriver::ExternalAioDriver() { aio_.WaitFd(); }
+
+bool ExternalAioDriver::Poll(bool block) {
+  bool waited = false;
+  while (true) {
+    // Ask every time, because it changes in a forked child.
+    const FileDescriptor wait_fd = aio_.WaitFd();
+    const Aio::ExternalWait wait = aio_.PrepareToWait();
+    if (block && !wait.poll_now) {
+      int timeout_ms = -1;
+      if (wait.deadline != aos::monotonic_clock::max_time) {
+        // Round up, so that the wait never ends before the deadline.
+        timeout_ms =
+            std::max<int>(0, std::chrono::ceil<std::chrono::milliseconds>(
+                                 wait.deadline - aos::monotonic_clock::now())
+                                 .count());
+      }
+      struct pollfd pfd = {.fd = wait_fd, .events = POLLIN, .revents = 0};
+      const int ret = poll(&pfd, 1, timeout_ms);
+      ABSL_PCHECK(ret >= 0 || errno == EINTR);
+      // A blocking Aio::Poll() isn't interrupted by signals.
+      waited = ret >= 0;
+    }
+    if (aio_.Poll(false)) return true;
+    // A blocking Aio::Poll() also returns false if it only woke up for
+    // something internal, like Quit().
+    if (!block || waited) return false;
+  }
+}
+
+// The same as the backends' own Run().
+void ExternalAioDriver::Run() {
+  while (Poll(aio_.should_run()) || aio_.should_run()) {
+  }
+}
+#endif
 
 // Tests that we can push basic strings through a pipe with io_uring.
 TEST_P(AioTest, BasicPipeReadWrite) {
@@ -6830,6 +6870,8 @@ TEST_P(AioTest, ForkOperationBeforePollDeathTest) {
   if (!Backend().survives_fork)
     GTEST_SKIP()
         << "a borrowed loop is not this backend's to rebuild in a forked child";
+  if (Backend().driven_externally)
+    GTEST_SKIP() << "a forked child has to call WaitFd() before AsyncRead()";
   TestAio aio;
   Pipe pipe;
 
@@ -6889,6 +6931,8 @@ TEST_P(AioTest, ForkSetupThenPollFromNewThreadDeathTest) {
   if (!Backend().survives_fork)
     GTEST_SKIP()
         << "a borrowed loop is not this backend's to rebuild in a forked child";
+  if (Backend().driven_externally)
+    GTEST_SKIP() << "an outer loop has to stay on one thread";
   TestAio aio;
 
   EXPECT_EXIT(
@@ -6954,6 +6998,9 @@ TEST_P(AioTest, ShouldRunTest) {
 TEST_P(AioTest, QuitBeforeRunTest) {
   if (!Backend().drives_its_own_loop)
     GTEST_SKIP() << "there is no Run() here to consume the quit request";
+  if (Backend().driven_externally)
+    GTEST_SKIP() << "only Run() consumes the quit request, and an outer loop "
+                    "doesn't call it";
   TestAio aio;
   EXPECT_TRUE(aio.should_run());
 
@@ -8426,5 +8473,243 @@ TEST_P(AioTest, ForkAfterCancelDeliveredIsFineTest) {
       },
       ::testing::ExitedWithCode(42), "");
 }
+
+// --- Driving the loop from another event loop (Aio::PrepareToWait()) ---
+
+#if !defined(_WIN32)
+// Tests a read that the outer loop submits after its last Poll().
+// PrepareToWait() has to either submit it, or say to poll now.  Otherwise the
+// outer loop would wait on WaitFd() for a read that the kernel doesn't know
+// about.
+//
+// The data is already in the pipe, so the read can finish at once.
+TEST_P(AioTest, ExternalDriverSeesARequestStagedAfterPoll) {
+  if (!Backend().drives_its_own_loop) GTEST_SKIP() << "borrowed loop";
+  TestAio aio;
+  Pipe pipe;
+  ABSL_PCHECK(write(pipe.write_fd(), "hi", 2) == 2);
+  char read_buf[16] = {0};
+  AsyncRequest read_req;
+  read_req.callback = [](Completion completion, void *) {
+    EXPECT_TRUE(aos::IsOk(completion.status));
+  };
+
+  const FileDescriptor wait_fd = aio.get()->WaitFd();
+  while (aio.Poll(false)) {
+  }
+  aio.AsyncRead(pipe.read_fd(), read_buf, &read_req);
+
+  const Aio::ExternalWait wait = aio.get()->PrepareToWait();
+  if (!wait.poll_now) {
+    struct pollfd pfd;
+    pfd.fd = wait_fd;
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+    EXPECT_EQ(poll(&pfd, 1, 500), 1)
+        << "PrepareToWait() said to wait, but nothing on WaitFd() will wake "
+           "the outer loop for the staged read";
+  }
+  while (!read_req.done) {
+    aio.Poll(true);
+  }
+  EXPECT_STREQ(read_buf, "hi");
+}
+
+// Tests a before-wait function that submits a request, and submits it again
+// each time it finishes.  The loop has to notice each one before it blocks.
+TEST_P(AioTest, BeforeWaitCanSubmitRequests) {
+  TestAio aio;
+  Pipe pipe;
+  char byte;
+  int reads = 0;
+  bool in_flight = false;
+  AsyncRequest request;
+  request.callback = [](Completion completion, void *context) {
+    EXPECT_EQ(completion.result, 1);
+    *static_cast<bool *>(context) = false;
+  };
+  request.context = &in_flight;
+  const Aio::BeforeWaitId id = aio.BeforeWait([&]() {
+    if (!in_flight) {
+      in_flight = true;
+      aio.AsyncRead(pipe.read_fd(), std::span<char>(&byte, 1), &request);
+    }
+  });
+  for (; reads < 3; ++reads) {
+    std::thread writer([&pipe]() {
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      ABSL_PCHECK(write(pipe.write_fd(), "x", 1) == 1);
+    });
+    while (!aio.Poll(true)) {
+    }
+    EXPECT_FALSE(in_flight);
+    writer.join();
+  }
+  aio.RemoveBeforeWait(id);
+}
+
+// Tests a before-wait function that sets up a timer and an fd again every time,
+// like GlibMainLoop's does.  That must not keep the loop from blocking.
+TEST_P(AioTest, BeforeWaitCanRescheduleEveryTime) {
+  TestAio aio;
+  Pipe pipe;
+  Aio::Timer timer(aio.get());
+  bool fired = false;
+  int runs = 0;
+  const aos::monotonic_clock::time_point deadline =
+      aos::monotonic_clock::now() + std::chrono::milliseconds(100);
+  aio.OnEvents(pipe.read_fd(), [](uint32_t) {});
+  const Aio::BeforeWaitId id = aio.BeforeWait([&]() {
+    ++runs;
+    aio.SetEvents(pipe.read_fd(), kReadableEvent | kErrorEvent);
+    if (!fired) {
+      timer.Schedule(
+          deadline,
+          [](Completion, void *context) {
+            *static_cast<bool *>(context) = true;
+          },
+          &fired);
+    }
+  });
+  while (!fired) {
+    aio.Poll(true);
+  }
+  EXPECT_LT(runs, 20) << "The loop was spinning instead of blocking.";
+  aio.RemoveBeforeWait(id);
+  aio.DeleteFd(pipe.read_fd());
+}
+
+// Tests that PrepareToWait() runs the before-wait functions.
+TEST_P(AioTest, ExternalDriverRunsBeforeWaitFunctions) {
+  if (!Backend().drives_its_own_loop) GTEST_SKIP() << "borrowed loop";
+  TestAio aio;
+  aio.Poll(false);
+  aio.get()->WaitFd();
+  int runs = 0;
+  const Aio::BeforeWaitId id = aio.BeforeWait([&runs]() { ++runs; });
+  aio.get()->PrepareToWait();
+  EXPECT_EQ(runs, 1);
+  aio.RemoveBeforeWait(id);
+}
+
+// Tests that calling WaitFd() for the first time with a raw request in flight
+// dies.
+TEST_P(AioTest, ExternalDriverWaitFdAfterRawRequestDeathTest) {
+  if (!Backend().drives_its_own_loop) GTEST_SKIP() << "borrowed loop";
+  if (Backend().driven_externally) GTEST_SKIP() << "this calls WaitFd() first";
+  // The "threadsafe" style runs the test again in a new process, instead of
+  // forking.  A forked child with a raw request in flight would die in
+  // CheckForFork(), before it reached the check in WaitFd().
+  GTEST_FLAG_SET(death_test_style, "threadsafe");
+  TestAio aio;
+  Pipe pipe;
+  char read_buf[4];
+  AsyncRequest read_req;
+  read_req.callback = [](Completion, void *) {};
+  aio.Poll(false);
+  aio.AsyncRead(pipe.read_fd(), read_buf, &read_req);
+  EXPECT_DEATH(aio.get()->WaitFd(), "before submitting AsyncRead");
+  aio.Cancel(&read_req);
+  while (!read_req.done) {
+    aio.Poll(true);
+  }
+}
+
+// Tests that calling WaitFd() again with a raw request in flight is fine.
+TEST_P(AioTest, ExternalDriverWaitFdTwice) {
+  if (!Backend().drives_its_own_loop) GTEST_SKIP() << "borrowed loop";
+  TestAio aio;
+  Pipe pipe;
+  const FileDescriptor wait_fd = aio.get()->WaitFd();
+  char read_buf[4];
+  AsyncRequest read_req;
+  read_req.callback = [](Completion, void *) {};
+  aio.AsyncRead(pipe.read_fd(), read_buf, &read_req);
+  EXPECT_EQ(aio.get()->WaitFd(), wait_fd);
+  aio.Cancel(&read_req);
+  while (!read_req.done) {
+    aio.Poll(true);
+  }
+}
+
+// Tests that PrepareToWait() dies if WaitFd() hasn't been called.
+TEST_P(AioTest, ExternalDriverPrepareToWaitBeforeWaitFdDeathTest) {
+  if (!Backend().drives_its_own_loop) GTEST_SKIP() << "borrowed loop";
+  if (Backend().driven_externally) GTEST_SKIP() << "this calls WaitFd() first";
+  TestAio aio;
+  aio.Poll(false);
+  EXPECT_DEATH(aio.get()->PrepareToWait(), "Call Aio::WaitFd\\(\\) before");
+}
+
+// Tests that calling PrepareToWait() or WaitFd() from inside a callback dies,
+// the same as Poll().
+TEST_P(AioTest, ExternalDriverCallsFromCallbackDeathTest) {
+  if (!Backend().drives_its_own_loop) GTEST_SKIP() << "borrowed loop";
+  const auto call_from_callback = [](void (*callback)(Completion, void *)) {
+    ScopedDeathTestWatchdog watchdog;
+    Aio aio;
+    aio.WaitFd();
+    Aio::Timer timer(&aio);
+    timer.Schedule(aos::monotonic_clock::now(), callback, &aio);
+    MarkFatalStatement();
+    while (!aio.Poll(false)) {
+    }
+  };
+  EXPECT_DEATH(call_from_callback([](Completion, void *aio) {
+                 static_cast<Aio *>(aio)->PrepareToWait();
+               }),
+               DiesAfterMarker("reentered"));
+  EXPECT_DEATH(call_from_callback([](Completion, void *aio) {
+                 static_cast<Aio *>(aio)->WaitFd();
+               }),
+               DiesAfterMarker("reentered"));
+}
+
+// Tests that calling Poll(), PrepareToWait() or WaitFd() from a before-wait
+// function dies when PrepareToWait() is what runs the function.
+TEST_P(AioTest, ExternalDriverCallsFromBeforeWaitDeathTest) {
+  if (!Backend().drives_its_own_loop) GTEST_SKIP() << "borrowed loop";
+  const auto call_from_before_wait = [](void (*function)(Aio *)) {
+    ScopedDeathTestWatchdog watchdog;
+    Aio aio;
+    aio.WaitFd();
+    aio.BeforeWait([&aio, function]() { function(&aio); });
+    MarkFatalStatement();
+    aio.PrepareToWait();
+  };
+  EXPECT_DEATH(call_from_before_wait([](Aio *aio) { aio->Poll(false); }),
+               DiesAfterMarker("reentered"));
+  EXPECT_DEATH(call_from_before_wait([](Aio *aio) { aio->PrepareToWait(); }),
+               DiesAfterMarker("reentered"));
+  EXPECT_DEATH(call_from_before_wait([](Aio *aio) { aio->WaitFd(); }),
+               DiesAfterMarker("reentered"));
+}
+
+// Tests that a forked child has to call WaitFd() again before PrepareToWait(),
+// and that WaitFd() returns the child's fd.
+TEST_P(AioTest, ExternalDriverWaitFdAgainAfterForkDeathTest) {
+  if (!Backend().drives_its_own_loop) GTEST_SKIP() << "borrowed loop";
+  // This style forks to run the statement.
+  GTEST_FLAG_SET(death_test_style, "fast");
+  // Its fds are lower than the ones that the Aio makes.
+  Pipe unused;
+  Aio aio;
+  aio.WaitFd();
+  aio.PrepareToWait();
+  EXPECT_DEATH(aio.PrepareToWait(), "again after a fork\\(\\)");
+  EXPECT_EXIT(
+      {
+        // Without this, the child's fd could get the same number as the
+        // parent's, and hide a mistake.
+        close(unused.read_fd());
+        close(unused.write_fd());
+        const FileDescriptor wait_fd = aio.WaitFd();
+        aio.Poll(false);
+        aio.PrepareToWait();
+        _exit(aio.WaitFd() == wait_fd ? 42 : 1);
+      },
+      ::testing::ExitedWithCode(42), "");
+}
+#endif  // !defined(_WIN32)
 
 }  // namespace aos::testing

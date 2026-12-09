@@ -17,6 +17,12 @@ std::unique_ptr<TestAioDriver> MakeHosting() {
   return std::make_unique<HostingAioDriver>();
 }
 
+#ifndef _WIN32
+std::unique_ptr<TestAioDriver> MakeExternal() {
+  return std::make_unique<ExternalAioDriver>();
+}
+#endif
+
 // The backends this platform has.  --aio_backend is fatal on any name the
 // platform has no backend for (see UnknownBackendDies).
 std::vector<AioBackend> Backends() {
@@ -36,6 +42,20 @@ std::vector<AioBackend> Backends() {
 #endif
 }
 
+// The same backends, driven by another event loop.
+std::vector<AioBackend> ExternalBackends() {
+#ifdef _WIN32
+  return {};
+#else
+  std::vector<AioBackend> result = Backends();
+  for (AioBackend &backend : result) {
+    backend.make = &MakeExternal;
+    backend.driven_externally = true;
+  }
+  return result;
+#endif
+}
+
 // io_uring's own behavior.  Empty everywhere else, which instantiates the
 // suite with no parameters -- gtest is told that is deliberate below.
 std::vector<AioBackend> IoUringBackend() {
@@ -49,6 +69,10 @@ std::vector<AioBackend> IoUringBackend() {
 }  // namespace
 
 INSTANTIATE_TEST_SUITE_P(AioBackends, AioTest, ::testing::ValuesIn(Backends()),
+                         &BackendTestName);
+
+INSTANTIATE_TEST_SUITE_P(ExternalAioBackends, AioTest,
+                         ::testing::ValuesIn(ExternalBackends()),
                          &BackendTestName);
 
 INSTANTIATE_TEST_SUITE_P(IoUring, AioIoUringTest,
