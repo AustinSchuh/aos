@@ -206,28 +206,26 @@ impl Pipeline {
     /// Encodes one I420 frame with `camera`'s encoder.  It does nothing if the encoder isn't
     /// running.
     ///
-    /// `capture_ns` is when the frame was captured, on the monotonic clock.  The RTP timestamp
-    /// comes from it, so jitter in the processing time doesn't change the playback timing.
-    pub fn push(&self, camera: u32, frame: Vec<u8>, capture_ns: i64) {
+    /// `capture_ns` is when the frame was captured, and `now_ns` is the current time.  Both are on
+    /// the event loop's monotonic clock.  The RTP timestamp comes from the capture time, so jitter
+    /// in the processing time doesn't change the playback timing.
+    pub fn push(&self, camera: u32, frame: Vec<u8>, capture_ns: i64, now_ns: i64) {
         let Some(encoder) = self.encoders.get(&camera) else {
             return;
         };
-        // GStreamer's system clock is the monotonic clock too.  So a frame's running time is its
-        // capture time minus the pipeline's base time.
-        let Some(base) = self.pipeline.base_time() else {
+        // GStreamer and the event loop can have different clocks.  For example, a simulation's
+        // clock starts at 0.  A frame's age is the same on both, so subtract it from GStreamer's
+        // current time to get when the frame was captured.
+        let Some(running) = self.pipeline.current_running_time() else {
             return;
         };
-        let Some(pts) = u64::try_from(capture_ns)
-            .ok()
-            .and_then(|capture| capture.checked_sub(base.nseconds()))
-        else {
-            return;
-        };
+        let age = gst::ClockTime::from_nseconds(now_ns.saturating_sub(capture_ns).max(0) as u64);
+        let pts = running.saturating_sub(age);
         let mut buffer = gst::Buffer::from_mut_slice(frame);
         buffer
             .get_mut()
             .expect("A new buffer is writable")
-            .set_pts(gst::ClockTime::from_nseconds(pts));
+            .set_pts(pts);
         // A full appsrc drops a frame without returning an error.  An error means that the pipeline
         // is shutting down.
         let _ = encoder.appsrc.push_buffer(buffer);
