@@ -29,6 +29,16 @@ struct CharucoDetection {
   cv::Vec3d tvec;
 };
 
+// Adds to the inner corners of `board` found in `image` (ids and where, as
+// interpolateCornersCharuco gives them) those next to them whose markers
+// weren't read: each is predicted from the corners around it, refined to the
+// checker corner there, and kept if it stays near the prediction and the
+// squares around it are black and white the way the board's are.  Grows out
+// from the corners found until no more are.
+void GrowCharucoCorners(const cv::Ptr<cv::aruco::CharucoBoard> &board,
+                        const cv::Mat &image, std::vector<int> &ids,
+                        std::vector<cv::Point2f> &corners);
+
 // Finds `board` in `image` (grayscale or BGR).  Interpolates the corners
 // twice: without the calibration, for a calibration to use (refined with
 // RefineCharucoCorners), and with it, for a better pose.

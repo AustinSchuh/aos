@@ -85,5 +85,53 @@ TEST(CharucoDetectorTest, FindsCornersToAFewHundredthsOfAPixel) {
   EXPECT_LT(rms, 0.2);
 }
 
+// Corners whose markers weren't read are found from their neighbours, where
+// they are: half the board's dropped, all of them come back, as accurate as
+// the rest.
+TEST(CharucoDetectorTest, GrowsCornersFromTheirNeighbours) {
+  cv::Ptr<cv::aruco::CharucoBoard> board = MakeCharucoBoard(BoardSpec{});
+  const cv::Vec3d rvec(0.3, -0.25, 0.1);
+  cv::Mat R;
+  cv::Rodrigues(rvec, R);
+  cv::setRNGSeed(5);
+  const cv::Mat t = cv::Mat(cv::Vec3d(0.05, -0.03, 1.1)) -
+                    R * cv::Mat(cv::Vec3d(0.28, 0.18, 0.0));
+  const Rendered rendered =
+      Degrade(Render(board, rvec, cv::Vec3d(t), 4), 0.8, 2.0);
+  const CharucoDetection all =
+      DetectCharuco(board, rendered.image,
+                    CameraLens{.camera_matrix = CameraMatrix(),
+                               .dist_coeffs = cv::Mat::zeros(5, 1, CV_64F),
+                               .kannala_brandt = false});
+  const int nx = board->getChessboardSize().width - 1;
+  // The left half's.
+  std::vector<int> ids;
+  std::vector<cv::Point2f> corners;
+  for (size_t k = 0; k < all.ids.size(); ++k) {
+    if (all.ids[k] % nx < nx / 2) {
+      ids.push_back(all.ids[k]);
+      corners.push_back(all.corners[k]);
+    }
+  }
+  ASSERT_LT(ids.size(), all.ids.size() * 2 / 3);
+  GrowCharucoCorners(board, rendered.image, ids, corners);
+  EXPECT_EQ(ids.size(), all.ids.size());
+  double sum = 0;
+  for (size_t k = 0; k < ids.size(); ++k) {
+    const cv::Point2f d = corners[k] - rendered.truth[ids[k]];
+    sum += d.dot(d);
+  }
+  EXPECT_LT(std::sqrt(sum / std::max<size_t>(1, ids.size())), 0.05);
+
+  // On a blank image, nothing is added.
+  std::vector<int> blank_ids = ids;
+  std::vector<cv::Point2f> blank_corners = corners;
+  blank_ids.resize(10);
+  blank_corners.resize(10);
+  GrowCharucoCorners(board, cv::Mat(kHeight, kWidth, CV_8U, cv::Scalar(128)),
+                     blank_ids, blank_corners);
+  EXPECT_EQ(blank_ids.size(), 10u);
+}
+
 }  // namespace
 }  // namespace frc::vision::testing
