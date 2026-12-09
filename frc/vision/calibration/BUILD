@@ -551,6 +551,23 @@ flatbuffer_ts_library(
     deps = ["//frc/vision:calibration_ts_fbs"],
 )
 
+# How well the detector finds the board in a wide lens's corners, with
+# different settings: renders the guidance's corner targets through the
+# kayeton's lens.
+cc_test(
+    name = "charuco_corner_bench",
+    srcs = ["charuco_corner_bench.cc"],
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":charuco_detector",
+        ":lens_estimate",
+        "//aos/testing:googletest",
+        "//frc/vision/util:charuco_board",
+        "//third_party:opencv",
+    ],
+)
+
 cc_library(
     name = "charuco_detector",
     srcs = ["charuco_detector.cc"],
