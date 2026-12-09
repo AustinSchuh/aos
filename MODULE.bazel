@@ -294,6 +294,15 @@ single_version_override(
 bazel_dep(name = "rawrtc", version = "0.5.2")
 bazel_dep(name = "rawrtc_re", version = "0.6.0-3.bcr.1")
 
+# Gather loopback addresses when RAWRTC_GATHER_LOOPBACK is set, so web_proxy
+# can reach a browser in a test's sandbox, which has only loopback.
+single_version_override(
+    module_name = "rawrtc",
+    patch_strip = 1,
+    patches = ["//third_party:rawrtc/0001-Gather-loopback-addresses-when-asked.patch"],
+    version = "0.5.2",
+)
+
 bazel_dep(name = "bazel_iwyu", version = "0.0.4", dev_dependency = True)
 
 bazel_dep(name = "rules_shell", version = "0.8.0")
