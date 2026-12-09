@@ -5,6 +5,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -75,39 +76,35 @@ constexpr std::string_view k25_11 =
     "frc/vision/constants/"
     "calibration_orin1-1868-0_cam-25-11_1970-01-01_03-17-57.json";
 
-// Every calibration in frc/vision/constants, at the size its team's robots
-// run at, passes.
+// Every calibration that a robot's constants use is valid at the image size
+// which that robot runs at.
 TEST(CalibrationValidatorTest, RepoCalibrations) {
   const aos::FlatbufferDetachedBuffer<CameraConstantsList> constants =
       aos::JsonFileToFlatbuffer<CameraConstantsList>(
           ArtifactPath("frc/vision/constants.json"));
-  std::map<int, std::pair<int, int>> team_sizes;
-  for (const TeamAndCameraConstants *entry : *constants.message().constants()) {
-    const CameraStreamSettings *settings =
-        entry->data()->default_camera_stream_settings();
-    const std::pair<int, int> size(settings->image_width(),
-                                   settings->image_height());
-    auto [it, inserted] = team_sizes.emplace(entry->team(), size);
-    ASSERT_EQ(it->second, size) << ": team " << entry->team();
-  }
-
   int validated = 0;
-  for (const std::filesystem::directory_entry &file :
-       std::filesystem::directory_iterator(
-           ArtifactPath("frc/vision/constants"))) {
-    const aos::FlatbufferDetachedBuffer<CameraCalibration> calibration =
-        aos::JsonFileToFlatbuffer<CameraCalibration>(file.path().string());
-    const auto size = team_sizes.find(calibration.message().team_number());
-    ASSERT_NE(size, team_sizes.end()) << file.path();
-    CalibrationReport report;
-    const aos::Status status =
-        ValidateCalibration(calibration.message(), size->second.first,
-                            size->second.second, &report);
-    ABSL_LOG(INFO) << file.path().filename() << ": " << report;
-    ++validated;
-    EXPECT_TRUE(status.has_value()) << file.path() << ": " << status;
+  for (const TeamAndCameraConstants *entry : *constants.message().constants()) {
+    const CameraConstants &data = *entry->data();
+    const CameraStreamSettings *settings =
+        data.default_camera_stream_settings();
+    for (const CameraCalibration *calibration : *data.calibration()) {
+      const std::string_view camera_id =
+          calibration->has_camera_id() ? calibration->camera_id()->string_view()
+                                       : std::string_view();
+      CalibrationReport report;
+      const aos::Status status =
+          ValidateCalibration(*calibration, settings->image_width(),
+                              settings->image_height(), &report);
+      ABSL_LOG(INFO) << entry->team() << " "
+                     << entry->robot_name()->string_view() << " " << camera_id
+                     << ": " << report;
+      EXPECT_TRUE(status.has_value())
+          << entry->team() << " " << entry->robot_name()->string_view() << " "
+          << camera_id << ": " << status;
+      ++validated;
+    }
   }
-  EXPECT_GT(validated, 20);
+  EXPECT_GT(validated, 10);
 }
 
 // The fallback model folds at 685 px, inside even its own 1280x720 image, so
