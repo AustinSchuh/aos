@@ -6,6 +6,7 @@
 
 pub mod api;
 pub mod condition;
+pub mod mcp;
 
 use std::{
     ffi::CString,
@@ -277,7 +278,8 @@ pub fn router(options: Options, api: mpsc::UnboundedSender<api::ApiRequest>) -> 
     let foxglove_ws = options.foxglove_ws.clone();
     let mut router = Router::new()
         .route("/healthz", get(|| async { "ok" }))
-        .merge(api::router(api))
+        .merge(api::router(api.clone()))
+        .merge(mcp::router(api))
         .route(
             "/ws",
             get(move |upgrade: WebSocketUpgrade| {

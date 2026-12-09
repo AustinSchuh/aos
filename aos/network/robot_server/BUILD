@@ -12,6 +12,7 @@ rust_library(
         "api.rs",
         "condition.rs",
         "lib.rs",
+        "mcp.rs",
     ],
     crate_name = "robot_server",
     test_data = glob(["testdata/*"]) + [
@@ -42,6 +43,7 @@ rust_library(
         "@crate_index//:hyper-util",
         "@crate_index//:libc",
         "@crate_index//:log",
+        "@crate_index//:rmcp",
         "@crate_index//:rustls",
         "@crate_index//:rustls-pki-types",
         "@crate_index//:serde_json",
