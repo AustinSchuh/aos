@@ -14,6 +14,14 @@ enum ImageFormat : uint8 {
   BGR8 = 4,
   // BGRA, 8 bits/pixel, row major.  A is "alpha" here
   BGRA8 = 5,
+  // 8 bit planar YUV 4:2:0 (I420).  The Y plane is first, with rows x cols
+  // bytes, row major.  The U and V planes follow, and each is (rows + 1) / 2 x
+  // (cols + 1) / 2.
+  //
+  // The Y plane is the same as a MONO8 image.  Anything which only needs gray
+  // can read the first rows * cols bytes.  Decoders publish images from color
+  // cameras in this format.
+  YUV420 = 6,
 }
 
 table CameraImage {
