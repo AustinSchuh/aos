@@ -10,6 +10,7 @@
 
 #include "absl/flags/flag.h"
 #include "absl/log/absl_check.h"
+#include "absl/log/absl_log.h"
 
 #include "aos/logging/logging.h"
 #include "aos/uuid.h"
@@ -355,6 +356,21 @@ V4L2ReaderBase::BufferInfo V4L2ReaderBase::DequeueBuffer() {
     ABSL_CHECK_EQ(ImageSize(), buffer.length);
     memory_size = buffer.length;
   }
+
+  // uvcvideo still delivers frames which the camera flagged as bad in its
+  // payload headers, because its nodrop option defaults to 1.  The usual cause
+  // is too little isochronous bandwidth.  The camera then drops the end of the
+  // frame, which leaves a JPEG that the decoder rejects.  Requeue the buffer
+  // instead of sending it.
+  //
+  // The first frame after starting the stream is often flagged too.
+  if (buffer.flags & V4L2_BUF_FLAG_ERROR) {
+    ++error_frames_;
+    ftrace_.FormatEvent("Dropped buffer %d flagged as an error", buffer.index);
+    MarkBufferToBeEnqueued(buffer.index);
+    return DequeueBuffer();
+  }
+
   ABSL_CHECK(buffer.flags & V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC);
   if (!absl::GetFlag(FLAGS_ignore_timestamps)) {
     // Require that we have good timestamp on images
