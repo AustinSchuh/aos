@@ -210,6 +210,20 @@ class GpuDetector {
     distortion_coefficients_ = distortion_coefficients;
   }
 
+  // Maps each 8 bit pixel value to a value proportional to the light which
+  // produced it.  Used when refining tag edges.
+  using EdgeLinearizationTable = std::array<float, 256>;
+  // Returns the table which undoes the sRGB transfer function (IEC 61966-2-1).
+  // Its values go from 0 to 255.
+  static EdgeLinearizationTable SrgbEdgeLinearization();
+  // Sets the table to map pixels through before refining edges.  With nullopt,
+  // the default, pixels are used as they are.  That's right for a camera whose
+  // pixel values are already proportional to light.
+  void SetEdgeLinearization(
+      std::optional<EdgeLinearizationTable> edge_linearization) {
+    edge_linearization_ = edge_linearization;
+  }
+
   // (Re-)distort pixels based on our camera model, using pinhole camera model.
   // See frc::apriltag::ReDistort.
   static void ReDistort(double *u, double *v, const CameraMatrix *camera_matrix,
@@ -222,11 +236,13 @@ class GpuDetector {
 
   // Moves quad's corners onto the strongest gradients in image near its
   // edges, fitting each edge's line in undistorted pixels.  td->quad_decimate
-  // must be 2.
-  static void RefineEdges(const apriltag_detector_t *td,
-                          const image_u8_t *image, struct quad *quad,
-                          const CameraMatrix *camera_matrix,
-                          const DistCoeffs *distortion_coefficients);
+  // must be 2.  If linearization isn't null, each pixel is mapped through it
+  // first.  See SetEdgeLinearization.
+  static void RefineEdges(
+      const apriltag_detector_t *td, const image_u8_t *image, struct quad *quad,
+      const CameraMatrix *camera_matrix,
+      const DistCoeffs *distortion_coefficients,
+      const EdgeLinearizationTable *linearization = nullptr);
 
  private:
   // Enqueues everything from labeling the thresholded image to fitting quads
@@ -438,6 +454,8 @@ class GpuDetector {
 
   CameraMatrix camera_matrix_;
   DistCoeffs distortion_coefficients_;
+
+  std::optional<EdgeLinearizationTable> edge_linearization_;
 
   // The quad fit for each blob, and whether it is valid.  Mapped so the host
   // reads them where the GPU writes them.
