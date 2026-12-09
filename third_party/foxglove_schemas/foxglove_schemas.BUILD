@@ -1,5 +1,6 @@
 load("@aos//aos:flatbuffers.bzl", "cc_static_flatbuffer")
-load("@aos//aos/flatbuffers:defs.bzl", "DEFAULT_FLATC_ARGS")
+load("@aos//aos/flatbuffers:build_defs.bzl", "flatbuffer_rust_library")
+load("@aos//aos/flatbuffers:defs.bzl", "DEFAULT_FLATC_ARGS", "DEFAULT_FLATC_RUST_ARGS")
 load("@aos//aos/flatbuffers:generate.bzl", "static_flatbuffer")
 load("@bazel_lib//lib:copy_file.bzl", "copy_file")
 load("@rules_license//rules:license.bzl", "license")
@@ -63,3 +64,12 @@ static_flatbuffer(
     target = ":non_table_schemas_reflection_out",
     visibility = ["//visibility:public"],
 ) for filename in NON_TABLE_SCHEMAS]
+
+# These are all in one crate, like they are for C++.
+flatbuffer_rust_library(
+    name = "schemas_rust_fbs",
+    srcs = SCHEMAS,
+    crate_name = "foxglove_schemas_rust_fbs",
+    flatc_args = [arg for arg in DEFAULT_FLATC_RUST_ARGS if arg != "--require-explicit-ids"],
+    visibility = ["//visibility:public"],
+)
