@@ -27,6 +27,12 @@ table TurboJpegDecoderStatus {
   // If this approaches the detector's --max_image_age_ms, detections are
   // about to go dark (nvjpeg_decoder only).
   max_publish_age_ms:uint (id: 6);
+  // The time which the counts above cover, in nanoseconds.  It starts at the
+  // previous status, or when the decoder started if this is the first.  With
+  // this, one status is enough to compute the decode rate.
+  //
+  // This is always set, and is always more than 0.
+  period_ns:int64 (id: 7);
 }
 
 root_type TurboJpegDecoderStatus;
