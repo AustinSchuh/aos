@@ -238,6 +238,70 @@ class Aio {
   // queued and returns without blocking.
   bool should_run() const;
 
+  // --- Driving the loop from another event loop ---
+  //
+  // Run() and Poll(true) block in this Aio's own kernel wait.  That doesn't
+  // work for a program whose outer loop is another event loop, such as tokio.
+  // It calls Poll(false) instead, and waits in the outer loop.  PrepareToWait()
+  // and WaitFd() tell it what to wait for:
+  //
+  //   aio.WaitFd();
+  //   while (true) {
+  //     const Aio::ExternalWait wait = aio.PrepareToWait();
+  //     // Run the outer loop once.  Don't let it block if wait.poll_now is
+  //     // set.  Otherwise, it can block until WaitFd() is readable or
+  //     // wait.deadline has passed, whichever comes first.
+  //     aio.Poll(false);
+  //   }
+  //
+  // This splits Poll(true) in two.  PrepareToWait() does what comes before the
+  // wait, and Poll(false) does what comes after it.  Poll(false) runs at most
+  // one callback, so the outer loop gets a turn after each one.
+  //
+  // Make all of these calls from the same thread.  Callbacks run inside
+  // Poll(false).  Don't use Run() or Poll(true) on the same Aio.
+  //
+  // Not yet implemented on Windows.
+  //
+  // See documentation/adr/0008-tokio-on-the-event-loop-thread.md.
+
+  // What the outer loop should wait for.  PrepareToWait() returns this.
+  struct ExternalWait {
+    // Poll(false) has work to do now, so don't wait.
+    bool poll_now = false;
+    // When to call Poll(false) again, even if WaitFd() hasn't become readable.
+    // This is max_time if there is no deadline.
+    aos::monotonic_clock::time_point deadline = aos::monotonic_clock::max_time;
+  };
+
+  // Gets this Aio ready for the outer loop to wait, and returns what to wait
+  // for.  Call this right before the outer loop waits, from outside Poll().
+  //
+  // This runs the BeforeWait() functions.  It sets poll_now if any requests
+  // were made since the last Poll(), because Poll() is what submits them.
+  //
+  // The result is only valid until something else uses this Aio, like
+  // scheduling a timer or submitting a request.  After that, call this again
+  // before waiting.
+  //
+  // Call WaitFd() first.  This dies if it hasn't been called, or hasn't been
+  // called again since a fork().
+  ExternalWait PrepareToWait();
+
+  // Returns an fd that becomes readable when Poll(false) has work to do.  Some
+  // backends don't report timers this way, so also wake up at
+  // ExternalWait::deadline.
+  //
+  // Only wait for the fd to be readable, and never read from it.  It is
+  // level-triggered, and Poll() does whatever is needed to clear it.
+  //
+  // The first call has to come before any AsyncRead() or AsyncWrite().  It dies
+  // if one is in flight.
+  //
+  // The fd changes after a fork(), so the child has to call this again, with
+  // the same rule.
+  FileDescriptor WaitFd();
+
   // Schedules an asynchronous read on a file descriptor.
   //
   // How many raw requests may be in flight on one fd at once is
@@ -387,7 +451,10 @@ class Aio {
   using BeforeWaitId = uint64_t;
 
   // Registers a function to be executed just before blocking on events.
-  // Returns what RemoveBeforeWait() takes to remove it again.
+  //
+  // It runs at the start of every Poll(), whether or not that blocks.  If
+  // another event loop drives this Aio, only PrepareToWait() runs it. Returns
+  // what RemoveBeforeWait() takes to remove it again.
   BeforeWaitId BeforeWait(std::function<void()> function);
 
   // Removes a function BeforeWait() registered, so it is never called again.

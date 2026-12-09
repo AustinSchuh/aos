@@ -655,11 +655,7 @@ bool ReadinessBackend::Poll(bool block) {
       << "Aio::Poll() reentered from inside a completion callback, a "
          "before-wait function, or a destructor the loop ran; wait by "
          "returning to the event loop instead";
-  struct InPoll {
-    bool *in_poll;
-    explicit InPoll(bool *p) : in_poll(p) { *in_poll = true; }
-    ~InPoll() { *in_poll = false; }
-  } in_poll_guard(&in_poll_);
+  const InPollGuard in_poll_guard(&in_poll_);
 
   CheckForFork();
 
@@ -680,12 +676,45 @@ bool ReadinessBackend::Poll(bool block) {
   return processed;
 }
 
-bool ReadinessBackend::PollOnce(bool block) {
+Aio::ExternalWait ReadinessBackend::PrepareToWait() {
+  ABSL_CHECK(!in_poll_)
+      << "Aio::PrepareToWait() reentered from inside a completion callback, a "
+         "before-wait function, or a destructor the loop ran; call it from the "
+         "outer loop, between Poll()s";
+  {
+    // If a before-wait function calls Poll(), it dies, the same as it would
+    // inside Poll().
+    const InPollGuard in_poll_guard(&in_poll_);
+    CheckForFork();
+    RunBeforeWaitFunctions();
+  }
+  Aio::ExternalWait wait;
+  // Poll(false) has work to do if either of these isn't empty:
+  //
+  // - ready_ holds completions that haven't been delivered yet.
+  // - pending_ holds requests that were submitted or canceled since the last
+  //   Poll().  Only the next Poll() handles them, so WaitFd() won't become
+  //   readable for them.
+  //
+  // Everything else is registered with the poller that WaitFd() returns: the
+  // fds, the timers (timerfds or kqueue timers) and the wakeup.  So there is
+  // never a deadline to report, and it stays at max_time.
+  wait.poll_now = !ready_.empty() || !pending_.empty();
+  return wait;
+}
+
+void ReadinessBackend::RunBeforeWaitFunctions() {
   if (!before_wait_functions_.empty()) {
     before_wait_functions_.Run();
     // Again, since a before-wait function may have forked, and the child
     // would otherwise wait on the parent's kernel objects.
     CheckForFork();
+  }
+}
+
+bool ReadinessBackend::PollOnce(bool block) {
+  if (!driven_externally()) {
+    RunBeforeWaitFunctions();
   }
 
   bool processed = false;

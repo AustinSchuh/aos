@@ -1,12 +1,29 @@
 #include "aos/events/aio.h"
 
 #include "absl/log/absl_check.h"
+#include "absl/log/absl_log.h"
 
 #include "aos/events/aio_internal.h"
+#ifndef _WIN32
+#include "aos/events/aio_unix.h"
+#endif
 #include "aos/ipc_lib/thread_signal.h"
 #include "aos/realtime.h"
 
 namespace aos {
+namespace {
+
+// Returns a count that is different in a forked child.  Windows doesn't have
+// fork().
+size_t ForkCount() {
+#ifdef _WIN32
+  return 0;
+#else
+  return internal::ForkCount();
+#endif
+}
+
+}  // namespace
 
 void Aio::Impl::CheckNoRawRequestsInFlightOnFork() const {
   ABSL_CHECK(!HasRawRequestsInFlight())
@@ -33,6 +50,40 @@ bool Aio::Poll(bool block) { return impl_->Poll(block); }
 void Aio::Quit() { impl_->Quit(); }
 
 bool Aio::should_run() const { return impl_->should_run(); }
+
+Aio::ExternalWait Aio::PrepareToWait() {
+  ABSL_CHECK(impl_->wait_fd_fork_count_ == ForkCount())
+      << ": Call Aio::WaitFd() before Aio::PrepareToWait(), and again after a "
+         "fork()";
+  ExternalWait wait = impl_->PrepareToWait();
+  // A before-wait function can fork.  Then the child has to call WaitFd() again
+  // before it waits.
+  if (impl_->wait_fd_fork_count_ != ForkCount()) {
+    wait.poll_now = true;
+  }
+  return wait;
+}
+
+FileDescriptor Aio::WaitFd() {
+  // A forked child needs its own kernel objects before this returns one.
+  impl_->CheckForFork();
+  // Check this here instead of in the backends that need it, so that a program
+  // which works with one backend works with all of them.
+  if (impl_->wait_fd_fork_count_ != ForkCount()) {
+    ABSL_CHECK(!impl_->HasRawRequestsInFlight())
+        << ": Call Aio::WaitFd() before submitting AsyncRead/AsyncWrite";
+    impl_->wait_fd_fork_count_ = ForkCount();
+  }
+  return impl_->WaitFd();
+}
+
+Aio::ExternalWait Aio::Impl::PrepareToWait() {
+  ABSL_LOG(FATAL) << "This Aio backend can't be driven by another event loop";
+}
+
+FileDescriptor Aio::Impl::WaitFd() {
+  ABSL_LOG(FATAL) << "This Aio backend can't be driven by another event loop";
+}
 
 void Aio::AsyncRead(FileDescriptor fd, std::span<char> buffer,
                     AsyncRequest *request) {

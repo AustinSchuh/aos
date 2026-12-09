@@ -81,6 +81,10 @@ struct AioBackend {
   // AioIoUringTest rather than being guarded here.
   bool is_io_uring = false;
 
+  // Another event loop does the waiting.  See ExternalAioDriver.  `name` is
+  // the backend underneath.
+  bool driven_externally = false;
+
   // --aio_backend picks this one.  A guest backend is chosen by construction
   // instead, and its name is not a value the flag accepts.
   bool selected_by_flag = true;
@@ -211,6 +215,22 @@ class HostingAioDriver : public TestAioDriver {
  private:
   Aio aio_;
 };
+
+#ifndef _WIN32
+// Drives a backend the way another event loop does (see Aio::PrepareToWait()).
+// It only calls Poll(false), and waits with poll(2).
+class ExternalAioDriver : public TestAioDriver {
+ public:
+  ExternalAioDriver();
+
+  Aio *aio() override { return &aio_; }
+  bool Poll(bool block) override;
+  void Run() override;
+
+ private:
+  Aio aio_;
+};
+#endif
 
 }  // namespace aos::testing
 

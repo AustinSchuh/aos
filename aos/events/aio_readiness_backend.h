@@ -64,6 +64,7 @@ class ReadinessBackend : public Aio::Impl {
   bool should_run() const final;
   void Quit() final;
   bool Poll(bool block) final;
+  Aio::ExternalWait PrepareToWait() final;
 
   void AsyncRead(FileDescriptor fd, std::span<char> buffer,
                  AsyncRequest *request) final;
@@ -196,14 +197,30 @@ class ReadinessBackend : public Aio::Impl {
   // Rebuilds if the process forked since we last looked.  Every public
   // entry point calls this first, so a forked child that submits work
   // before its first Poll() operates on live kernel state.
-  void CheckForFork();
+  void CheckForFork() final;
 
   // True for all of Poll(), including the scrub of retired registrations
   // that runs after the dispatch guard drops: that scrub destroys
   // std::functions, and their captures' destructors are user code too.
   // Backs Poll()'s reentrancy CHECK, like IoUringImpl's in_poll_.
   bool in_poll_ = false;
+  // Sets in_poll_ until it is destroyed.
+  class InPollGuard {
+   public:
+    explicit InPollGuard(bool *in_poll) : in_poll_(in_poll) {
+      *in_poll_ = true;
+    }
+    ~InPollGuard() { *in_poll_ = false; }
+    InPollGuard(const InPollGuard &) = delete;
+    InPollGuard &operator=(const InPollGuard &) = delete;
+
+   private:
+    bool *const in_poll_;
+  };
+
   BeforeWaitFunctions before_wait_functions_;
+  // Runs before_wait_functions_, and then checks whether one of them forked.
+  void RunBeforeWaitFunctions();
 
   // Quit() writes these from other threads and from a signal handler
   // (ShmEventLoop's SIGINT/SIGHUP/SIGTERM handler), and should_run() reads
