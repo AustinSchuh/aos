@@ -14,22 +14,23 @@ import {Capture, coverage} from '../lib/calibration.js';
 /** The coverage grid's cells across, without an uncertainty map; rows follow the image's shape. */
 const GRID_COLUMNS = 16;
 
-/** The uncertainty map's colours: low recedes into the dark page, high is hot. */
-const RAMP = [
-  '#0d366b',
-  '#104281',
-  '#1c5cab',
-  '#2a78d6',
-  '#5598e7',
-  '#86b6ef',
-  '#e8c070',
-  '#f09a4a',
-  '#e8663a',
-  '#d93a2b',
+/**
+ * The uncertainty map's colours, each at an uncertainty in pixels, between them blended on a log
+ * scale: below the 0.2 px a calibration aims for, it recedes into the dark page; from there each
+ * step that matters (0.35, 0.5, 1, 2 px) is its own hue, hot by 2.
+ */
+const STOPS: readonly (readonly [number, string])[] = [
+  [0.05, '#0d366b'],
+  [0.1, '#2a78d6'],
+  [0.2, '#25b5a8'],
+  [0.35, '#7cc94a'],
+  [0.5, '#e6d14a'],
+  [1, '#f0953f'],
+  [2, '#dc3b2b'],
+  [5, '#9e1d6e'],
 ];
-/** The map's scale, in pixels, log. */
-const LOW_PX = 0.05;
-const HIGH_PX = 50;
+const LOW_PX = STOPS[0]![0];
+const HIGH_PX = STOPS[STOPS.length - 1]![0];
 
 function hex(colour: string): [number, number, number] {
   return [1, 3, 5].map((i) => parseInt(colour.slice(i, i + 2), 16)) as [
@@ -39,21 +40,37 @@ function hex(colour: string): [number, number, number] {
   ];
 }
 
+/** Where `px` is along the scale, 0 to 1. */
+export function rampPosition(px: number): number {
+  return (
+    (Math.log10(Math.min(HIGH_PX, Math.max(LOW_PX, px))) - Math.log10(LOW_PX)) /
+    (Math.log10(HIGH_PX) - Math.log10(LOW_PX))
+  );
+}
+
 /** The colour of `px` of uncertainty. */
 export function rampColour(px: number): string {
-  const t =
-    (Math.log10(Math.min(HIGH_PX, Math.max(LOW_PX, px))) - Math.log10(LOW_PX)) /
-    (Math.log10(HIGH_PX) - Math.log10(LOW_PX));
-  const f = t * (RAMP.length - 1);
-  const i = Math.min(RAMP.length - 2, Math.floor(f));
-  const u = f - i;
-  const a = hex(RAMP[i]!);
-  const b = hex(RAMP[i + 1]!);
+  const x = Math.log10(Math.min(HIGH_PX, Math.max(LOW_PX, px)));
+  let i = 0;
+  while (i < STOPS.length - 2 && x > Math.log10(STOPS[i + 1]![0])) ++i;
+  const x0 = Math.log10(STOPS[i]![0]);
+  const x1 = Math.log10(STOPS[i + 1]![0]);
+  const u = Math.min(1, Math.max(0, (x - x0) / (x1 - x0)));
+  const a = hex(STOPS[i]![1]);
+  const b = hex(STOPS[i + 1]![1]);
   return `rgb(${a.map((c, k) => Math.round(c + (b[k]! - c) * u)).join(',')})`;
 }
 
-/** The ramp as a CSS gradient, for its legend. */
-export const RAMP_GRADIENT = `linear-gradient(90deg, ${RAMP.join(', ')})`;
+/** The ramp as a CSS gradient, for its legend, each colour where it is. */
+export const RAMP_GRADIENT = `linear-gradient(90deg, ${STOPS.map(
+  ([px, colour]) => `${colour} ${(100 * rampPosition(px)).toFixed(1)}%`,
+).join(', ')})`;
+
+/** The legend's marks: each stop but 0.35 (too near 0.5 to fit), where it is. */
+export const RAMP_TICKS = STOPS.filter(([px]) => px !== 0.35).map(([px]) => ({
+  label: px >= HIGH_PX ? `${px}+ px` : `${px}`,
+  left: 100 * rampPosition(px),
+}));
 
 /**
  * Where the lens is uncertain, and where the captures are: calibration_server's uncertainty
@@ -74,10 +91,9 @@ export const RAMP_GRADIENT = `linear-gradient(90deg, ${RAMP.join(', ')})`;
     <div class="uncertainty-ramp" *ngIf="hasMap">
       <span class="ramp" [style.background]="rampGradient"></span>
       <span class="ticks">
-        <span>0.05 px</span>
-        <span>0.5</span>
-        <span>5</span>
-        <span>50 px</span>
+        <span *ngFor="let tick of rampTicks" [style.left.%]="tick.left">{{
+          tick.label
+        }}</span>
       </span>
     </div>
     <div class="samples-legend">
@@ -124,6 +140,7 @@ export class SamplesView implements AfterViewInit, OnChanges {
 
   readonly residualScale = 50;
   readonly rampGradient = RAMP_GRADIENT;
+  readonly rampTicks = RAMP_TICKS;
 
   get hasMap(): boolean {
     return (

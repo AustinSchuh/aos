@@ -748,13 +748,28 @@ main.calibrate .calibrate-live camera-tile.captured {
   border-radius: 3px;
 }
 
+/* Each mark under its colour: the stops aren't evenly spaced. */
 .uncertainty-ramp .ticks {
-  display: flex;
-  justify-content: space-between;
+  position: relative;
+  height: 14px;
   font:
     11px ui-monospace,
     monospace;
   color: var(--muted);
+}
+
+.uncertainty-ramp .ticks span {
+  position: absolute;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+
+.uncertainty-ramp .ticks span:first-child {
+  transform: none;
+}
+
+.uncertainty-ramp .ticks span:last-child {
+  transform: translateX(-100%);
 }
 
 .board-form {
