@@ -364,9 +364,15 @@ void KayetonV4L2Reader::SetIspSettings(const KayetonIspSettings *settings) {
   // reloads them all, so they go out with the next frame after any of those.
   std::optional<double> analog_gain;
   if (settings != nullptr && settings->has_analog_gain()) {
-    analog_gain = settings->analog_gain();
-    ABSL_CHECK_GE(*analog_gain, KayetonCamera::kMinAnalogGain);
-    ABSL_CHECK_LE(*analog_gain, KayetonCamera::kMaxAnalogGain);
+    // A float: the nearest one to kMaxAnalogGain (14.576) is a hair over it,
+    // so check against the floats nearest the limits, then clamp.
+    ABSL_CHECK_GE(settings->analog_gain(),
+                  static_cast<float>(KayetonCamera::kMinAnalogGain));
+    ABSL_CHECK_LE(settings->analog_gain(),
+                  static_cast<float>(KayetonCamera::kMaxAnalogGain));
+    analog_gain = std::clamp<double>(settings->analog_gain(),
+                                     KayetonCamera::kMinAnalogGain,
+                                     KayetonCamera::kMaxAnalogGain);
   }
   const double digital_gain =
       settings != nullptr && settings->has_digital_gain()
