@@ -3,8 +3,8 @@
 //! Over HTTPS, with the robot's certificate, this serves:
 //!
 //! * The robot's web pages.  These are the same ones that `web_proxy` serves from its `--data_dir`.
-//! * `/ws` and `/foxglove`.  These are proxied to websockets on other servers, so that browsers and
-//!   the Foxglove web app can connect to them over `wss://`.
+//! * `/ws`, `/foxglove`, and any paths from `--proxy`.  These are proxied to websockets on other
+//!   servers, so that browsers and the Foxglove web app can connect to them over `wss://`.
 //!
 //! Over plain HTTP, it serves a page that checks whether this computer trusts the certificate.
 //!
@@ -59,6 +59,7 @@ fn main() {
         data_dir: app.data_dir.clone(),
         web_proxy_ws: format!("ws://127.0.0.1:{}/ws", app.web_proxy_port),
         foxglove_ws: format!("ws://127.0.0.1:{}", app.foxglove_port),
+        proxies: app.proxies.clone(),
     };
     log::info!(
         "Serving HTTPS on {} and HTTP on {} as {}",
