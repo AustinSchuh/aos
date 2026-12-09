@@ -1,5 +1,8 @@
 #include "aos/events/simulated_event_loop.h"
 
+#include <poll.h>
+
+#include <algorithm>
 #include <chrono>
 #include <functional>
 #include <future>
@@ -17,6 +20,7 @@
 #include "aos/events/function_scheduler.h"
 #include "aos/events/logging/logger_generated.h"
 #include "aos/events/message_counter.h"
+#include "aos/events/pipe.h"
 #include "aos/events/test_message_generated.h"
 #include "aos/network/message_bridge_client_generated.h"
 #include "aos/network/message_bridge_server_generated.h"
@@ -497,10 +501,78 @@ TEST(SimulatedEventLoopTest, RunForTimerHandler) {
   EXPECT_EQ(counter, 10);
 }
 
-// Tests that events are paced from the moment the replay rate goes from
-// infinite to finite, instead of rushing to catch up on the time since the
-// start.
-TEST(SimulatedEventLoopTest, InfiniteRateToRealtime) {
+// Runs the simulation the way an outer event loop does, instead of calling
+// Run().  This uses poll(2) as the outer loop's wait.  See
+// SimulatedEventLoopFactory::StartExternalRun().
+Status RunExternally(SimulatedEventLoopFactory *factory) {
+  Aio *aio = factory->scheduler_aio();
+  const FileDescriptor wait_fd = aio->WaitFd();
+  AOS_RETURN_IF_ERROR(factory->StartExternalRun());
+  while (factory->is_running()) {
+    const Aio::ExternalWait wait = aio->PrepareToWait();
+    // Don't wait for more than a second, so that a mistake fails instead of
+    // hanging.
+    const monotonic_clock::duration timeout =
+        wait.poll_now
+            ? monotonic_clock::duration::zero()
+            : std::clamp<monotonic_clock::duration>(
+                  wait.deadline - monotonic_clock::now(),
+                  monotonic_clock::duration::zero(), chrono::seconds(1));
+    struct pollfd pfd;
+    pfd.fd = wait_fd;
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+    ABSL_PCHECK(
+        poll(&pfd, 1, chrono::ceil<chrono::milliseconds>(timeout).count()) >=
+            0 ||
+        errno == EINTR);
+    aio->Poll(false);
+  }
+  return factory->FinishExternalRun();
+}
+
+// Tests that an external run does what Run() does.  The same events run at the
+// same simulated times, and the run ends when there are no more.
+TEST(SimulatedEventLoopTest, ExternalRunMatchesRun) {
+  SimulatedEventLoopTestFactory factory;
+  SimulatedEventLoopFactory simulated_event_loop_factory(
+      factory.configuration());
+  ::std::unique_ptr<EventLoop> event_loop =
+      simulated_event_loop_factory.MakeEventLoop("loop");
+  // Timing reports and logs are periodic, so the simulation would never run out
+  // of events.
+  event_loop->SkipTimingReport();
+  event_loop->SkipAosLog();
+
+  int counter = 0;
+  TimerHandler *timer = nullptr;
+  timer = event_loop->AddTimer([&]() {
+    ++counter;
+    if (counter < 10) {
+      timer->Schedule(event_loop->monotonic_now() + chrono::milliseconds(100));
+    }
+  });
+  event_loop->OnRun([&] {
+    timer->Schedule(event_loop->monotonic_now() + chrono::milliseconds(100));
+  });
+
+  EXPECT_TRUE(RunExternally(&simulated_event_loop_factory).has_value());
+  EXPECT_EQ(counter, 10);
+  EXPECT_EQ(::aos::monotonic_clock::epoch() + chrono::seconds(1),
+            event_loop->monotonic_now());
+
+  // Check that Run() still works afterwards.  The external run must not leave
+  // the scheduler's Aio told to quit.
+  timer->Schedule(event_loop->monotonic_now() + chrono::milliseconds(100));
+  counter = 9;
+  simulated_event_loop_factory.Run();
+  EXPECT_EQ(counter, 10);
+}
+
+// Tests that an external run returns to the scheduler's Aio after every event,
+// even at an infinite replay rate.  An fd registered with the Aio has to be
+// serviced while the simulation is still running.
+TEST(SimulatedEventLoopTest, ExternalRunServicesAioAtInfiniteRate) {
   SimulatedEventLoopTestFactory factory;
   SimulatedEventLoopFactory simulated_event_loop_factory(
       factory.configuration());
@@ -509,34 +581,113 @@ TEST(SimulatedEventLoopTest, InfiniteRateToRealtime) {
   event_loop->SkipTimingReport();
   event_loop->SkipAosLog();
 
-  // Runs until 20 events, 10 ms apart, after the switch.
-  monotonic_clock::time_point switched = monotonic_clock::max_time;
+  // The event that writes to the pipe.  The pipe can't be serviced before then.
+  constexpr int kWriteEvent = 10;
+  constexpr int kEvents = 200;
+  Pipe pipe;
   int events = 0;
-  int events_after = 0;
   TimerHandler *timer = nullptr;
   timer = event_loop->AddTimer([&]() {
     ++events;
-    if (switched != monotonic_clock::max_time) {
-      ++events_after;
-    } else if (events == 100) {
+    if (events == kWriteEvent) {
+      pipe.Write("x");
+    }
+    if (events < kEvents) {
+      timer->Schedule(event_loop->monotonic_now() + chrono::milliseconds(1));
+    }
+  });
+  event_loop->OnRun([&] {
+    timer->Schedule(event_loop->monotonic_now() + chrono::milliseconds(1));
+  });
+
+  int events_when_serviced = -1;
+  Aio *aio = simulated_event_loop_factory.scheduler_aio();
+  aio->WaitFd();
+  aio->OnReadable(pipe.read_fd(), [&]() {
+    pipe.Read(1);
+    events_when_serviced = events;
+  });
+
+  EXPECT_TRUE(RunExternally(&simulated_event_loop_factory).has_value());
+  aio->DeleteFd(pipe.read_fd());
+
+  EXPECT_EQ(events, kEvents);
+  EXPECT_GE(events_when_serviced, kWriteEvent)
+      << "The pipe wasn't serviced while the simulation ran";
+  EXPECT_LT(events_when_serviced, kEvents)
+      << "The pipe was only serviced once the simulation had ended";
+}
+
+// Tests that events are paced from the moment the replay rate goes from
+// infinite to finite, instead of rushing to catch up on the time since the
+// start.
+//
+// This changes the rate from an event, and then from an fd on the scheduler's
+// Aio in an external run.
+TEST(SimulatedEventLoopTest, InfiniteRateToRealtime) {
+  for (const bool from_event : {true, false}) {
+    SimulatedEventLoopTestFactory factory;
+    SimulatedEventLoopFactory simulated_event_loop_factory(
+        factory.configuration());
+    ::std::unique_ptr<EventLoop> event_loop =
+        simulated_event_loop_factory.MakeEventLoop("loop");
+    event_loop->SkipTimingReport();
+    event_loop->SkipAosLog();
+
+    monotonic_clock::time_point switched = monotonic_clock::max_time;
+    auto go_realtime = [&]() {
       // Spend enough wall time at the infinite rate to have something to catch
       // up on.
       std::this_thread::sleep_for(chrono::milliseconds(300));
       simulated_event_loop_factory.SetRealtimeReplayRate(1.0);
       switched = monotonic_clock::now();
-    }
-    if (events_after < 20) {
+    };
+
+    Pipe pipe;
+    Aio *aio = simulated_event_loop_factory.scheduler_aio();
+    aio->WaitFd();
+    aio->OnReadable(pipe.read_fd(), [&]() {
+      pipe.Read(1);
+      go_realtime();
+    });
+
+    // Runs until 20 events, 10 ms apart, after the switch.  Gives up after 1000
+    // events if the switch never happens.
+    int events = 0;
+    int events_after = 0;
+    TimerHandler *timer = nullptr;
+    timer = event_loop->AddTimer([&]() {
+      ++events;
+      if (switched != monotonic_clock::max_time) {
+        ++events_after;
+      } else if (events == 100) {
+        if (from_event) {
+          go_realtime();
+        } else {
+          pipe.Write("x");
+        }
+      }
+      if (events_after < 20 && events < 1000) {
+        timer->Schedule(event_loop->monotonic_now() + chrono::milliseconds(10));
+      }
+    });
+    event_loop->OnRun([&] {
       timer->Schedule(event_loop->monotonic_now() + chrono::milliseconds(10));
+    });
+
+    if (from_event) {
+      simulated_event_loop_factory.Run();
+    } else {
+      EXPECT_TRUE(RunExternally(&simulated_event_loop_factory).has_value());
     }
-  });
-  event_loop->OnRun([&] {
-    timer->Schedule(event_loop->monotonic_now() + chrono::milliseconds(10));
-  });
+    aio->DeleteFd(pipe.read_fd());
 
-  simulated_event_loop_factory.Run();
-
-  EXPECT_EQ(events_after, 20);
-  EXPECT_GE(monotonic_clock::now() - switched, chrono::milliseconds(200));
+    EXPECT_EQ(events_after, 20);
+    // When the Aio makes the switch, the next event is already due, so it isn't
+    // paced.  That leaves 19 gaps of 10 ms.
+    EXPECT_GE(monotonic_clock::now() - switched, chrono::milliseconds(190))
+        << (from_event ? " from an event" : " from the Aio");
+  }
 }
 
 // Tests that watchers have latency in simulation.

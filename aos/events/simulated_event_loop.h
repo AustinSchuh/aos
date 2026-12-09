@@ -110,6 +110,24 @@ class SimulatedEventLoopFactory {
   // existing Run*() interfaces were swapped out unexpectedly.
   void Run();
   [[nodiscard]] Status NonFatalRun();
+
+  // Does what NonFatalRun() does, but lets the caller drive scheduler_aio()
+  // from another event loop, such as tokio.  See
+  // documentation/adr/0008-tokio-on-the-event-loop-thread.md.
+  //
+  // Call StartExternalRun(), and then drive scheduler_aio() while is_running()
+  // returns true.  See Aio::PrepareToWait().  Once it returns false, call
+  // FinishExternalRun(), which returns what NonFatalRun() would have.
+  //
+  // If StartExternalRun() returns an error, it has already cleaned up, so don't
+  // call FinishExternalRun().
+  //
+  // Each event is a separate callback on scheduler_aio(), at any replay rate,
+  // so the caller gets a turn after every event.
+  [[nodiscard]] Status StartExternalRun();
+  [[nodiscard]] Status FinishExternalRun();
+  bool is_running() const { return scheduler_scheduler_.is_running(); }
+
   // Executes the event loops for a duration.
   void RunFor(distributed_clock::duration duration);
   [[nodiscard]] Status NonFatalRunFor(distributed_clock::duration duration);
@@ -224,6 +242,8 @@ class SimulatedEventLoopFactory {
   // run-time.
   // At infinity, Run() services nothing else on scheduler_aio() until the
   // simulation ends: use a finite rate to serve something from it meanwhile.
+  // An external run (StartExternalRun()) returns to its driver after every
+  // event, even at infinity.
   void SetRealtimeReplayRate(double replay_rate);
 
   // Access to the internal scheduler's Aio object for realtime replay.
@@ -240,6 +260,10 @@ class SimulatedEventLoopFactory {
   // Creates a new log sink depending on whether --use_simulated_clocks_for_logs
   // is set.
   std::unique_ptr<SimulatedEventLoopLogSink> MaybeCreateSimulatedLogSink();
+
+  // The log sink for an external run.  NonFatalRun() keeps its own in a local
+  // variable.
+  std::unique_ptr<SimulatedEventLoopLogSink> external_run_log_sink_;
 
   const Configuration *const configuration_;
   EventSchedulerScheduler scheduler_scheduler_;

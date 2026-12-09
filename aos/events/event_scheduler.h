@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <map>
 #include <memory>
+#include <optional>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -313,11 +314,32 @@ class EventScheduler {
 // reading failures).
 class EventSchedulerScheduler {
  public:
+  EventSchedulerScheduler();
+  ~EventSchedulerScheduler();
+
   // Adds an event scheduler to the list.
   void AddEventScheduler(EventScheduler *scheduler);
 
   // Runs until there are no more events or Exit is called.
   [[nodiscard]] Status Run();
+
+  // Does what Run() does, but lets the caller drive aio() from another event
+  // loop, such as tokio.  See
+  // documentation/adr/0008-tokio-on-the-event-loop-thread.md.
+  //
+  // StartExternalRun() runs the startup and OnRun handlers, and arms the timer
+  // that runs events.  Then, drive aio() while is_running() returns true.  See
+  // Aio::PrepareToWait().  Once it returns false, call FinishExternalRun(),
+  // which cleans up and returns what Run() would have.
+  //
+  // If StartExternalRun() returns an error, it has already cleaned up, so don't
+  // call FinishExternalRun().
+  //
+  // Each event is a separate callback on aio(), at any replay rate, so the
+  // caller gets a turn after every event.
+  [[nodiscard]] Status StartExternalRun();
+  [[nodiscard]] Status FinishExternalRun();
+  bool is_running() const { return is_running_; }
 
   // Stops running.
   void Exit() { is_running_ = false; }
@@ -333,6 +355,8 @@ class EventSchedulerScheduler {
   // run-time.
   // At infinity, Run() services nothing else on aio() until the
   // simulation ends: use a finite rate to serve something from it meanwhile.
+  // An external run (StartExternalRun()) returns to its driver after every
+  // event, even at infinity.
   void SetReplayRate(double replay_rate) { replay_rate_ = replay_rate; }
   Aio *aio() { return &aio_; }
 
@@ -381,11 +405,27 @@ class EventSchedulerScheduler {
   Result<std::tuple<distributed_clock::time_point, EventScheduler *>>
   OldestEvent();
 
-  // Handles running loop_body repeatedly until complete. loop_body should
-  // return the next time at which it wants to be called, and set is_running_ to
-  // false once we should stop.
-  template <typename F>
-  [[nodiscard]] Status RunMaybeRealtimeLoop(F loop_body);
+  // Runs the next event or reboot, whichever is first.  Sets is_running_ to
+  // false if there are no events left.  This is the body of Run()'s loop.
+  [[nodiscard]] Status RunOneEvent();
+
+  // Runs loop_body repeatedly until it sets is_running_ to false, or returns an
+  // error.  Events are paced to the replay rate.  This blocks in aio_.
+  [[nodiscard]] Status RunMaybeRealtimeLoop(std::function<Status()> loop_body);
+
+  // The state of a run, and the timer that paces it.  Defined in the .cc file.
+  struct RealtimeLoop;
+
+  // Starts running loop_body from a timer on aio_, and returns without driving
+  // aio_.  `external` is true if another event loop drives aio_.  In that case,
+  // this doesn't call Quit() on aio_ at the end of the run.
+  [[nodiscard]] Result<std::unique_ptr<RealtimeLoop>> StartRealtimeLoop(
+      std::function<Status()> loop_body, bool external);
+
+  // The external run in progress, or null if there isn't one.
+  std::unique_ptr<RealtimeLoop> external_loop_;
+  // Restores the log implementation at the end of an external run.
+  std::optional<logging::ScopedLogRestorer> external_log_restorer_;
 
   // True if we are running.
   bool is_running_ = false;

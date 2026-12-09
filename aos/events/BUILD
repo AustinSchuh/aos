@@ -986,6 +986,7 @@ cc_test(
         ":event_loop_param_test",
         ":function_scheduler",
         ":message_counter",
+        ":pipe",
         ":simulated_event_loop",
         "//aos/network:remote_message_fbs",
         "//aos/network:testing_time_converter",
