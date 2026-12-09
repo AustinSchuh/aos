@@ -13,6 +13,7 @@
 #include "frc/orin/gpu_apriltag.h"
 #include "frc/vision/calibration/calibration_validator.h"
 #include "frc/vision/camera_constants_generated.h"
+#include "frc/vision/require_realtime.h"
 #include "frc/vision/stream_settings.h"
 
 ABSL_FLAG(std::string, channel, "/camera", "Channel name");
@@ -129,10 +130,8 @@ void GpuApriltagDetector() {
   // TODO(austin): Figure out our core pinning strategy.
   // event_loop.SetRuntimeAffinity(aos::MakeCpusetFromCpus({5}));
 
-  ABSL_LOG(INFO) << "Setting scheduler priority";
-  struct sched_param param;
-  param.sched_priority = 21;
-  ABSL_PCHECK(sched_setscheduler(0, SCHED_FIFO, &param) == 0);
+  // The config sets the realtime priority.
+  RequireRealtime(&event_loop);
 
   ABSL_LOG(INFO) << "Running event loop";
   // TODO(austin): Pre-warm it...

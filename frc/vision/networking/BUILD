@@ -87,6 +87,7 @@ cc_binary(
         "//frc/vision:field_map_fbs",
         "//frc/vision:game_piece_locations_fbs",
         "//frc/vision:pose2d_fbs",
+        "//frc/vision:require_realtime",
         "//frc/vision:target_map_fbs",
         "//frc/vision/field_map:udp_status_fbs",
         "@com_github_wpilibsuite_allwpilib//ntcore:ntcore.static",
