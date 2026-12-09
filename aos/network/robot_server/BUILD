@@ -1,3 +1,4 @@
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("//tools/rust:defs.bzl", "rust_binary", "rust_library")
 
 package(default_visibility = ["//visibility:public"])
@@ -67,4 +68,25 @@ rust_binary(
     crate_name = "robot_server_main",
     rustc_flags = ["-Cstrip=symbols"],
     deps = _BINARY_DEPS,
+)
+
+# Replays a log with robot_server and web_proxy running, to use the robot's
+# pages and /api with a log.  See robot_server_replay.cc.
+cc_binary(
+    name = "robot_server_replay",
+    srcs = ["robot_server_replay.cc"],
+    target_compatible_with = ["//tools/platforms/rust:has_support"],
+    deps = [
+        ":robot_server_lib",
+        "//aos:configuration",
+        "//aos:flatbuffer_merge",
+        "//aos:init",
+        "//aos/events:simulated_event_loop",
+        "//aos/events:tokio_simulation",
+        "//aos/events/logging:log_reader",
+        "//aos/network:web_proxy",
+        "@com_google_absl//absl/flags:flag",
+        "@com_google_absl//absl/log:absl_check",
+        "@com_google_absl//absl/log:absl_log",
+    ],
 )

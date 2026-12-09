@@ -666,6 +666,9 @@ pub enum Listen {
         tls: Arc<ServerConfig>,
         http: std::net::TcpListener,
     },
+    /// Serves everything over plain HTTP.  This is for a replay on a laptop, which doesn't have a
+    /// robot's certificate.
+    Plain { http: std::net::TcpListener },
 }
 
 /// Sets up robot_server on `aos`'s event loop, and returns a future which serves until the process
@@ -702,12 +705,119 @@ pub fn start<'a>(
                         serve_http(tokio_listener(http), trust_router(https_port)),
                     );
                 }
+                Listen::Plain { http } => serve_http(tokio_listener(http), router).await,
             }
         };
         // Don't answer requests until the event loop runs.
         futures::join!(api::serve(fetchers, api_incoming), serve);
         futures::future::pending().await
     }
+}
+
+/// Logs why robot_server couldn't start in a simulation.  This also prints to stderr, because a C++
+/// simulation might not have set up Rust's logging.
+macro_rules! startup_error {
+    ($($arg:tt)*) => {{
+        log::error!($($arg)*);
+        eprintln!($($arg)*);
+    }};
+}
+
+/// Copies the configuration which a simulation passed in, and leaks the copy, because the server's
+/// tasks need it to be 'static.  Returns None, and logs why, if it isn't a valid configuration.
+///
+/// # Safety
+///
+/// `config` must point to `config_size` bytes.
+unsafe fn leak_config(
+    config: *const u8,
+    config_size: usize,
+) -> Option<
+    &'static aos_flatbuffers::NonSizePrefixedFlatbuffer<
+        aos_configuration_fbs::aos::Configuration<'static>,
+        Vec<u8>,
+    >,
+> {
+    // SAFETY: As the caller promises.
+    let bytes = unsafe { std::slice::from_raw_parts(config, config_size) }.to_vec();
+    match aos_flatbuffers::NonSizePrefixedFlatbuffer::<
+        aos_configuration_fbs::aos::Configuration<'static>,
+        Vec<u8>,
+    >::new(bytes)
+    {
+        Ok(config) => Some(Box::leak(Box::new(config))),
+        Err(error) => {
+            startup_error!("robot_server: the configuration isn't one: {error}");
+            None
+        }
+    }
+}
+
+/// Adds robot_server to a simulation which a C++ log replay created.  See
+/// `aos/events/tokio_simulation.h`.
+///
+/// This serves plain HTTP on 127.0.0.1:`port`, with the pages from `data_dir`.  `/ws` is proxied to
+/// a web_proxy on `web_proxy_port`.  `config` is the configuration, as a flatbuffer of
+/// `config_size` bytes.  It is copied.
+///
+/// Returns false, and logs why, if the server can't start.
+///
+/// # Safety
+///
+/// `simulation` must be a live `aos_tokio_simulation_t` which hasn't run yet, and `event_loop` must
+/// be one of its event loops.  `config` must point to `config_size` bytes, and `data_dir` must be a
+/// C string.
+#[no_mangle]
+pub unsafe extern "C" fn robot_server_add_to_simulation(
+    simulation: *mut aos_events_tokio::Simulation,
+    event_loop: *mut aos_events_event_loop_c::aos_event_loop_t,
+    config: *const u8,
+    config_size: usize,
+    data_dir: *const std::os::raw::c_char,
+    port: u16,
+    web_proxy_port: u16,
+) -> bool {
+    use aos_flatbuffers::Flatbuffer;
+    // SAFETY: As the caller promises.
+    let Some(config) = (unsafe { leak_config(config, config_size) }) else {
+        return false;
+    };
+    // SAFETY: As the caller promises.
+    let data_dir = match unsafe { std::ffi::CStr::from_ptr(data_dir) }.to_str() {
+        Ok(data_dir) => PathBuf::from(data_dir),
+        Err(_) => {
+            startup_error!("robot_server: data_dir isn't UTF-8");
+            return false;
+        }
+    };
+    // Only listen on the loopback address.  A replay serves everything in the log, and nothing
+    // checks who is asking for it.
+    let http = match std::net::TcpListener::bind(("127.0.0.1", port)) {
+        Ok(http) => http,
+        Err(error) => {
+            startup_error!("robot_server: can't listen on 127.0.0.1:{port}: {error}");
+            return false;
+        }
+    };
+    // SAFETY: As the caller promises.
+    let simulation = unsafe { &mut *simulation };
+    // SAFETY: As the caller promises.
+    unsafe {
+        simulation.add_application(event_loop, |aos| {
+            aos.spawn(start(
+                aos,
+                config.message(),
+                Options {
+                    data_dir,
+                    web_proxy_ws: format!("ws://127.0.0.1:{web_proxy_port}/ws"),
+                    foxglove_ws: "ws://127.0.0.1:8765".to_string(),
+                    proxies: Vec::new(),
+                },
+                Listen::Plain { http },
+            ))
+        })
+    };
+    true
 }
 
 #[cfg(test)]
