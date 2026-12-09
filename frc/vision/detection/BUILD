@@ -52,6 +52,26 @@ cc_library(
     ],
 )
 
+cc_library(
+    name = "camera_own_calibration",
+    srcs = ["camera_own_calibration.cc"],
+    hdrs = ["camera_own_calibration.h"],
+    deps = [
+        "//aos:flatbuffers",
+        "//frc/vision:calibration_fbs",
+    ],
+)
+
+cc_test(
+    name = "camera_own_calibration_test",
+    srcs = ["camera_own_calibration_test.cc"],
+    deps = [
+        ":camera_own_calibration",
+        "//aos:json_to_flatbuffer",
+        "//aos/testing:googletest",
+    ],
+)
+
 cuda_library(
     name = "apriltag_detector_lib",
     srcs = ["apriltag_detector.cc"],
@@ -64,6 +84,10 @@ cuda_library(
         "//aos/time",
         "//frc/orin:gpu_apriltag_lib",
         "//frc/vision:camera_constants_fbs",
+        ":camera_own_calibration",
+        "//frc/vision:camera_status_fbs",
+        "//aos:flatbuffers",
+        "@com_google_absl//absl/strings",
         "//frc/vision/calibration:calibration_validator",
         "//frc/vision:require_realtime",
         "//third_party:cudart",
