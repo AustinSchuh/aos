@@ -981,9 +981,29 @@ test("calibrating: start, captures, export, download, cancel", async () => {
     "STOPPED",
   );
 
-  // Cancelling from the banner puts the detectors back.
+  // The banner can't end it: that's the Finish step's, which says nothing's
+  // saved, and won't until told to throw it away.
   await page.waitFor(`document.querySelector('.banner')`, {what: "the banner"});
-  await page.clickButton("Cancel");
+  assert.ok(
+    !(await page.evaluate(
+      `[...document.querySelectorAll('.banner button')].some((b) => b.textContent.trim() === 'Cancel')`,
+    )),
+  );
+  await tab("Intrinsics");
+  await step("Finish");
+  await page.waitFor(`document.querySelector('.calibrate-end .warn') !== null`, {
+    what: "the warning that nothing's saved",
+  });
+  assert.ok(
+    await page.evaluate(
+      `[...document.querySelectorAll('.calibrate-end button')].find((b) => b.textContent.trim() === 'End the session').disabled`,
+    ),
+  );
+  await page.evaluate(
+    `document.querySelector('.calibrate-end input[type=checkbox]').click()`,
+  );
+  await page.clickButton("End the session");
+  await tab("Starter");
   await page.waitFor(
     `(() => {
       const s = ${STARTER_STATES};

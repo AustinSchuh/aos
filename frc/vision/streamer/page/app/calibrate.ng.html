@@ -67,12 +67,6 @@
         <input type="checkbox" [ngModel]="mirror" (ngModelChange)="setMirror($event)" />
         Mirror
       </label>
-      <button type="button" (click)="finish()" [disabled]="calibration.busy">
-        Finish
-      </button>
-      <button type="button" (click)="cancel()" [disabled]="calibration.busy">
-        Cancel
-      </button>
     </div>
     <p class="how-to">
       Put the board in the yellow outline and hold it still. Any still pose that
@@ -633,6 +627,45 @@
         </section>
       </ng-template>
     </ng-container>
+
+    <section class="card calibrate-step calibrate-end" *ngSwitchCase="'end'">
+      <h2>Finish</h2>
+      <p class="source">
+        Ends the session: the cameras' AprilTag detection starts again, and only
+        what was saved or flashed is kept.
+      </p>
+      <dl>
+        <dt>Saved</dt>
+        <dd [class.ok]="saved">
+          {{ saved ? 'yes, as ' + session?.solve?.savedPath : 'no' }}
+        </dd>
+        <dt>Flashed to the camera</dt>
+        <dd [class.ok]="flashed">{{ flashed ? 'yes' : 'no' }}</dd>
+      </dl>
+      <ng-container *ngIf="!saved && !flashed">
+        <p class="warn">
+          Nothing from this session is saved or flashed: finishing throws away
+          its {{ status.captures }} captures and their solve. Save or flash it on
+          the Solve and save step first.
+        </p>
+        <label>
+          <input type="checkbox" [(ngModel)]="discardOk" />
+          Finish without saving
+        </label>
+      </ng-container>
+      <div class="row">
+        <span class="spacer"></span>
+        <button type="button" (click)="go('solve')">Solve and save</button>
+        <button
+          type="button"
+          class="primary"
+          (click)="finish()"
+          [disabled]="calibration.busy || (!saved && !flashed && !discardOk)"
+        >
+          End the session
+        </button>
+      </div>
+    </section>
 
     <ng-container *ngSwitchCase="'validate'">
       <section class="card calibrate-validate calibrate-step" *ngIf="session as session">

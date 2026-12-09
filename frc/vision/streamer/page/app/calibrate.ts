@@ -33,7 +33,8 @@ type CalibrateStep =
   | 'board'
   | 'camera'
   | 'solve'
-  | 'validate';
+  | 'validate'
+  | 'end';
 
 /** Where the page keeps whether to mirror the live view, in this browser. */
 const MIRROR_KEY = 'vision.calibrate.mirror';
@@ -89,6 +90,7 @@ export class CalibratePanel implements DoCheck {
     {key: 'camera', name: 'Camera', sub: 'its id and lens'},
     {key: 'solve', name: 'Solve and save', sub: 'and flash to the camera'},
     {key: 'validate', name: 'Validate', sub: 'optional'},
+    {key: 'end', name: 'Finish', sub: 'end the session'},
   ];
   /** The step shown beside the live view; the rest are a click away. */
   step: CalibrateStep = 'capture';
@@ -223,6 +225,8 @@ export class CalibratePanel implements DoCheck {
         );
       case 'validate':
         return (session?.validation.length ?? 0) > 0;
+      case 'end':
+        return false;
     }
   }
 
@@ -579,12 +583,25 @@ export class CalibratePanel implements DoCheck {
     void this.calibration.send({action: 'EXPORT_IMAGES'});
   }
 
-  finish(): void {
-    void this.calibration.send({action: 'FINISH'});
+  /** Ending without the solve saved or flashed, said so: it's thrown away. */
+  discardOk = false;
+
+  /** The solve's saved on the robot, as the file to commit. */
+  get saved(): boolean {
+    return !!this.session?.solve?.downloadPath;
   }
 
-  cancel(): void {
-    void this.calibration.send({action: 'CANCEL'});
+  get flashed(): boolean {
+    return this.calibration.status?.flashState === 'FLASHED';
+  }
+
+  /** Ends the session, which keeps only what was saved or flashed. */
+  finish(): void {
+    if (!this.saved && !this.flashed && !this.discardOk) {
+      return;
+    }
+    this.discardOk = false;
+    void this.calibration.send({action: 'FINISH'});
   }
 
   printBoard(): void {

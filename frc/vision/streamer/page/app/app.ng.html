@@ -71,7 +71,14 @@
   <button type="button" (click)="show(sessionTab)">
     Resume
   </button>
-  <button type="button" (click)="cancelCalibration()">Cancel</button>
+  <!-- An intrinsics session ends on its Finish step, which says what's kept. -->
+  <button
+    type="button"
+    *ngIf="sessionTab !== 'calibrate'"
+    (click)="cancelCalibration()"
+  >
+    Cancel
+  </button>
 </div>
 
 <main class="feeds" [class.solo]="solo !== null" *ngIf="tab === 'feeds'">
