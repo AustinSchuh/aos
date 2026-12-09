@@ -8,6 +8,31 @@ table TimePerFrame {
   denominator:uint32 = 1 (id: 1);
 }
 
+// Strength of the KAYETON ISP's spatial noise filter, which is two stages in
+// series.  FULL is the factory setting, and smears noise into blotches several
+// pixels across.  MEDIUM is one stage.  OFF leaves fine grain.  None of them
+// changes AprilTag accuracy measurably.
+enum KayetonNoiseFilter : ubyte {
+  OFF = 0,
+  MEDIUM = 1,
+  FULL = 2,
+}
+
+// Manual white balance gains for a KAYETON camera.  64 is 1.0x, and the maximum
+// is 511.
+table KayetonWhiteBalance {
+  red:uint16 (id: 0);
+  green:uint16 (id: 1);
+  blue:uint16 (id: 2);
+}
+
+// Gains for each color channel.  1.0 is no change.
+table KayetonColorGains {
+  red:float = 1.0 (id: 0);
+  green:float = 1.0 (id: 1);
+  blue:float = 1.0 (id: 2);
+}
+
 
 table CameraStreamSettings {
   // Image width and height, in pixels, to use for this camera.
