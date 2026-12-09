@@ -24,6 +24,7 @@ BytesPerPixel(const vision::ImageFormat image_format) {
     case vision::ImageFormat::BGRA8:
       return 4;
     case vision::ImageFormat::MJPEG:
+    case vision::ImageFormat::YUV420:
       __builtin_trap();
   }
   __builtin_trap();
