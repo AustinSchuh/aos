@@ -70,6 +70,12 @@ class KayetonV4L2Reader : public V4L2ReaderBase {
  private:
   void OnImageReady();
 
+  // Sets the pixel format, image size and frame rate.  `raw` selects raw Bayer
+  // instead of pixel_format_.  The stream must be off.
+  void SetFormat(bool raw);
+  // Switches between raw Bayer (BAYER_GRBG10) and processed images.
+  void SetRaw(bool raw);
+
   // Turns off the ISP's auto exposure, which would override the vendor shutter.
   void EnsureManualExposure();
 
@@ -92,6 +98,10 @@ class KayetonV4L2Reader : public V4L2ReaderBase {
   const uint32_t pixel_format_;
 
   std::unique_ptr<KayetonCamera> kayeton_;
+  // True while streaming raw Bayer (KayetonVideoType::RAW).
+  bool raw_ = false;
+  // True once the constructor has started streaming.
+  bool streaming_ = false;
   std::optional<aos::FlatbufferVector<StoredCameraInfo>> stored_camera_info_;
 
   // The last gain which SetGain wrote.

@@ -57,6 +57,12 @@ class TurboJpegDecoder {
 
  private:
   void ProcessImage(const CameraImage &image) {
+    // A camera which is being tuned can send raw Bayer images.  They aren't
+    // JPEGs, so there's nothing to decode.  calibration_server makes the gray
+    // images from them instead.
+    if (image.format() == ImageFormat::BAYER_GRBG10) {
+      return;
+    }
     ABSL_CHECK(image.format() == ImageFormat::MJPEG_MONO ||
                image.format() == ImageFormat::MJPEG_COLOR)
         << ": Expected MJPEG format but got: "

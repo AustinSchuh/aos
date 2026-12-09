@@ -157,7 +157,11 @@ void V4L2ReaderBase::StreamOn() {
   }
 
   for (size_t i = 0; i < buffers_.size(); ++i) {
-    buffers_[i].sender = event_loop_->MakeSender<CameraImage>(image_channel_);
+    // Senders can only be made before the event loop runs.  So when the stream
+    // is restarted, keep the ones from the first time.
+    if (!buffers_[i].sender.valid()) {
+      buffers_[i].sender = event_loop_->MakeSender<CameraImage>(image_channel_);
+    }
     MarkBufferToBeEnqueued(i);
   }
   int type = multiplanar() ? V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE
@@ -207,8 +211,10 @@ bool V4L2ReaderBase::ReadLatestImage() {
     saved_buffer_ = previous_buffer;
     buffers_[saved_buffer_.index].PrepareMessage(
         rows_, cols_,
-        format_ == ImageFormat::MJPEG_MONO && color_ ? ImageFormat::MJPEG_COLOR
-                                                     : format_,
+        format_override_.has_value() ? *format_override_
+        : format_ == ImageFormat::MJPEG_MONO && color_
+            ? ImageFormat::MJPEG_COLOR
+            : format_,
         saved_buffer_.memory_size, saved_buffer_.valid_size,
         saved_buffer_.monotonic_eof);
     return true;
@@ -485,6 +491,31 @@ void V4L2ReaderBase::EnqueueBuffer(int buffer_number) {
   }
 
   ABSL_PCHECK(Ioctl(VIDIOC_QBUF, &buffer) == 0);
+}
+
+void V4L2ReaderBase::RestartStream(const std::function<void()> &while_stopped) {
+  StreamOff();
+  // Free the driver's buffers.  It won't take a new format while it has any,
+  // and returns EBUSY.
+  {
+    struct v4l2_requestbuffers request;
+    memset(&request, 0, sizeof(request));
+    request.count = 0;
+    request.type = multiplanar() ? V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE
+                                 : V4L2_BUF_TYPE_VIDEO_CAPTURE;
+    request.memory = V4L2_MEMORY_USERPTR;
+    ABSL_PCHECK(Ioctl(VIDIOC_REQBUFS, &request) == 0);
+  }
+  // The kernel has given back every buffer.  Drop the messages which were being
+  // built in them, before StreamOn starts new ones.
+  saved_buffer_.Clear();
+  for (Buffer &buffer : buffers_) {
+    buffer.message_offset = flatbuffers::Offset<CameraImage>();
+    buffer.builder = aos::Sender<CameraImage>::Builder();
+    buffer.data_pointer = nullptr;
+  }
+  while_stopped();
+  StreamOn();
 }
 
 void V4L2ReaderBase::StreamOff() {
