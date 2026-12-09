@@ -66,7 +66,11 @@ export const RAMP_GRADIENT = `linear-gradient(90deg, ${RAMP.join(', ')})`;
 @Component({
   selector: 'samples-view',
   template: `
-    <canvas #canvas (click)="click($event)"></canvas>
+    <canvas
+      #canvas
+      [class.mirrored]="mirrored"
+      (click)="click($event)"
+    ></canvas>
     <div class="uncertainty-ramp" *ngIf="hasMap">
       <span class="ramp" [style.background]="rampGradient"></span>
       <span class="ticks">
@@ -112,6 +116,8 @@ export class SamplesView implements AfterViewInit, OnChanges {
   @Input() selected: number | null = null;
   /** Captures marked to drop. */
   @Input() dropping: ReadonlySet<number> = new Set();
+  /** Drawn flipped left to right, as the mirrored live view is (the canvas is flipped by CSS). */
+  @Input() mirrored = false;
   @Output() readonly pick = new EventEmitter<number>();
 
   @ViewChild('canvas') canvas?: ElementRef<HTMLCanvasElement>;
@@ -138,7 +144,8 @@ export class SamplesView implements AfterViewInit, OnChanges {
   click(event: MouseEvent): void {
     const canvas = event.target as HTMLCanvasElement;
     const box = canvas.getBoundingClientRect();
-    const x = ((event.clientX - box.left) / box.width) * this.width;
+    const across = (event.clientX - box.left) / box.width;
+    const x = (this.mirrored ? 1 - across : across) * this.width;
     const y = ((event.clientY - box.top) / box.height) * this.height;
     let best = -1;
     let bestDistance = Infinity;

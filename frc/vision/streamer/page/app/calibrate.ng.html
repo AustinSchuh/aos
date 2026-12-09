@@ -203,6 +203,23 @@
         [style.left.%]="100 * meter(status.uncertaintyPx)"
       ></div>
     </div>
+    <samples-view
+      *ngIf="session as session"
+      class="capture-map"
+      [captures]="captures"
+      [width]="session.imageWidth"
+      [height]="session.imageHeight"
+      [uncertainty]="session.uncertaintyMap"
+      [gridX]="session.gridX"
+      [gridY]="session.gridY"
+      [target]="status.targetOutline"
+      [board]="status.boardOutline"
+      [residuals]="residuals"
+      [selected]="selected"
+      [dropping]="dropping"
+      [mirrored]="mirror"
+      (pick)="pick($event)"
+    ></samples-view>
     <div class="row">
       <span class="spacer"></span>
       <button
@@ -259,6 +276,7 @@
       [residuals]="residuals"
       [selected]="selected"
       [dropping]="dropping"
+      [mirrored]="mirror"
       (pick)="pick($event)"
     ></samples-view>
     <ol class="capture-log" *ngIf="captureLog.length > 0">

@@ -786,6 +786,16 @@ samples-view canvas {
   cursor: pointer;
 }
 
+/* Matches the mirrored live view; the legend's text stays readable. */
+samples-view canvas.mirrored {
+  transform: scaleX(-1);
+}
+
+/* The uncertainty map under the Capture step's numbers, to show where captures would help. */
+main.calibrate .capture-map {
+  margin: 12px 0;
+}
+
 .samples-legend {
   display: flex;
   flex-wrap: wrap;
