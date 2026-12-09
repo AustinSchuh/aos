@@ -64,6 +64,7 @@ cuda_library(
         "//aos/util:status",
         "//frc/orin:gpu_apriltag_lib",
         "//frc/vision:camera_constants_fbs",
+        "//frc/vision:stream_settings",
         "//frc/vision/calibration:calibration_validator",
         "//third_party:cudart",
         "//third_party/apriltag",

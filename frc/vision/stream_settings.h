@@ -1,0 +1,42 @@
+#ifndef FRC_VISION_STREAM_SETTINGS_H_
+#define FRC_VISION_STREAM_SETTINGS_H_
+
+#include <optional>
+#include <string_view>
+
+#include "aos/flatbuffers.h"
+#include "frc/vision/camera_constants_generated.h"
+#include "frc/vision/camera_settings_generated.h"
+
+namespace frc::vision {
+
+// Returns `defaults` with the fields which are set in `over` replaced by those.
+// Either may be null.
+//
+// frame_period and kayeton are also merged field by field.  Smaller tables
+// (white_balance and sensor_color_gains) and vectors (gamma_table and
+// color_matrix) are replaced as a whole.
+//
+// There are four ways to set the tone curve, which are linear_tone_gain,
+// gamma_table, srgb_tone_gain and srgb_white_level.  If `over` sets any of
+// them, none of them are kept from `defaults`.
+//
+// A field counts as set even if it's set to its default value.  An
+// exposure_100us of 0 means auto exposure, which isn't the same as not being
+// set.
+aos::FlatbufferDetachedBuffer<CameraStreamSettings> MergeStreamSettings(
+    const CameraStreamSettings *defaults, const CameraStreamSettings *over);
+
+// Returns the settings for camera `camera_number` from the constants.  These
+// are the defaults, with the camera's own camera_stream_settings merged over
+// them.
+aos::FlatbufferDetachedBuffer<CameraStreamSettings> StreamSettingsFor(
+    const CameraConstants &constants, int camera_number);
+
+// Returns the camera number from a channel name.  This is 2 for "/camera2" and
+// "/camera2/gray".  Returns nullopt if it isn't a camera's channel.
+std::optional<int> CameraNumberOfChannel(std::string_view channel);
+
+}  // namespace frc::vision
+
+#endif  // FRC_VISION_STREAM_SETTINGS_H_

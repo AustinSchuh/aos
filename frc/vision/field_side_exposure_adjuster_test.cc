@@ -112,6 +112,7 @@ TEST_F(ExposureAdjusterTest, SendsTheConstants) {
   Start();
   RunFor(std::chrono::milliseconds(1500));
   ASSERT_TRUE(camera0_.Fetch());
+  EXPECT_EQ(camera0_->image_width(), 1600u);
   EXPECT_EQ(camera0_->exposure_100us(), 60u);
   EXPECT_EQ(camera0_->gain(), 1u);
   // Nothing is saved, so there's nothing to check in.
@@ -190,7 +191,11 @@ TEST_F(ExposureAdjusterTest, OffersWhatsSavedAndForgetsIt) {
   EXPECT_EQ(offered.message().image_height(), 1304u);
   EXPECT_EQ(offered.message().exposure_100us(), 25u);
   EXPECT_EQ(offered.message().gain(), 1u);
+  // The cameras get all of the constants' settings, not only the exposure and
+  // gain.  camera_reader replaces all of its settings with each message.
   ASSERT_TRUE(camera0_.Fetch());
+  EXPECT_EQ(camera0_->image_width(), 1600u);
+  EXPECT_EQ(camera0_->image_height(), 1304u);
   EXPECT_EQ(camera0_->exposure_100us(), 25u);
   EXPECT_EQ(camera0_->gain(), 1u);
 
@@ -202,6 +207,37 @@ TEST_F(ExposureAdjusterTest, OffersWhatsSavedAndForgetsIt) {
   EXPECT_EQ(adjuster_->exposure_100us(), std::nullopt);
   ASSERT_TRUE(camera0_.Fetch());
   EXPECT_EQ(camera0_->exposure_100us(), 60u);
+}
+
+// Each camera gets its own settings from the constants, with the exposure
+// merged over them.
+TEST_F(ExposureAdjusterTest, SendsEachCameraItsOwn) {
+  {
+    auto sender = test_loop_->MakeSender<CameraConstants>("/constants");
+    auto builder = sender.MakeBuilder();
+    const flatbuffers::Offset<CameraConstants> offset =
+        aos::JsonToFlatbuffer<CameraConstants>(R"json({
+      "default_camera_stream_settings": {"image_width": 1600, "exposure_100us": 60,
+                                         "kayeton": {"analog_gain": 4.0}},
+      "camera_stream_settings": [
+        {"camera_number": 1, "settings": {"kayeton": {"srgb_white_level": 1190}}}
+      ]
+    })json",
+                                               builder.fbb());
+    builder.CheckOk(builder.Send(offset));
+  }
+  Start();
+  RunFor(std::chrono::milliseconds(100));
+  SetFromPage(25, std::nullopt);
+  RunFor(std::chrono::milliseconds(10));
+  ASSERT_TRUE(camera0_.Fetch());
+  ASSERT_TRUE(camera1_.Fetch());
+  EXPECT_EQ(camera0_->exposure_100us(), 25u);
+  EXPECT_EQ(camera1_->exposure_100us(), 25u);
+  EXPECT_FLOAT_EQ(camera0_->kayeton()->analog_gain(), 4.0f);
+  EXPECT_FALSE(camera0_->kayeton()->has_srgb_white_level());
+  EXPECT_FLOAT_EQ(camera1_->kayeton()->analog_gain(), 4.0f);
+  EXPECT_FLOAT_EQ(camera1_->kayeton()->srgb_white_level(), 1190.0f);
 }
 
 }  // namespace
