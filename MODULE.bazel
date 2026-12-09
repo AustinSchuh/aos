@@ -494,6 +494,65 @@ crate.annotation(
     rustc_flags = ["--cfg=atomic_cas"],
 )
 
+# gstreamer-rs's -sys crates find their libraries by running pkg-config in a
+# build script.  That can't work when cross-compiling against a sysroot.  So the
+# build scripts are turned off, and each crate links the sysroot's library
+# instead.  See third_party/gstreamer.
+crate.annotation(
+    crate = "gio-sys",
+    gen_build_script = "off",
+    repositories = ["crate_index"],
+    deps = ["@@//third_party/gstreamer:gio-2.0"],
+)
+crate.annotation(
+    crate = "glib-sys",
+    gen_build_script = "off",
+    repositories = ["crate_index"],
+    deps = ["@@//third_party/gstreamer:glib-2.0"],
+)
+crate.annotation(
+    crate = "gobject-sys",
+    gen_build_script = "off",
+    repositories = ["crate_index"],
+    deps = ["@@//third_party/gstreamer:gobject-2.0"],
+)
+crate.annotation(
+    crate = "gstreamer-sys",
+    gen_build_script = "off",
+    repositories = ["crate_index"],
+    deps = ["@@//third_party/gstreamer:gstreamer-1.0"],
+)
+crate.annotation(
+    crate = "gstreamer-base-sys",
+    gen_build_script = "off",
+    repositories = ["crate_index"],
+    deps = ["@@//third_party/gstreamer:gstreamer-base-1.0"],
+)
+crate.annotation(
+    crate = "gstreamer-app-sys",
+    gen_build_script = "off",
+    repositories = ["crate_index"],
+    deps = ["@@//third_party/gstreamer:gstreamer-app-1.0"],
+)
+crate.annotation(
+    crate = "gstreamer-video-sys",
+    gen_build_script = "off",
+    repositories = ["crate_index"],
+    deps = ["@@//third_party/gstreamer:gstreamer-video-1.0"],
+)
+crate.annotation(
+    crate = "gstreamer-webrtc-sys",
+    gen_build_script = "off",
+    repositories = ["crate_index"],
+    deps = ["@@//third_party/gstreamer:gstreamer-webrtc-1.0"],
+)
+crate.annotation(
+    crate = "gstreamer-sdp-sys",
+    gen_build_script = "off",
+    repositories = ["crate_index"],
+    deps = ["@@//third_party/gstreamer:gstreamer-sdp-1.0"],
+)
+
 # To validate that you only get 1 version of dependencies, run:
 #   bazel query "filter('arrayvec', deps(//aos/testing/ping_pong:pingpong_test_rs))" --enable_bzlmod
 use_repo(crate, "crate_index")
