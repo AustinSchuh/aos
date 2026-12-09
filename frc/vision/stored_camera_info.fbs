@@ -1,0 +1,25 @@
+include "frc/vision/calibration.fbs";
+
+namespace frc.vision;
+
+// A camera's ID, and optionally its calibration, stored on the camera itself.
+// This way, they stay with the camera when it moves to another robot.  KAYETON
+// cameras store this in their user data flash.  See
+// frc/vision/camera/stored_camera_info.h.
+table StoredCameraInfo {
+  // The ID we assigned to this camera.  It matches CameraCalibration.camera_id.
+  // The camera has no factory serial number which we can read.
+  camera_id:string (id: 0);
+
+  // The calibration of this camera.  This only has the parts which belong to
+  // the camera and its lens.  Those are the intrinsics, dist_coeffs,
+  // distortion_model, camera_id, calibration_timestamp, reprojection_error and
+  // board.  The parts which belong to the robot, like the extrinsics, are left
+  // out.
+  calibration:frc.vision.calibration.CameraCalibration (id: 1);
+
+  // When this was written, in nanoseconds on the realtime clock.
+  write_timestamp_ns:int64 (id: 2);
+}
+
+root_type StoredCameraInfo;
