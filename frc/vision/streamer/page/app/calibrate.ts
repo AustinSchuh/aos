@@ -235,6 +235,14 @@ export class CalibratePanel implements DoCheck {
     );
   }
 
+  /** The live view's shape, the camera's image size's; null leaves the stylesheet's. */
+  get liveAspect(): string | null {
+    const session = this.session;
+    return session && session.imageWidth > 0 && session.imageHeight > 0
+      ? `${session.imageWidth} / ${session.imageHeight}`
+      : null;
+  }
+
   get session(): Session | null {
     const session = this.calibration.session;
     return session && session.sessionId === this.calibration.status?.sessionId

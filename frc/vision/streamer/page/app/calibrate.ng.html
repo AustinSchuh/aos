@@ -87,6 +87,7 @@
       [stream]="stream(status.camera)"
       [stoppedMs]="stoppedMs(status.camera)"
       [line]="status.corners + ' corners'"
+      [style.aspect-ratio]="liveAspect"
     ></camera-tile>
     <div class="overlay-legend">
       <span>
