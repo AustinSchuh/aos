@@ -1165,6 +1165,33 @@ rust_library(
     ],
 )
 
+# Runs tokio on an AOS event loop's thread.  See tokio_event_loop.rs and
+# documentation/adr/0008-tokio-on-the-event-loop-thread.md.
+rust_library(
+    name = "tokio_event_loop_rs",
+    srcs = ["tokio_event_loop.rs"],
+    crate_name = "aos_events_tokio",
+    doctest_deps = ["@crate_index//:futures"],
+    test_data = ["//aos/testing/ping_pong:pingpong_config"],
+    test_deps = [
+        ":event_loop_runtime_test_lib_rs",
+        "//aos:test_init_rs",
+        "//aos/testing:path_rs",
+        "//aos/testing/ping_pong:pong_rust_fbs",
+        "@crate_index//:futures",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":event_loop_c_rs",
+        ":event_loop_runtime",
+        ":shm_event_loop_rs",
+        "//aos:configuration_rs",
+        "//aos:configuration_rust_fbs",
+        "//aos:flatbuffers_rs",
+        "@crate_index//:tokio",
+    ],
+)
+
 cc_test(
     name = "event_scheduler_test",
     srcs = ["event_scheduler_test.cc"],
