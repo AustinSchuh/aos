@@ -1,5 +1,10 @@
 #include "aos/events/simulated_event_loop.h"
 
+#ifndef _WIN32
+#include <poll.h>
+#endif
+
+#include <algorithm>
 #include <chrono>
 #include <functional>
 #include <future>
@@ -10,6 +15,7 @@
 #include "absl/flags/reflection.h"
 #include "absl/log/absl_check.h"
 #include "absl/log/absl_log.h"
+#include "absl/strings/str_cat.h"
 #include "gmock/gmock-matchers.h"
 #include "gtest/gtest.h"
 
@@ -17,6 +23,7 @@
 #include "aos/events/function_scheduler.h"
 #include "aos/events/logging/logger_generated.h"
 #include "aos/events/message_counter.h"
+#include "aos/events/pipe.h"
 #include "aos/events/test_message_generated.h"
 #include "aos/network/message_bridge_client_generated.h"
 #include "aos/network/message_bridge_server_generated.h"
@@ -43,10 +50,54 @@ using logger::BootTimestamp;
 using message_bridge::RemoteMessage;
 namespace chrono = ::std::chrono;
 
+// Aio can't be driven by another event loop on Windows yet.
+#ifndef _WIN32
+// Runs the simulation the way an outer event loop does, instead of calling
+// Run().  This uses poll(2) as the outer loop's wait.  See
+// SimulatedEventLoopFactory::StartExternalRun().
+Status RunExternally(SimulatedEventLoopFactory *factory,
+                     std::function<void(EventLoop *)> before_run = nullptr) {
+  Aio *aio = factory->scheduler_aio();
+  const FileDescriptor wait_fd = aio->WaitFd();
+  AOS_RETURN_IF_ERROR(factory->StartExternalRun(std::move(before_run)));
+  while (factory->is_running()) {
+    const Aio::ExternalWait wait = aio->PrepareToWait();
+    // Don't wait for more than a second, so that a mistake fails instead of
+    // hanging.
+    const monotonic_clock::duration timeout =
+        wait.poll_now
+            ? monotonic_clock::duration::zero()
+            : std::clamp<monotonic_clock::duration>(
+                  wait.deadline - monotonic_clock::now(),
+                  monotonic_clock::duration::zero(), chrono::seconds(1));
+    struct pollfd pfd;
+    pfd.fd = wait_fd;
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+    ABSL_PCHECK(
+        poll(&pfd, 1, chrono::ceil<chrono::milliseconds>(timeout).count()) >=
+            0 ||
+        errno == EINTR);
+    aio->Poll(false);
+  }
+  return factory->FinishExternalRun();
+}
+#else
+Status RunExternally(SimulatedEventLoopFactory *,
+                     std::function<void(EventLoop *)> = nullptr) {
+  ABSL_LOG(FATAL) << "Not supported on Windows";
+}
+#endif  // _WIN32
+
 }  // namespace
 
 class SimulatedEventLoopTestFactory : public EventLoopTestFactory {
  public:
+  // If driven_externally is true, Run() lets an outer event loop drive the
+  // simulation.
+  explicit SimulatedEventLoopTestFactory(bool driven_externally = false)
+      : driven_externally_(driven_externally) {}
+
   ::std::unique_ptr<EventLoop> Make(std::string_view name) override {
     MaybeMake();
     return event_loop_factory_->MakeEventLoop(name, my_node());
@@ -56,7 +107,10 @@ class SimulatedEventLoopTestFactory : public EventLoopTestFactory {
     return event_loop_factory_->MakeEventLoop(name, my_node());
   }
 
-  Status Run() override { return event_loop_factory_->NonFatalRun(); }
+  Status Run() override {
+    return driven_externally_ ? RunExternally(event_loop_factory_.get())
+                              : event_loop_factory_->NonFatalRun();
+  }
 
   std::unique_ptr<ExitHandle> MakeExitHandle() override {
     MaybeMake();
@@ -92,21 +146,36 @@ class SimulatedEventLoopTestFactory : public EventLoopTestFactory {
       }
     }
   }
+  const bool driven_externally_;
   std::unique_ptr<SimulatedEventLoopFactory> event_loop_factory_;
 };
 
-auto CommonParameters() {
+auto CommonParameters(bool driven_externally) {
   return ::testing::Combine(
-      ::testing::Values([]() { return new SimulatedEventLoopTestFactory(); }),
+      ::testing::Values([driven_externally]() {
+        return new SimulatedEventLoopTestFactory(driven_externally);
+      }),
       ::testing::Values(ReadMethod::COPY, ReadMethod::PIN),
       ::testing::Values(DoTimingReports::kYes, DoTimingReports::kNo));
 }
 
 INSTANTIATE_TEST_SUITE_P(SimulatedEventLoopCommonTest, AbstractEventLoopTest,
-                         CommonParameters());
+                         CommonParameters(/*driven_externally=*/false));
 
 INSTANTIATE_TEST_SUITE_P(SimulatedEventLoopCommonDeathTest,
-                         AbstractEventLoopDeathTest, CommonParameters());
+                         AbstractEventLoopDeathTest,
+                         CommonParameters(/*driven_externally=*/false));
+
+#ifndef _WIN32
+// The same tests, with an outer event loop driving the simulation.
+INSTANTIATE_TEST_SUITE_P(ExternalSimulatedEventLoopCommonTest,
+                         AbstractEventLoopTest,
+                         CommonParameters(/*driven_externally=*/true));
+
+INSTANTIATE_TEST_SUITE_P(ExternalSimulatedEventLoopCommonDeathTest,
+                         AbstractEventLoopDeathTest,
+                         CommonParameters(/*driven_externally=*/true));
+#endif  // _WIN32
 
 // Parameters to run all the tests with.
 struct Param {
@@ -496,6 +565,128 @@ TEST(SimulatedEventLoopTest, RunForTimerHandler) {
             event_loop->monotonic_now());
   EXPECT_EQ(counter, 10);
 }
+
+#ifndef _WIN32
+// Tests that an external run ends when there are no more events, and that Run()
+// still works afterwards.
+TEST(SimulatedEventLoopTest, RunAfterExternalRun) {
+  SimulatedEventLoopTestFactory factory;
+  SimulatedEventLoopFactory simulated_event_loop_factory(
+      factory.configuration());
+  ::std::unique_ptr<EventLoop> event_loop =
+      simulated_event_loop_factory.MakeEventLoop("loop");
+  // Timing reports and logs are periodic, so the simulation would never run out
+  // of events.
+  event_loop->SkipTimingReport();
+  event_loop->SkipAosLog();
+
+  int counter = 0;
+  TimerHandler *timer = nullptr;
+  timer = event_loop->AddTimer([&]() {
+    ++counter;
+    if (counter % 2 != 0) {
+      timer->Schedule(event_loop->monotonic_now() + chrono::milliseconds(10));
+    }
+  });
+
+  timer->Schedule(event_loop->monotonic_now());
+  EXPECT_TRUE(RunExternally(&simulated_event_loop_factory).has_value());
+  EXPECT_EQ(counter, 2);
+
+  // The external run must not leave the scheduler's Aio told to quit.  Use a
+  // finite rate, so that Run() has to wait for the second event.
+  simulated_event_loop_factory.SetRealtimeReplayRate(1.0);
+  timer->Schedule(event_loop->monotonic_now());
+  simulated_event_loop_factory.Run();
+  EXPECT_EQ(counter, 4);
+}
+
+// Tests that an external run returns to the scheduler's Aio between events,
+// even at an infinite replay rate.  Otherwise, nothing else would get a turn.
+TEST(SimulatedEventLoopTest, ExternalRunServicesAio) {
+  SimulatedEventLoopTestFactory factory;
+  SimulatedEventLoopFactory simulated_event_loop_factory(
+      factory.configuration());
+  ::std::unique_ptr<EventLoop> event_loop =
+      simulated_event_loop_factory.MakeEventLoop("loop");
+
+  // Stops once the pipe is serviced, or after 1000 events if it never is.
+  constexpr int kMaxEvents = 1000;
+  int events = 0;
+  TimerHandler *timer = nullptr;
+  timer = event_loop->AddTimer([&]() {
+    if (++events == kMaxEvents) {
+      simulated_event_loop_factory.Exit();
+    }
+  });
+  timer->Schedule(event_loop->monotonic_now(), chrono::milliseconds(1));
+
+  Pipe pipe;
+  pipe.Write("x");
+  Aio *aio = simulated_event_loop_factory.scheduler_aio();
+  aio->OnReadable(pipe.read_fd(), [&]() {
+    pipe.Read(1);
+    simulated_event_loop_factory.Exit();
+  });
+
+  EXPECT_TRUE(RunExternally(&simulated_event_loop_factory).has_value());
+  aio->DeleteFd(pipe.read_fd());
+  EXPECT_LT(events, kMaxEvents);
+}
+
+// Tests that an external run is told about each event loop before it runs, no
+// matter when the event loop was made.
+TEST(SimulatedEventLoopTest, ExternalRunBeforeRun) {
+  aos::FlatbufferDetachedBuffer<aos::Configuration> config =
+      aos::configuration::ReadConfig(
+          ArtifactPath("aos/testing/ping_pong/"
+                       "multinode_pingpong_test_split_config.json"));
+  message_bridge::TestingTimeConverter time(
+      configuration::NodesCount(&config.message()));
+
+  // The factory calls OnShutdown() when it is destroyed, so this has to outlive
+  // it.
+  std::unique_ptr<EventLoop> pi1;
+
+  SimulatedEventLoopFactory factory(&config.message());
+  factory.SetTimeConverter(&time);
+  time.StartEqual();
+  time.RebootAt(0, distributed_clock::epoch() + chrono::seconds(1));
+
+  std::vector<std::string> log;
+  auto log_run = [&log](EventLoop *event_loop) {
+    event_loop->OnRun([&log, event_loop]() {
+      log.emplace_back(absl::StrCat("run ", event_loop->name()));
+    });
+  };
+
+  // Made before the run.
+  std::unique_ptr<EventLoop> pi2 = factory.MakeEventLoop(
+      "pi2", configuration::GetNode(factory.configuration(), "pi2"));
+  log_run(pi2.get());
+  TimerHandler *exit = pi2->AddTimer([&]() { factory.Exit(); });
+  exit->Schedule(monotonic_clock::epoch() + chrono::seconds(2));
+
+  // Made each time that pi1 starts.
+  NodeEventLoopFactory *pi1_factory = factory.GetNodeEventLoopFactory("pi1");
+  pi1_factory->OnStartup([&]() {
+    pi1 = pi1_factory->MakeEventLoop("pi1");
+    log_run(pi1.get());
+  });
+  pi1_factory->OnShutdown([&]() { pi1.reset(); });
+
+  EXPECT_TRUE(RunExternally(&factory, [&](EventLoop *event_loop) {
+                if (event_loop == pi1.get() || event_loop == pi2.get()) {
+                  EXPECT_FALSE(event_loop->is_running());
+                  // Adding a timer has to work.
+                  event_loop->AddTimer([]() {});
+                  log.emplace_back(absl::StrCat("before ", event_loop->name()));
+                }
+              }).has_value());
+  EXPECT_THAT(log, ::testing::ElementsAre("before pi1", "run pi1", "before pi2",
+                                          "run pi2", "before pi1", "run pi1"));
+}
+#endif  // _WIN32
 
 // Tests that events are paced from the moment the replay rate goes from
 // infinite to finite, instead of rushing to catch up on the time since the

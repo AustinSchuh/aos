@@ -1784,6 +1784,11 @@ NodeEventLoopFactory::NodeEventLoopFactory(
   scheduler_scheduler->AddEventScheduler(&scheduler_);
   scheduler_.set_started([this]() {
     started_ = true;
+    if (factory_->before_run_) {
+      for (SimulatedEventLoop *event_loop : event_loops_) {
+        factory_->before_run_(event_loop);
+      }
+    }
     for (SimulatedEventLoop *event_loop : event_loops_) {
       event_loop->SetIsRunning(true);
     }
@@ -1971,7 +1976,10 @@ Result<void> SimulatedEventLoopFactory::NonFatalRun() {
       MaybeCreateSimulatedLogSink();
 
   // This sets running to true too.
-  const Result<void> result = scheduler_scheduler_.Run();
+  return FinishRun(scheduler_scheduler_.Run());
+}
+
+Status SimulatedEventLoopFactory::FinishRun(const Status &result) {
   for (std::unique_ptr<NodeEventLoopFactory> &node : node_factories_) {
     if (node) {
       ABSL_CHECK(!node->is_running());
@@ -1981,6 +1989,25 @@ Result<void> SimulatedEventLoopFactory::NonFatalRun() {
     }
   }
   return result.and_then([this]() { return GetAndClearExitStatus(); });
+}
+
+Status SimulatedEventLoopFactory::StartExternalRun(
+    std::function<void(EventLoop *)> before_run) {
+  external_run_log_sink_ = MaybeCreateSimulatedLogSink();
+  before_run_ = std::move(before_run);
+  Status status = scheduler_scheduler_.StartExternalRun();
+  if (!status.has_value()) {
+    before_run_ = nullptr;
+    external_run_log_sink_.reset();
+  }
+  return status;
+}
+
+Status SimulatedEventLoopFactory::FinishExternalRun() {
+  const Status result = scheduler_scheduler_.FinishExternalRun();
+  before_run_ = nullptr;
+  external_run_log_sink_.reset();
+  return FinishRun(result);
 }
 
 void SimulatedEventLoopFactory::Exit(Result<void> status) {

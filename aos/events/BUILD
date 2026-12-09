@@ -986,6 +986,7 @@ cc_test(
         ":event_loop_param_test",
         ":function_scheduler",
         ":message_counter",
+        ":pipe",
         ":simulated_event_loop",
         "//aos/network:remote_message_fbs",
         "//aos/network:testing_time_converter",
@@ -996,6 +997,7 @@ cc_test(
         "//aos/testing/ping_pong:pong_lib",
         "//aos/util:file",
         "@com_google_absl//absl/log:absl_log",
+        "@com_google_absl//absl/strings",
     ],
 )
 

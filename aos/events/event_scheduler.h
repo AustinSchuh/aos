@@ -323,6 +323,24 @@ class EventSchedulerScheduler {
   // Runs until there are no more events or Exit is called.
   [[nodiscard]] Status Run();
 
+  // Does what Run() does, but lets the caller drive aio() from another event
+  // loop, such as tokio.  See
+  // documentation/adr/0008-tokio-on-the-event-loop-thread.md.
+  //
+  // StartExternalRun() runs the startup and OnRun handlers, and arms the timer
+  // that runs events.  Then, drive aio() while is_running() returns true.  See
+  // Aio::PrepareToWait().  Once it returns false, call FinishExternalRun(),
+  // which cleans up and returns what Run() would have.
+  //
+  // If StartExternalRun() returns an error, it has already cleaned up, so don't
+  // call FinishExternalRun().
+  //
+  // Each event is a separate callback on aio(), at any replay rate, so the
+  // caller gets a turn after every event.
+  [[nodiscard]] Status StartExternalRun();
+  [[nodiscard]] Status FinishExternalRun();
+  bool is_running() const { return is_running_; }
+
   // Stops running.
   void Exit() { is_running_ = false; }
 
@@ -337,6 +355,8 @@ class EventSchedulerScheduler {
   // run-time.
   // At infinity, Run() services nothing else on aio() until the
   // simulation ends: use a finite rate to serve something from it meanwhile.
+  // An external run (StartExternalRun()) returns to its driver after every
+  // event, even at infinity.
   void SetReplayRate(double replay_rate) { replay_rate_ = replay_rate; }
   Aio *aio() { return &aio_; }
 
@@ -395,7 +415,11 @@ class EventSchedulerScheduler {
   //
   // Then, drive aio_ until is_running_ is false, and call FinishRun().  If this
   // returns an error, it has already cleaned up, so don't call FinishRun().
-  [[nodiscard]] Status StartRun(std::function<Status()> loop_body);
+  //
+  // `external` is true if another event loop drives aio_.  In that case, this
+  // doesn't call Quit() on aio_ at the end of the run.
+  [[nodiscard]] Status StartRun(std::function<Status()> loop_body,
+                                bool external = false);
   // Cleans up after a run, and returns its result.
   [[nodiscard]] Status FinishRun();
 

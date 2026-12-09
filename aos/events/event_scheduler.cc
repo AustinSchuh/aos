@@ -401,12 +401,34 @@ Status EventSchedulerScheduler::Run() {
   return FinishRun();
 }
 
+Status EventSchedulerScheduler::StartExternalRun() {
+  return StartRun([this]() -> Status { return RunOneEvent(); },
+                  /*external=*/true);
+}
+
+Status EventSchedulerScheduler::FinishExternalRun() {
+  ABSL_CHECK(run_) << ": FinishExternalRun() without a start";
+  ABSL_CHECK(!is_running_)
+      << ": FinishExternalRun() while still running; drive aio() until "
+         "is_running() is false";
+  return FinishRun();
+}
+
 // Runs the simulation from a timer on aio_.  Each time the timer fires,
 // OnTimer() runs an event, and then schedules the timer for when the next one
 // is due.
+//
+// At an infinite rate, there is no time to wait between events.  A blocking run
+// then handles all of the events in one callback, which avoids the cost of the
+// timer.  An external run still handles one event per callback, and schedules
+// the timer for now, so that its driver gets a turn after every event.
 struct EventSchedulerScheduler::RealtimeLoop {
-  RealtimeLoop(EventSchedulerScheduler *self, std::function<Status()> loop_body)
-      : self(self), timer(&self->aio_), loop_body(std::move(loop_body)) {}
+  RealtimeLoop(EventSchedulerScheduler *self, std::function<Status()> loop_body,
+               bool external)
+      : self(self),
+        timer(&self->aio_),
+        loop_body(std::move(loop_body)),
+        external(external) {}
 
   EventSchedulerScheduler *self;
   Aio::Timer timer;
@@ -418,21 +440,40 @@ struct EventSchedulerScheduler::RealtimeLoop {
   // keeps it up to date at an infinite rate.
   bool paced = true;
 
+  // True if another event loop drives aio_, instead of Run().  The driver
+  // watches is_running_ to know when to stop.
+  //
+  // It gets a turn after every event, even at an infinite rate.  It may have
+  // work of its own to do, which no event tells us about.
+  const bool external;
+
+  // Ends the run, once is_running_ is false.  A blocking run is inside
+  // aio_.Run(), which needs a Quit() to return.
+  //
+  // An external driver watches is_running_, so it doesn't need one.  Calling
+  // Quit() would also break the next Run().  Only Run() clears a Quit(), so it
+  // would start out already told to stop.
+  void Stop() {
+    if (!external) {
+      self->aio_.Quit();
+    }
+  }
+
   // Timer completions are Ok() by contract (see Aio::Timer::Schedule()),
   // so CHECK rather than handle.  This timer is not the only thing on
   // aio_: log_web_proxy_main, in_process_plotter, localizer_replay, and
   // glib_main_loop_test register their own fds on the same loop via
-  // scheduler_aio().
+  // scheduler_aio().  An external driver also runs its own work between calls.
   static void OnTimer(Completion completion, void *ctx) {
     ABSL_CHECK(completion.status.has_value());
     auto c = static_cast<RealtimeLoop *>(ctx);
     if (!c->self->is_running_) {
-      c->self->aio_.Quit();
+      c->Stop();
       return;
     }
     // Call loop_body() at least once; if we are in infinite-speed replay,
     // we don't actually want/need the context switches from the timer, so
-    // just loop.
+    // just loop.  An external run doesn't loop, so that its driver gets a turn.
     // This is deliberately written to support the user changing replay
     // rates dynamically.
     do {
@@ -457,7 +498,8 @@ struct EventSchedulerScheduler::RealtimeLoop {
           // Only arm the timer when something will wait on it.  At
           // infinite rate the do/while below drains every event without
           // returning to the loop, so a timer would never drive progress,
-          // and Schedule() is not free.
+          // and Schedule() is not free.  An external run arms the timer after
+          // the do/while instead.
           //
           // A rate change inside loop_body() still works: this test and
           // the while condition below read replay_rate_ at the same point,
@@ -486,7 +528,8 @@ struct EventSchedulerScheduler::RealtimeLoop {
         } else {
           // We're out of events.  loop_body deals with that: it sets
           // is_running_ to false and does any other bookkeeping it needs.
-          // At an infinite rate the loop below runs it again right away.
+          // At an infinite rate the loop below runs it again right away, or
+          // an external run arms the timer after the loop.
           // Otherwise there is no next event to arm the timer for, so arm
           // it for now, and the next callback runs it.
           if (c->self->replay_rate_ !=
@@ -498,19 +541,28 @@ struct EventSchedulerScheduler::RealtimeLoop {
         }
       }
     } while (c->self->replay_rate_ == std::numeric_limits<double>::infinity() &&
-             c->self->is_running_);
+             !c->external && c->self->is_running_);
 
     if (!c->self->is_running_) {
-      c->self->aio_.Quit();
+      c->Stop();
+    } else if (c->self->replay_rate_ ==
+               std::numeric_limits<double>::infinity()) {
+      // Only an external run gets here.  Return, so that its driver and the
+      // rest of aio_ get a turn, and run the next event as soon as they have.
+      c->timer.Schedule(monotonic_clock::now(), &RealtimeLoop::OnTimer, c);
     }
   }
 };
 
 EventSchedulerScheduler::EventSchedulerScheduler() = default;
 
-EventSchedulerScheduler::~EventSchedulerScheduler() = default;
+EventSchedulerScheduler::~EventSchedulerScheduler() {
+  ABSL_CHECK(!run_)
+      << ": Destroyed during an external run; call FinishExternalRun() first";
+}
 
-Status EventSchedulerScheduler::StartRun(std::function<Status()> loop_body) {
+Status EventSchedulerScheduler::StartRun(std::function<Status()> loop_body,
+                                         bool external) {
   ABSL_CHECK(!run_) << ": Already running";
   log_restorer_.emplace();
   if (Status status = MaybeRunOnStartup(); !status.has_value()) {
@@ -518,7 +570,7 @@ Status EventSchedulerScheduler::StartRun(std::function<Status()> loop_body) {
     return status;
   }
   ABSL_CHECK_LT(0.0, replay_rate_) << "Replay rate must be positive.";
-  run_ = std::make_unique<RealtimeLoop>(this, std::move(loop_body));
+  run_ = std::make_unique<RealtimeLoop>(this, std::move(loop_body), external);
   const Result<std::tuple<distributed_clock::time_point, EventScheduler *>>
       oldest_event = OldestEvent();
   if (!oldest_event.has_value()) {
