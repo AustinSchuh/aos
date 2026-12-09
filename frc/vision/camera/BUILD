@@ -35,6 +35,7 @@ cc_library(
         "//aos:uuid",
         "//aos/events:aio",
         "//aos/events:event_loop",
+        "//aos/logging",
         "//aos/scoped:scoped_fd",
         "//aos/util:threaded_consumer",
         "//frc/vision:camera_constants_fbs",

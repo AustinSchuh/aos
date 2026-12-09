@@ -89,6 +89,11 @@ class V4L2ReaderBase {
 
   int Ioctl(unsigned long number, void *arg);
 
+  // Clamps `value` to the range which the camera takes for the control `id`,
+  // and warns if that changes it.  Returns `value` if the range isn't
+  // available.
+  int ClampToControl(uint32_t id, int value);
+
   bool multiplanar() const { return multiplanar_; }
 
   // TODO(Brian): This concept won't exist once we start using variable-size
