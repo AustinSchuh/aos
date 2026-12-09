@@ -426,6 +426,9 @@ Result<void> EventSchedulerScheduler::RunMaybeRealtimeLoop(F loop_body) {
     monotonic_clock::time_point *last_monotonic_clock;
     Result<void> *result;
     std::function<Result<void>()> loop_body;
+    // Whether last_monotonic_clock is when the last event was due.  Nothing
+    // keeps it up to date at an infinite rate.
+    bool paced = true;
 
     // Timer completions are Ok() by contract (see Aio::Timer::Schedule()),
     // so CHECK rather than handle.  This timer is not the only thing on
@@ -474,6 +477,12 @@ Result<void> EventSchedulerScheduler::RunMaybeRealtimeLoop(F loop_body) {
             // with a timer armed.
             if (c->self->replay_rate_ !=
                 std::numeric_limits<double>::infinity()) {
+              if (!c->paced) {
+                // The rate was infinite until now.  Pace events from here,
+                // rather than rushing to catch up on the time since.
+                *c->last_monotonic_clock = monotonic_clock::now();
+                c->paced = true;
+              }
               // Schedule the next event.
               const monotonic_clock::time_point next_trigger =
                   *c->last_monotonic_clock +
@@ -482,6 +491,8 @@ Result<void> EventSchedulerScheduler::RunMaybeRealtimeLoop(F loop_body) {
                       c->self->replay_rate_);
               c->timer->Schedule(next_trigger, &Context::OnTimer, c);
               *c->last_monotonic_clock = next_trigger;
+            } else {
+              c->paced = false;
             }
             *c->last_distributed_clock = next_event_time;
           } else {

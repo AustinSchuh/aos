@@ -222,6 +222,8 @@ class SimulatedEventLoopFactory {
   // try to play events in realtime. 0.5 will run at half speed. Use infinity
   // (the default) to run as fast as possible. This can be changed during
   // run-time.
+  // At infinity, Run() services nothing else on scheduler_aio() until the
+  // simulation ends: use a finite rate to serve something from it meanwhile.
   void SetRealtimeReplayRate(double replay_rate);
 
   // Access to the internal scheduler's Aio object for realtime replay.

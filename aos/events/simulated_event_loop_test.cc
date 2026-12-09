@@ -497,6 +497,48 @@ TEST(SimulatedEventLoopTest, RunForTimerHandler) {
   EXPECT_EQ(counter, 10);
 }
 
+// Tests that events are paced from the moment the replay rate goes from
+// infinite to finite, instead of rushing to catch up on the time since the
+// start.
+TEST(SimulatedEventLoopTest, InfiniteRateToRealtime) {
+  SimulatedEventLoopTestFactory factory;
+  SimulatedEventLoopFactory simulated_event_loop_factory(
+      factory.configuration());
+  ::std::unique_ptr<EventLoop> event_loop =
+      simulated_event_loop_factory.MakeEventLoop("loop");
+  event_loop->SkipTimingReport();
+  event_loop->SkipAosLog();
+
+  // Runs until 20 events, 10 ms apart, after the switch.
+  monotonic_clock::time_point switched = monotonic_clock::max_time;
+  int events = 0;
+  int events_after = 0;
+  TimerHandler *timer = nullptr;
+  timer = event_loop->AddTimer([&]() {
+    ++events;
+    if (switched != monotonic_clock::max_time) {
+      ++events_after;
+    } else if (events == 100) {
+      // Spend enough wall time at the infinite rate to have something to catch
+      // up on.
+      std::this_thread::sleep_for(chrono::milliseconds(300));
+      simulated_event_loop_factory.SetRealtimeReplayRate(1.0);
+      switched = monotonic_clock::now();
+    }
+    if (events_after < 20) {
+      timer->Schedule(event_loop->monotonic_now() + chrono::milliseconds(10));
+    }
+  });
+  event_loop->OnRun([&] {
+    timer->Schedule(event_loop->monotonic_now() + chrono::milliseconds(10));
+  });
+
+  simulated_event_loop_factory.Run();
+
+  EXPECT_EQ(events_after, 20);
+  EXPECT_GE(monotonic_clock::now() - switched, chrono::milliseconds(200));
+}
+
 // Tests that watchers have latency in simulation.
 TEST(SimulatedEventLoopTest, WatcherTimingReport) {
   absl::FlagSaver flag_saver;

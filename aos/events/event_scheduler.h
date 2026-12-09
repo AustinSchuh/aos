@@ -331,6 +331,8 @@ class EventSchedulerScheduler {
   // try to play events in realtime. 0.5 will run at half speed. Use infinity
   // (the default) to run as fast as possible. This can be changed during
   // run-time.
+  // At infinity, Run() services nothing else on aio() until the
+  // simulation ends: use a finite rate to serve something from it meanwhile.
   void SetReplayRate(double replay_rate) { replay_rate_ = replay_rate; }
   Aio *aio() { return &aio_; }
 
