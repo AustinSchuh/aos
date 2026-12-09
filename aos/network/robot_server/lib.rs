@@ -181,6 +181,36 @@ pub struct Flags {
     /// The Foxglove server's port; /foxglove is proxied to it.
     #[arg(long, default_value_t = 8765)]
     pub foxglove_port: u16,
+    /// Another websocket to proxy, as `PATH=URL`: `--proxy=/video/ws=ws://127.0.0.1:1190`
+    /// proxies `wss://<robot>/video/ws` to that.  Repeat for each.
+    #[arg(long = "proxy", value_parser = parse_proxy)]
+    pub proxies: Vec<Proxy>,
+}
+
+/// A websocket which robot_server proxies.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Proxy {
+    /// The path on robot_server, such as `/video/ws`.
+    pub path: String,
+    /// The URL of the websocket to connect it to, such as `ws://127.0.0.1:1190`.
+    pub upstream: String,
+}
+
+/// Parses the value of `--proxy`, which is `PATH=URL`.
+pub fn parse_proxy(arg: &str) -> Result<Proxy, String> {
+    let (path, upstream) = arg
+        .split_once('=')
+        .ok_or_else(|| format!("{arg:?} isn't PATH=URL"))?;
+    if !path.starts_with('/') {
+        return Err(format!("{path:?} doesn't start with /"));
+    }
+    if !upstream.starts_with("ws://") && !upstream.starts_with("wss://") {
+        return Err(format!("{upstream:?} isn't a ws:// or wss:// URL"));
+    }
+    Ok(Proxy {
+        path: path.to_string(),
+        upstream: upstream.to_string(),
+    })
 }
 
 /// Where [`router()`] gets what it serves.
@@ -193,6 +223,8 @@ pub struct Options {
     pub web_proxy_ws: String,
     /// The URL of the Foxglove server's websocket, such as `ws://127.0.0.1:8765`.
     pub foxglove_ws: String,
+    /// Other websockets to proxy, from `--proxy`.
+    pub proxies: Vec<Proxy>,
 }
 
 /// Returns the routes for HTTPS.  That is the web pages, the websocket proxies, and `/healthz`,
@@ -200,7 +232,7 @@ pub struct Options {
 pub fn router(options: Options) -> Router {
     let web_proxy_ws = options.web_proxy_ws.clone();
     let foxglove_ws = options.foxglove_ws.clone();
-    Router::new()
+    let mut router = Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route(
             "/ws",
@@ -215,7 +247,18 @@ pub fn router(options: Options) -> Router {
                 let upstream = foxglove_ws.clone();
                 async move { proxy_websocket(upgrade, upstream, Some(FOXGLOVE_SUBPROTOCOL)) }
             }),
-        )
+        );
+    for proxy in options.proxies {
+        let upstream = proxy.upstream;
+        router = router.route(
+            &proxy.path,
+            get(move |upgrade: WebSocketUpgrade| {
+                let upstream = upstream.clone();
+                async move { proxy_websocket(upgrade, upstream, None) }
+            }),
+        );
+    }
+    router
         .fallback_service(ServeDir::new(options.data_dir))
         // The pages change with every deploy.  Without this header, a browser can guess from a
         // page's age that its copy is still good.  With it, the browser keeps its copy, but has to
@@ -725,6 +768,7 @@ mod tests {
             data_dir: data_dir.to_path_buf(),
             web_proxy_ws: "ws://127.0.0.1:1/ws".to_string(),
             foxglove_ws: "ws://127.0.0.1:1".to_string(),
+            proxies: Vec::new(),
         }
     }
 
@@ -897,6 +941,7 @@ mod tests {
                 data_dir: data_dir.clone(),
                 web_proxy_ws: "ws://127.0.0.1:1/ws".to_string(),
                 foxglove_ws: format!("ws://{upstream_address}"),
+                proxies: Vec::new(),
             },
         )
         .await;
@@ -930,6 +975,69 @@ mod tests {
             .unwrap();
         let echoed = socket.next().await.unwrap().unwrap();
         assert_eq!(echoed.into_data().to_vec(), vec![1u8, 2, 3]);
+    }
+
+    /// A websocket from `--proxy` is proxied, and messages go both ways.
+    #[tokio::test]
+    async fn proxies_flagged_websocket() {
+        // A fake server, which accepts one websocket and echoes messages.
+        let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_address = upstream.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (tcp, _) = upstream.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            while let Some(Ok(message)) = socket.next().await {
+                if message.is_text() || message.is_binary() {
+                    socket.send(message).await.unwrap();
+                }
+            }
+        });
+
+        let tls_dir = temp_dir("flagged_ws_tls");
+        install_cert(&tls_dir, "a");
+        let data_dir = temp_dir("flagged_ws_data");
+        let address = start(
+            &tls_dir,
+            Options {
+                data_dir: data_dir.clone(),
+                web_proxy_ws: "ws://127.0.0.1:1/ws".to_string(),
+                foxglove_ws: "ws://127.0.0.1:1".to_string(),
+                proxies: vec![
+                    parse_proxy(&format!("/elsewhere/ws=ws://{upstream_address}")).unwrap(),
+                ],
+            },
+        )
+        .await;
+
+        let tcp = tokio::net::TcpStream::connect(address).await.unwrap();
+        let tls = client_tls()
+            .connect(ServerName::try_from("127.0.0.1").unwrap(), tcp)
+            .await
+            .unwrap();
+        let request = format!("wss://127.0.0.1:{}/elsewhere/ws", address.port())
+            .into_client_request()
+            .unwrap();
+        let (mut socket, _) = tokio_tungstenite::client_async(request, tls).await.unwrap();
+        socket
+            .send(tungstenite::Message::text("hello"))
+            .await
+            .unwrap();
+        let echoed = socket.next().await.unwrap().unwrap();
+        assert_eq!(echoed.to_text().unwrap(), "hello");
+    }
+
+    #[test]
+    fn parses_proxy_flags() {
+        assert_eq!(
+            parse_proxy("/video/ws=ws://127.0.0.1:1190"),
+            Ok(Proxy {
+                path: "/video/ws".to_string(),
+                upstream: "ws://127.0.0.1:1190".to_string(),
+            })
+        );
+        assert!(parse_proxy("/video/ws").is_err());
+        assert!(parse_proxy("video/ws=ws://127.0.0.1:1190").is_err());
+        assert!(parse_proxy("/video/ws=http://127.0.0.1:1190").is_err());
     }
 
     /// Fetches `path` over plain HTTP from [`trust_router()`].
