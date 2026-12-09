@@ -26,6 +26,7 @@ BytesPerPixel(const vision::ImageFormat image_format) {
     case vision::ImageFormat::MJPEG_MONO:
     case vision::ImageFormat::MJPEG_COLOR:
     case vision::ImageFormat::YUV420:
+    case vision::ImageFormat::BAYER_GRBG10:
       __builtin_trap();
   }
   __builtin_trap();

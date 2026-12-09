@@ -28,6 +28,11 @@ enum ImageFormat : uint8 {
   YUV420 = 6,
   // JPEGs with headers, from a color camera.  Decoders publish these as YUV420.
   MJPEG_COLOR = 7,
+  // Raw 10 bit Bayer from a KAYETON camera in raw mode, row major.  Each pixel
+  // is two bytes, and its value is byte0 * 4 + (byte1 & 3).  The pattern is
+  // GRBG.  Even rows are green, red, and odd rows are blue, green.  Nothing
+  // decodes this.  It's for tuning.
+  BAYER_GRBG10 = 8,
 }
 
 table CameraImage {
