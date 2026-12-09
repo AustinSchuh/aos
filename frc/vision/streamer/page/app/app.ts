@@ -1,4 +1,4 @@
-import {Component, HostListener, NgZone, OnInit} from '@angular/core';
+import {Component, DoCheck, HostListener, NgZone, OnInit} from '@angular/core';
 
 import {fixedWidth, sizeText, streamSizeText, tileLine} from '../lib/format.js';
 import {sharedMax} from '../lib/distortion.js';
@@ -24,7 +24,7 @@ type Tab =
   selector: 'vision-app',
   templateUrl: './app.ng.html',
 })
-export class App implements OnInit {
+export class App implements OnInit, DoCheck {
   tab: Tab = 'feeds';
   /** The one camera Feeds shows filling the page, or null for all of them. */
   solo: number | null = null;
@@ -84,17 +84,7 @@ export class App implements OnInit {
   updateWatching(): void {
     const visible = document.visibilityState === 'visible';
     this.streams.setWatching(visible);
-    const tuned = this.calibration.tuning
-      ? (this.calibration.status?.camera ?? null)
-      : null;
-    if (this.tab === 'tune' && tuned !== null) {
-      // The camera being tuned, alone, at the best quality: see camera_streamer.
-      this.streams.setView([tuned], 'tune');
-    } else if (this.tab === 'feeds' && this.solo !== null) {
-      this.streams.setView([this.solo], 'single');
-    } else {
-      this.streams.setView(null, 'grid');
-    }
+    this.updateView();
     this.robot.setPolling(visible && this.tab === 'feeds');
     this.robot.setWatchingSettings(visible && this.tab === 'settings');
     this.calibration.setActive(
@@ -103,6 +93,38 @@ export class App implements OnInit {
           this.tab === 'focus' ||
           this.tab === 'tune'),
     );
+  }
+
+  /**
+   * Which cameras to stream, at what quality.  Checked each change detection too, since a
+   * session starting or ending changes it (setView ignores no change).
+   */
+  private updateView(): void {
+    const session = this.calibration.running
+      ? (this.calibration.status?.camera ?? null)
+      : null;
+    if (this.tab === 'tune' && this.calibration.tuning && session !== null) {
+      // The camera being tuned, alone, at the best quality: see camera_streamer.
+      this.streams.setView([session], 'tune');
+    } else if (
+      session !== null &&
+      ((this.tab === 'calibrate' &&
+        !this.calibration.tuning &&
+        !this.calibration.focusing) ||
+        (this.tab === 'focus' && this.calibration.focusing))
+    ) {
+      // The camera being calibrated or focused, alone, full size: the board's
+      // markers in the corners are small.
+      this.streams.setView([session], 'single');
+    } else if (this.tab === 'feeds' && this.solo !== null) {
+      this.streams.setView([this.solo], 'single');
+    } else {
+      this.streams.setView(null, 'grid');
+    }
+  }
+
+  ngDoCheck(): void {
+    this.updateView();
   }
 
   /** The tab the running session belongs on. */
