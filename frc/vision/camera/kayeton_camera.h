@@ -179,19 +179,38 @@ class KayetonCamera {
   using GammaTable = std::array<uint16_t, kGammaTableSize>;
   [[nodiscard]] aos::Status SetGammaTable(const GammaTable &table);
 
+  // Which signal path feeds the gamma table.  Before the table, the ISP applies
+  // these stages in order:
+  //   1. White balance.
+  //   2. The color matrix, in color only.
+  //   3. A 2x gain, in color only.  SetDoubleGain turns it off.
+  //   4. A fixed tone curve.
+  // The tone curve has separate measurements for mono and color.  See
+  // ToneTable.
+  enum class ToneInput {
+    kMono,
+    // Color with the 2x gain off.
+    kColor,
+    // Color with the 2x gain on, which is the firmware's default.  Raw values
+    // more than about 460 above black clip at the top of the tone curve.
+    kColorDoubleGain,
+  };
+
   // Returns the gamma table which makes the 8 bit output proportional to the
-  // sensor signal:
+  // sensor signal after white balance:
   //
   //   output = gain * (10 bit raw value - black)
   //
   // The output clips at 255.
-  static GammaTable LinearGammaTable(double gain);
+  static GammaTable LinearGammaTable(double gain,
+                                     ToneInput input = ToneInput::kMono);
 
   // Returns the gamma table which makes the 8 bit output the sRGB encoding of
   // the LinearGammaTable(gain) output:
   //
   //   output = 255 * SrgbEncode(gain * (10 bit raw value - black) / 255)
-  static GammaTable SrgbGammaTable(double gain);
+  static GammaTable SrgbGammaTable(double gain,
+                                   ToneInput input = ToneInput::kMono);
 
   // The sRGB transfer function (IEC 61966-2-1), for values in [0, 1].
   static double SrgbEncode(double linear);
@@ -218,6 +237,14 @@ class KayetonCamera {
   // Turns off the ISP's edge sharpening.  Writing the UVC sharpness control or
   // starting the stream turns it back on.
   [[nodiscard]] aos::Status DisableSharpening();
+
+  // Turns the ISP's 2x gain before the tone curve on or off.  The firmware
+  // turns it on for color, and off for mono, at every stream start, format
+  // commit and video type change.
+  [[nodiscard]] aos::Status SetDoubleGain(bool enable);
+  // The register with the 2x gain, which is bit 0, and its factory value.
+  static constexpr uint32_t kDoubleGainRegister = 0x90020130;
+  static constexpr uint32_t kDoubleGainFactory = 0x11440003;
 
   // The ISP's color correction matrix, row major.  It is applied to RGB after
   // white balance.  Starting the stream loads the factory matrix.
@@ -314,7 +341,8 @@ class KayetonCamera {
   // Returns the gamma table which makes the 8 bit output
   // encode(gain * (raw - black)).  `encode` maps a linear 8 bit value, which
   // may be above 255, to the 8 bit output.
-  static GammaTable ToneTable(double gain, double (*encode)(double));
+  static GammaTable ToneTable(double gain, double (*encode)(double),
+                              ToneInput input);
 
   [[nodiscard]] aos::Result<uint32_t> GetOne(Command command);
   [[nodiscard]] aos::Status SetOne(Command command, uint32_t value);

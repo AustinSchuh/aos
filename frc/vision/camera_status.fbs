@@ -68,6 +68,8 @@ table KayetonStatus {
   // The number of frames dropped since camera_reader started, because a table
   // was loading, or because it was switching to or from raw.
   frames_dropped:uint32 (id: 12);
+  // True if the ISP's 2x gain is on.  See KayetonIspSettings.color_double_gain.
+  double_gain:bool (id: 13);
 }
 
 // The camera which camera_reader has open, and its settings.  Sent once a
