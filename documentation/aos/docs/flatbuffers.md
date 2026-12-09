@@ -1,6 +1,6 @@
 # FlatBuffers
 
-This document covers the "static flatbuffers API".
+This document covers the "static flatbuffers API". It also covers [using flatbuffers from Rust](#using-flatbuffers-from-rust), which has a different API.
 
 This API is a custom C++ API for serializing flatbuffers developed for AOS. The serialized flatbuffers are fully compatible with the existing flatbuffers specification.
 
@@ -424,6 +424,87 @@ After:
     msg.CheckOk(msg.Send());
   });
 ```
+
+## Using FlatBuffers From Rust
+
+Rust code uses the [API from upstream flatbuffers](https://flatbuffers.dev/languages/rust/), not the static flatbuffers API. The `flatbuffer_rust_library` Bazel rule makes a Rust crate from schemas.
+
+For example, `shape.fbs` includes `point.fbs`, and they have different namespaces. (These are in `//aos/flatbuffers/rust_tests`.)
+
+```cpp
+// point.fbs
+namespace aos.testing.geometry;
+
+enum Unit : ubyte {
+  METERS = 0,
+  INCHES = 1,
+}
+
+struct Point {
+  x:double;
+  y:double;
+}
+```
+
+```cpp
+// shape.fbs
+include "aos/flatbuffers/rust_tests/point.fbs";
+
+namespace aos.testing;
+
+table Shape {
+  name:string (id: 0);
+  unit:aos.testing.geometry.Unit (id: 1);
+  corners:[aos.testing.geometry.Point] (id: 2);
+}
+
+root_type Shape;
+```
+
+If a schema includes another one, list the other one's `flatbuffer_rust_library` in `deps`. The ones that it includes don't have to be listed, and `reflection/reflection.fbs` never does. `srcs` can have more than one schema.
+
+```python
+load("@aos//aos/flatbuffers:rust.bzl", "flatbuffer_rust_library")
+
+flatbuffer_rust_library(
+    name = "point_rust_fbs",
+    srcs = ["point.fbs"],
+)
+
+flatbuffer_rust_library(
+    name = "shape_rust_fbs",
+    srcs = ["shape.fbs"],
+    deps = [":point_rust_fbs"],
+)
+```
+
+The crate has a module for each namespace. It also has the types from its `deps`, so this only needs `shape_rust_fbs`. Code that uses it also needs to depend on `@aos_flatbuffers//rust:flatbuffers`.
+
+```rust
+use flatbuffers::FlatBufferBuilder;
+use shape_rust_fbs::aos::testing::{
+    geometry::{Point, Unit},
+    root_as_shape, Shape, ShapeArgs,
+};
+
+let mut fbb = FlatBufferBuilder::new();
+let name = fbb.create_string("line");
+let corners = fbb.create_vector(&[Point::new(1.0, 2.0), Point::new(3.0, 4.0)]);
+let shape = Shape::create(
+    &mut fbb,
+    &ShapeArgs {
+        name: Some(name),
+        unit: Unit::INCHES,
+        corners: Some(corners),
+    },
+);
+fbb.finish(shape, None);
+
+let shape = root_as_shape(fbb.finished_data()).unwrap();
+assert_eq!(shape.name(), Some("line"));
+```
+
+The types from `deps` are the same types, not copies. If another schema also includes `point.fbs`, even from another package, both crates have the same `Point`, and it can be passed between them.
 
 ## Future Improvements
 

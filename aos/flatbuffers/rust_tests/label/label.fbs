@@ -1,0 +1,10 @@
+include "aos/flatbuffers/rust_tests/point.fbs";
+
+namespace aos.testing;
+
+table Label {
+  text:string (id: 0);
+  position:aos.testing.geometry.Point (id: 1);
+}
+
+root_type Label;

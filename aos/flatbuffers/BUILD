@@ -8,7 +8,7 @@ load("//aos:flatbuffers.bzl", "cc_static_flatbuffer")
 load("//aos/flatbuffers:generate.bzl", "static_flatbuffer")
 load("//tools/build_rules:clean_dep.bzl", "aos_repo_name")
 load("//tools/build_rules:select.bzl", "compiler_select")
-load("//tools/python:defs.bzl", "py_test")
+load("//tools/python:defs.bzl", "py_binary", "py_test")
 
 cc_library(
     name = "static_flatbuffers",
@@ -320,4 +320,10 @@ py_test(
         "@mock_external_fbs_repo//:baz_fbs_py",
         "@mock_external_fbs_repo//:foo_fbs_py",
     ],
+)
+
+py_binary(
+    name = "rust_generate",
+    srcs = ["rust_generate.py"],
+    visibility = ["//visibility:public"],
 )

@@ -1,0 +1,7 @@
+namespace aos.testing.boundary;
+
+table ExternalSource {
+  value:int (id: 0);
+}
+
+root_type ExternalSource;

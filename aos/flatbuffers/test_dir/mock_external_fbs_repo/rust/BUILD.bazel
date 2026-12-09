@@ -1,0 +1,37 @@
+# These are for //aos/flatbuffers/rust_tests/boundary.
+load("@aos//tools/rust:defs.bzl", "flatbuffer_rust_library")
+
+# Generated schemas are in a different directory than source ones.
+[genrule(
+    name = "gen_" + generated,
+    srcs = [source + ".fbs"],
+    outs = [generated + ".fbs"],
+    cmd = "sed 's/table ExternalSource/table ExternalGenerated/; s/root_type ExternalSource/root_type ExternalGenerated/' $< > $@",
+) for source, generated in [
+    ("external_source", "external_generated"),
+    ("external_source_includer", "external_generated_includer"),
+]]
+
+[flatbuffer_rust_library(
+    name = name + "_rust_fbs",
+    srcs = [name + ".fbs"],
+    visibility = ["//visibility:public"],
+) for name in [
+    "external_generated",
+    "external_source",
+]]
+
+[flatbuffer_rust_library(
+    name = name + "_rust_fbs",
+    srcs = [name + ".fbs"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":external_generated_rust_fbs",
+        ":external_source_rust_fbs",
+        "@aos//aos/flatbuffers/rust_tests/boundary:local_generated_rust_fbs",
+        "@aos//aos/flatbuffers/rust_tests/boundary:local_source_rust_fbs",
+    ],
+) for name in [
+    "external_generated_includer",
+    "external_source_includer",
+]]

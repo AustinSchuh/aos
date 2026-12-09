@@ -1,0 +1,9 @@
+include "aos/flatbuffers/rust_tests/point.fbs";
+
+namespace aos.testing;
+
+table Arrow {
+  tip:aos.testing.geometry.Point (id: 0);
+}
+
+root_type Arrow;

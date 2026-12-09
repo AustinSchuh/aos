@@ -1,0 +1,15 @@
+include "aos/flatbuffers/rust_tests/boundary/local_generated.fbs";
+include "aos/flatbuffers/rust_tests/boundary/local_source.fbs";
+include "rust/external_generated.fbs";
+include "rust/external_source.fbs";
+
+namespace aos.testing.boundary;
+
+table ExternalSourceIncluder {
+  local_source:LocalSource (id: 0);
+  local_generated:LocalGenerated (id: 1);
+  external_source:ExternalSource (id: 2);
+  external_generated:ExternalGenerated (id: 3);
+}
+
+root_type ExternalSourceIncluder;

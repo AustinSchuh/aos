@@ -71,7 +71,10 @@ flatbuffer_py_library(
     ],
 )
 
-exports_files(["reflection_test.fbs"])
+exports_files([
+    "include_reflection.fbs",
+    "reflection_test.fbs",
+])
 
 # Binary Identity Case 1: Local, checked-in fbs
 flatbuffer_cc_library(

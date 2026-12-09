@@ -1,0 +1,7 @@
+namespace aos.testing.boundary;
+
+table LocalSource {
+  value:int (id: 0);
+}
+
+root_type LocalSource;

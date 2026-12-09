@@ -1,0 +1,11 @@
+include "aos/flatbuffers/rust_tests/point.fbs";
+
+namespace aos.testing;
+
+table Shape {
+  name:string (id: 0);
+  unit:aos.testing.geometry.Unit (id: 1);
+  corners:[aos.testing.geometry.Point] (id: 2);
+}
+
+root_type Shape;

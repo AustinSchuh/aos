@@ -1,0 +1,11 @@
+namespace aos.testing.geometry;
+
+enum Unit : ubyte {
+  METERS = 0,
+  INCHES = 1,
+}
+
+struct Point {
+  x:double;
+  y:double;
+}
