@@ -282,14 +282,17 @@ impl Streamer {
         }
     }
 
-    /// Handles an image from `camera`, which arrived at `now_ns`.  It is encoded if a viewer is
-    /// watching the camera, unless it is too soon after the last one.
+    /// Handles an image from `camera`, which arrived at `now_ns`.  It is encoded at each quality
+    /// that a viewer wants, unless it is too soon after the last one.
     ///
-    /// `cols` and `rows` are the size of `gray`.  `capture_ns` is when the image was captured.
+    /// `gray` and `chroma` are the image's Y, U and V planes, as in [`frame::to_i420()`].  `chroma`
+    /// is `None` for a mono camera.  `cols` and `rows` are the size of `gray`.  `capture_ns` is
+    /// when the image was captured.
     pub fn on_image(
         &mut self,
         camera: u32,
         gray: &[u8],
+        chroma: Option<(&[u8], &[u8])>,
         cols: u32,
         rows: u32,
         capture_ns: i64,
@@ -338,7 +341,7 @@ impl Streamer {
         }
 
         let mut i420 = Vec::new();
-        frame::gray_to_i420(gray, cols, rows, self.options.half_size, &mut i420);
+        frame::to_i420(gray, chroma, cols, rows, self.options.half_size, &mut i420);
         let state = self.cameras.get_mut(&camera).expect("Checked");
         state.scale = size.0 as f64 / cols as f64;
         state.last_sent_ns = Some(capture_ns);
