@@ -20,6 +20,8 @@ class ExposureAdjusterTest : public ::testing::Test {
         factory_(&config_.message()),
         settings_file_(aos::testing::TestTmpDir() + "/camera_settings.json"),
         www_file_(aos::testing::TestTmpDir() + "/www/camera_settings.json"),
+        www_cameras_file_(aos::testing::TestTmpDir() +
+                          "/www/camera_stream_settings.json"),
         test_loop_(factory_.MakeEventLoop("test")),
         page_sender_(
             test_loop_->MakeSender<CameraStreamSettings>("/camera_settings")),
@@ -28,6 +30,11 @@ class ExposureAdjusterTest : public ::testing::Test {
         camera1_(test_loop_->MakeFetcher<CameraStreamSettings>("/camera1")) {
     std::filesystem::remove(settings_file_);
     std::filesystem::remove(www_file_);
+    std::filesystem::remove(www_cameras_file_);
+  }
+
+  void WriteSettingsFile(std::string_view json) {
+    std::ofstream(settings_file_) << json;
   }
 
   // Sends constants with 1600x1304 images, an exposure of 6 ms and a gain of 1.
@@ -61,7 +68,8 @@ class ExposureAdjusterTest : public ::testing::Test {
         ExposureAdjuster::Options{.settings_file = settings_file_,
                                   .red_exposure = 30,
                                   .blue_exposure = 40,
-                                  .www_file = www_file_});
+                                  .www_file = www_file_,
+                                  .www_cameras_file = www_cameras_file_});
   }
 
   void SetFromPage(std::optional<uint32_t> exposure,
@@ -88,6 +96,7 @@ class ExposureAdjusterTest : public ::testing::Test {
   aos::SimulatedEventLoopFactory factory_;
   const std::string settings_file_;
   const std::string www_file_;
+  const std::string www_cameras_file_;
   std::unique_ptr<aos::EventLoop> test_loop_;
   aos::Sender<CameraStreamSettings> page_sender_;
   aos::Sender<JoystickState> joystick_sender_;
@@ -238,6 +247,62 @@ TEST_F(ExposureAdjusterTest, SendsEachCameraItsOwn) {
   EXPECT_FALSE(camera0_->kayeton()->has_srgb_white_level());
   EXPECT_FLOAT_EQ(camera1_->kayeton()->analog_gain(), 4.0f);
   EXPECT_FLOAT_EQ(camera1_->kayeton()->srgb_white_level(), 1190.0f);
+}
+
+// The settings which the Exposure tab saved are sent, merged over the
+// constants.  The robot's go to every camera, and each camera's only go to that
+// camera.  They are also written out to check in.  Forgetting the page's
+// exposure keeps them.
+TEST_F(ExposureAdjusterTest, SendsWhatTheTuneTabSaved) {
+  SendConstants();
+  WriteSettingsFile(R"json({
+    "robot": {"kayeton": {"shutter_us": 1500, "analog_gain": 4.0}},
+    "cameras": [
+      {"camera_number": 1, "settings": {"kayeton": {
+        "white_balance": {"red": 72, "green": 64, "blue": 166},
+        "srgb_white_level": 1190}}}
+    ]
+  })json");
+  Start();
+  RunFor(std::chrono::milliseconds(1500));
+  ASSERT_TRUE(camera0_.Fetch());
+  ASSERT_TRUE(camera1_.Fetch());
+  EXPECT_EQ(camera0_->image_width(), 1600u);
+  EXPECT_EQ(camera0_->exposure_100us(), 60u);
+  EXPECT_EQ(camera0_->kayeton()->shutter_us(), 1500u);
+  EXPECT_FALSE(camera0_->kayeton()->has_white_balance());
+  EXPECT_EQ(camera1_->kayeton()->shutter_us(), 1500u);
+  EXPECT_EQ(camera1_->kayeton()->white_balance()->blue(), 166);
+  EXPECT_FLOAT_EQ(camera1_->kayeton()->srgb_white_level(), 1190.0f);
+
+  // Both files to check in are written, the robot's and the cameras'.
+  const aos::FlatbufferDetachedBuffer<CameraStreamSettings> robot =
+      aos::JsonToFlatbuffer<CameraStreamSettings>(WwwFile());
+  ASSERT_FALSE(robot.span().empty()) << WwwFile();
+  EXPECT_EQ(robot.message().image_width(), 1600u);
+  EXPECT_EQ(robot.message().kayeton()->shutter_us(), 1500u);
+  std::stringstream cameras;
+  cameras << std::ifstream(www_cameras_file_).rdbuf();
+  const aos::FlatbufferDetachedBuffer<CameraConstants> per_camera =
+      aos::JsonToFlatbuffer<CameraConstants>(cameras.str());
+  ASSERT_FALSE(per_camera.span().empty()) << cameras.str();
+  ASSERT_EQ(per_camera.message().camera_stream_settings()->size(), 1u);
+  EXPECT_EQ(
+      per_camera.message().camera_stream_settings()->Get(0)->camera_number(),
+      1);
+
+  // Set the page's exposure, and then forget it.  The rest of the tuning is
+  // kept.
+  SetFromPage(25, std::nullopt);
+  RunFor(std::chrono::milliseconds(10));
+  ASSERT_TRUE(camera1_.Fetch());
+  EXPECT_EQ(camera1_->exposure_100us(), 25u);
+  SetFromPage(std::nullopt, std::nullopt);
+  RunFor(std::chrono::milliseconds(10));
+  ASSERT_TRUE(std::filesystem::exists(settings_file_));
+  ASSERT_TRUE(camera1_.Fetch());
+  EXPECT_EQ(camera1_->exposure_100us(), 60u);
+  EXPECT_EQ(camera1_->kayeton()->white_balance()->blue(), 166);
 }
 
 }  // namespace

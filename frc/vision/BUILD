@@ -250,6 +250,7 @@ cc_library(
         ":camera_settings_fbs",
         "//aos:flatbuffer_merge",
         "//aos:flatbuffers",
+        "//aos:json_to_flatbuffer",
         "@com_google_absl//absl/strings",
     ],
 )
