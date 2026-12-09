@@ -66,6 +66,39 @@ cc_library(
     ],
 )
 
+# Stores a camera's identity and intrinsics in a KAYETON camera's flash.
+cc_library(
+    name = "stored_camera_info",
+    srcs = ["stored_camera_info.cc"],
+    hdrs = ["stored_camera_info.h"],
+    target_compatible_with = ["@platforms//os:linux"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":kayeton_camera",
+        "//aos:flatbuffer_merge",
+        "//aos:flatbuffers",
+        "//aos/util:status",
+        "//frc/vision:calibration_fbs",
+        "//frc/vision:stored_camera_info_fbs",
+        "@com_google_absl//absl/crc:crc32c",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/types:span",
+    ],
+)
+
+cc_test(
+    name = "stored_camera_info_test",
+    srcs = ["stored_camera_info_test.cc"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":stored_camera_info",
+        "//aos:json_to_flatbuffer",
+        "//aos/testing:googletest",
+        "//aos/util:status",
+        "@com_google_absl//absl/strings",
+    ],
+)
+
 cc_test(
     name = "kayeton_camera_test",
     srcs = ["kayeton_camera_test.cc"],
