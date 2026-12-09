@@ -235,6 +235,7 @@ cc_binary(
         "//aos:init",
         "//aos/containers:inlined_vector",
         "//aos/events:shm_event_loop",
+        "//frc/vision:require_realtime",
         "//frc/vision:turbojpeg_decoder_status_fbs",
         "//frc/vision:vision_fbs",
         "//third_party:libturbojpeg",
@@ -412,6 +413,7 @@ cc_binary(
         "//aos:configuration",
         "//aos:init",
         "//aos/events:shm_event_loop",
+        "//frc/vision:require_realtime",
         "@com_google_absl//absl/flags:flag",
     ],
 )
@@ -546,6 +548,7 @@ cc_binary(
         "//aos/events:shm_event_loop",
         "//aos/logging",
         "//frc/constants:constants_sender_lib",
+        "//frc/vision:require_realtime",
         "//frc/vision:stream_settings",
         "@com_google_absl//absl/flags:flag",
         "@com_google_absl//absl/log:absl_check",

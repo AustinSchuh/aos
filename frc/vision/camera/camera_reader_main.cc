@@ -15,6 +15,7 @@
 #include "frc/vision/camera/kayeton_v4l2_reader.h"
 #include "frc/vision/camera/v4l2_reader.h"
 #include "frc/vision/camera_constants_generated.h"
+#include "frc/vision/require_realtime.h"
 #include "frc/vision/stream_settings.h"
 
 ABSL_FLAG(std::string, config, "aos_config.json",
@@ -142,6 +143,8 @@ void CameraReaderMain() {
         }
       });
 
+  // Run realtime, with the priority from the config.
+  RequireRealtime(&event_loop);
   event_loop.Run();
 }
 

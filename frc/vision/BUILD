@@ -241,6 +241,21 @@ flatbuffer_rust_library(
 
 # Checks that the config makes a program run realtime.
 cc_library(
+    name = "require_realtime",
+    srcs = ["require_realtime.cc"],
+    hdrs = ["require_realtime.h"],
+    target_compatible_with = ["@platforms//os:linux"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//aos:realtime",
+        "//aos/events:event_loop",
+        "@com_google_absl//absl/flags:flag",
+        "@com_google_absl//absl/log:check",
+    ],
+)
+
+# Merges each camera's stream settings with the robot's.
+cc_library(
     name = "stream_settings",
     srcs = ["stream_settings.cc"],
     hdrs = ["stream_settings.h"],
@@ -396,6 +411,7 @@ cc_binary(
         ":camera_constants_fbs",
         ":coral_detection_fbs",
         ":game_piece_locations_fbs",
+        ":require_realtime",
         "//aos:configuration",
         "//aos:init",
         "//aos/events:shm_event_loop",

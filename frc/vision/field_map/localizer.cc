@@ -205,8 +205,6 @@ Localizer::Localizer(aos::EventLoop *event_loop)
         HandleControl(control);
       });
 
-  // Priority should be lower than the imu reading process, but non-zero.
-  event_loop->SetRuntimeRealtimePriority(10);
   event_loop->OnRun([this, event_loop]() {
     ekf_.ResetInitialState(event_loop->monotonic_now(),
                            HybridEkf::State::Zero(), NominalCovariance());
