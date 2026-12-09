@@ -49,6 +49,22 @@ CameraModel IdentifyCamera(uint16_t vendor_id, uint16_t product_id,
   return CameraModel::UNKNOWN;
 }
 
+bool IsColor(CameraModel model) {
+  switch (model) {
+    case CameraModel::ARDUCAM_OV9782:
+    case CameraModel::KAYETON_AR0234:
+      return true;
+    case CameraModel::THRIFTY_OV9281:
+    case CameraModel::ARDUCAM_OV9281:
+    case CameraModel::ARDUCAM_OV2311:
+    case CameraModel::INNOMAKER_OV9281:
+    case CameraModel::ARDUCAM_GENERIC:
+    case CameraModel::UNKNOWN:
+      return false;
+  }
+  return false;
+}
+
 namespace {
 
 // Returns a sysfs attribute without its trailing newline, or "" if it isn't

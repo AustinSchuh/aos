@@ -104,7 +104,8 @@ class CorpusExtractor {
         absl::StrReplaceAll(channel.substr(1), {{"/", "_"}}), count);
 
     flatbuffers::FlatBufferBuilder fbb;
-    if (image.format() == vision::ImageFormat::MJPEG) {
+    if (image.format() == vision::ImageFormat::MJPEG_MONO ||
+        image.format() == vision::ImageFormat::MJPEG_COLOR) {
       int width, height, subsamp, colorspace;
       if (tjDecompressHeader3(handle_, image.data()->data(),
                               image.data()->size(), &width, &height, &subsamp,

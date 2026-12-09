@@ -25,6 +25,14 @@ TEST(IdentifyCameraTest, ByUsbIds) {
             CameraModel::UNKNOWN);
 }
 
+TEST(IdentifyCameraTest, Color) {
+  EXPECT_FALSE(IsColor(CameraModel::THRIFTY_OV9281));
+  EXPECT_FALSE(IsColor(CameraModel::ARDUCAM_OV2311));
+  EXPECT_TRUE(IsColor(CameraModel::ARDUCAM_OV9782));
+  EXPECT_TRUE(IsColor(CameraModel::KAYETON_AR0234));
+  EXPECT_FALSE(IsColor(CameraModel::UNKNOWN));
+}
+
 // Every Arducam has the same IDs, so only its name says which sensor it has.
 TEST(IdentifyCameraTest, ArducamsByName) {
   EXPECT_EQ(IdentifyCamera(0x0c45, 0x6366, "Arducam OV9281 USB Camera"),
