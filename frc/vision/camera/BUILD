@@ -84,6 +84,7 @@ cc_library(
         "//aos/time",
         "//aos/util:status",
         "//frc/vision:camera_settings_fbs",
+        "//frc/vision:camera_status_fbs",
         "//frc/vision:stored_camera_info_fbs",
         "@com_google_absl//absl/flags:flag",
         "@com_google_absl//absl/log:absl_check",
@@ -157,6 +158,7 @@ cc_test(
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
         ":kayeton_camera",
+        "//aos:realtime",
         "//aos/testing:googletest",
         "//aos/testing:path",
         "//aos/util:file",

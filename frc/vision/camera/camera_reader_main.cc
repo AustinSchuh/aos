@@ -105,6 +105,12 @@ void CameraReaderMain() {
   // it depends on the camera's model.
   if (kayeton_reader == nullptr) {
     v4l2_reader->set_color(IsColor(status_sender.model()));
+  } else {
+    // Report the settings the camera has been given in the status.
+    status_sender.set_kayeton_status(
+        [kayeton_reader](flatbuffers::FlatBufferBuilder *fbb) {
+          return kayeton_reader->PackStatus(fbb);
+        });
   }
   ABSL_LOG(INFO) << "Images are " << (v4l2_reader->color() ? "color" : "mono");
 

@@ -186,6 +186,9 @@ void CameraStatusSender::Send() {
       control(V4L2_CID_EXPOSURE_AUTO_PRIORITY);
   const auto power_line_offset = control(V4L2_CID_POWER_LINE_FREQUENCY);
 
+  const flatbuffers::Offset<KayetonStatus> kayeton_offset =
+      pack_kayeton_ ? pack_kayeton_(fbb) : flatbuffers::Offset<KayetonStatus>();
+
   const aos::monotonic_clock::time_point now = event_loop_->monotonic_now();
   const uint64_t images_sent = reader_->images_sent();
   const int64_t error_frames = reader_->error_frames();
@@ -216,6 +219,9 @@ void CameraStatusSender::Send() {
   status_builder.add_bad_frames(error_frames - last_error_frames_);
   status_builder.add_period_ns(
       std::chrono::nanoseconds(now - last_send_time_).count());
+  if (!kayeton_offset.IsNull()) {
+    status_builder.add_kayeton(kayeton_offset);
+  }
   builder.CheckOk(builder.Send(status_builder.Finish()));
 
   last_images_sent_ = images_sent;

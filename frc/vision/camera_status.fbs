@@ -38,6 +38,38 @@ table CameraControl {
   inactive:bool (id: 5);
 }
 
+// The settings which a KAYETON camera is using now.
+//
+// Starting the stream resets the tables, filters and sensor gains to the
+// factory's.  camera_reader then writes ours again.  Until it does, this
+// reports the factory's.
+table KayetonStatus {
+  // The type of the images it's sending now.
+  video_type:KayetonVideoType (id: 0);
+  // The sensor's shutter time, and its analog gain.  The gain is the step which
+  // was written, which is the nearest one to the gain which was asked for.
+  // Absent if never set.
+  shutter_us:uint32 = null (id: 1);
+  analog_gain:double = null (id: 2);
+  digital_gain:double (id: 3);
+  // The ISP's white balance gains, where 64 is 1.0.  Absent if auto white
+  // balance is on.
+  white_balance_red:uint32 = null (id: 4);
+  white_balance_green:uint32 = null (id: 5);
+  white_balance_blue:uint32 = null (id: 6);
+  // Absent if it's the factory's.
+  jpeg_quality:ubyte = null (id: 7);
+  noise_filter:KayetonNoiseFilter = null (id: 8);
+  // True if edge sharpening is off, or if our color matrix or gamma table is
+  // loaded instead of the factory's.
+  sharpening_off:bool (id: 9);
+  color_matrix_loaded:bool (id: 10);
+  gamma_table_loaded:bool (id: 11);
+  // The number of frames dropped since camera_reader started, because a table
+  // was loading, or because it was switching to or from raw.
+  frames_dropped:uint32 (id: 12);
+}
+
 // The camera which camera_reader has open, and its settings.  Sent once a
 // second on the camera's channel.
 table CameraStatus {
@@ -91,6 +123,8 @@ table CameraStatus {
   // frame after the stream starts is often bad.  If there are more, the camera
   // probably doesn't have enough USB bandwidth.
   bad_frames:uint32 (id: 21);
+  // Only set for KAYETON cameras.
+  kayeton:KayetonStatus (id: 22);
 }
 
 root_type CameraStatus;

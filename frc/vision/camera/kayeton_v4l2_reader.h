@@ -17,6 +17,7 @@
 #include "frc/vision/camera/kayeton_camera.h"
 #include "frc/vision/camera/v4l2_reader.h"
 #include "frc/vision/camera_settings_generated.h"
+#include "frc/vision/camera_status_generated.h"
 #include "frc/vision/stored_camera_info_generated.h"
 
 namespace frc::vision {
@@ -60,6 +61,10 @@ class KayetonV4L2Reader : public V4L2ReaderBase {
   // dropped.
   void SetImageSettings(const CameraStreamSettings &settings);
 
+  // Builds a KayetonStatus with the settings the camera has now.
+  flatbuffers::Offset<KayetonStatus> PackStatus(
+      flatbuffers::FlatBufferBuilder *fbb) const;
+
   // Returns the id and intrinsics stored on the camera, or nullptr if there are
   // none.  See stored_camera_info.h.
   const StoredCameraInfo *stored_camera_info() const {
@@ -80,8 +85,8 @@ class KayetonV4L2Reader : public V4L2ReaderBase {
   void EnsureManualExposure();
 
   // Sets the V4L2 control `id` to `value`, unless `*last` is already `value`.
-  // Updates `*last`.
-  void SetControl(uint32_t id, int32_t value, std::optional<int32_t> *last);
+  // Updates `*last`.  Returns whether it wrote the control.
+  bool SetControl(uint32_t id, int32_t value, std::optional<int32_t> *last);
 
   void SetIspSettings(const KayetonIspSettings *settings);
 
@@ -137,9 +142,23 @@ class KayetonV4L2Reader : public V4L2ReaderBase {
   double digital_gain_ = 1.0;
   KayetonColorGainsT color_gains_;
   bool sensor_gains_pending_ = false;
-  // The analog gain step which was last written.  It's used to only log
-  // changes.
+  // The analog gain step and the shutter which were last written.  The shutter
+  // is nullopt if the ISP has taken it over since.
   std::optional<double> applied_analog_gain_;
+  std::optional<uint32_t> applied_shutter_us_;
+  // What has been written since the stream last started.  Starting it reloads
+  // the factory settings, which the defaults here stand for.
+  struct Applied {
+    std::optional<uint8_t> jpeg_quality;
+    std::optional<KayetonNoiseFilter> noise_filter;
+    bool sharpening_off = false;
+    bool color_matrix = false;
+    bool gamma_table = false;
+  };
+  Applied applied_;
+  // The number of frames dropped, either while a table was loading or after
+  // switching to or from raw.
+  uint32_t frames_dropped_ = 0;
   // Frames which end before this are dropped.  They may have been captured
   // while the camera was changing over.
   aos::monotonic_clock::time_point drop_frames_until_ =

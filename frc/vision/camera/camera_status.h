@@ -4,6 +4,7 @@
 #include <sys/types.h>
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -48,6 +49,15 @@ class CameraStatusSender {
 
   CameraModel model() const { return model_; }
 
+  // Sets a function which packs a KAYETON camera's status, to add to each
+  // CameraStatus.  See KayetonV4L2Reader::PackStatus.  Call this before the
+  // event loop runs.  `pack` runs in realtime, so it must not allocate.
+  void set_kayeton_status(std::function<flatbuffers::Offset<KayetonStatus>(
+                              flatbuffers::FlatBufferBuilder *)>
+                              pack) {
+    pack_kayeton_ = std::move(pack);
+  }
+
  private:
   void Send();
 
@@ -58,6 +68,9 @@ class CameraStatusSender {
   const std::optional<UsbDevice> usb_;
   const CameraModel model_;
   aos::Sender<CameraStatus> sender_;
+  std::function<flatbuffers::Offset<KayetonStatus>(
+      flatbuffers::FlatBufferBuilder *)>
+      pack_kayeton_;
 
   uint64_t last_images_sent_ = 0;
   int64_t last_error_frames_ = 0;
