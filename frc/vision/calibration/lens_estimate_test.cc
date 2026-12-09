@@ -305,6 +305,30 @@ TEST(LensEstimateTest, TargetsStayInFocus) {
   }
 }
 
+// With only some of the board seen, how near and far those points are, not
+// the whole board: tilted away at the top, its bottom row is nearest.
+TEST(LensEstimateTest, DistancesOfThePointsSeen) {
+  const BoardSpec board;
+  const auto [rvec, tvec] =
+      PoseAt(Pinhole(1000), board, {728, 544}, 1.0, 0.5, 0.0);
+  const std::vector<cv::Point3f> corners = BoardCorners(board);
+  // The half of the board's corners whose y is smallest.
+  std::vector<cv::Point3f> top;
+  for (const cv::Point3f &c : corners) {
+    if (c.y < board.squares_y * board.square_length / 2) top.push_back(c);
+  }
+  const double board_near = NearestDistance(board, rvec, tvec);
+  const double board_far = FarthestDistance(board, rvec, tvec);
+  const double near = NearestDistance(top, rvec, tvec);
+  const double far = FarthestDistance(top, rvec, tvec);
+  EXPECT_LT(board_near, board_far);
+  // One half is the near half or the far one: either way, it spans less.
+  EXPECT_GE(near, board_near);
+  EXPECT_LE(far, board_far);
+  EXPECT_TRUE(near > board_near + 0.05 || far < board_far - 0.05);
+  EXPECT_TRUE(std::isinf(NearestDistance(std::vector<cv::Point3f>{}, rvec, tvec)));
+}
+
 // A pinhole's field of view is 2 atan(w / 2f); an equidistant fisheye's, with
 // the same focal length, is w / f radians: wider.
 TEST(LensEstimateTest, FieldOfViewCountsTheDistortion) {

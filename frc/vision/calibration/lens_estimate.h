@@ -201,6 +201,12 @@ double NearestDistance(const BoardSpec &board, const cv::Vec3d &rvec,
                        const cv::Vec3d &tvec);
 double FarthestDistance(const BoardSpec &board, const cv::Vec3d &rvec,
                         const cv::Vec3d &tvec);
+// The same for some of its points, on the board: those seen, say, when the
+// rest of the board is out of the image.
+double NearestDistance(const std::vector<cv::Point3f> &points,
+                       const cv::Vec3d &rvec, const cv::Vec3d &tvec);
+double FarthestDistance(const std::vector<cv::Point3f> &points,
+                        const cv::Vec3d &rvec, const cv::Vec3d &tvec);
 
 // The board's inner corners, as its ids number them, and its outline, in
 // meters on the board.

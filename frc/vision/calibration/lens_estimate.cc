@@ -413,28 +413,47 @@ std::optional<FocusRange> InFocus(double focal_length_mm, double f_number,
                     .hyperfocal_m = H};
 }
 
-double FarthestDistance(const BoardSpec &board, const cv::Vec3d &rvec,
-                        const cv::Vec3d &tvec) {
+namespace {
+// Each of `points`' depth at (rvec, tvec).
+std::vector<double> Depths(const std::vector<cv::Point3f> &points,
+                           const cv::Vec3d &rvec, const cv::Vec3d &tvec) {
   cv::Matx33d R;
   cv::Rodrigues(rvec, R);
-  double farthest = -std::numeric_limits<double>::infinity();
-  for (const cv::Point3f &corner : BoardOutline(board)) {
-    farthest = std::max(
-        farthest, (R * cv::Vec3d(corner.x, corner.y, corner.z) + tvec)[2]);
+  std::vector<double> depths;
+  depths.reserve(points.size());
+  for (const cv::Point3f &p : points) {
+    depths.push_back((R * cv::Vec3d(p.x, p.y, p.z) + tvec)[2]);
   }
-  return farthest;
+  return depths;
+}
+}  // namespace
+
+double NearestDistance(const std::vector<cv::Point3f> &points,
+                       const cv::Vec3d &rvec, const cv::Vec3d &tvec) {
+  const std::vector<double> depths = Depths(points, rvec, tvec);
+  return depths.empty() ? std::numeric_limits<double>::infinity()
+                        : *std::min_element(depths.begin(), depths.end());
+}
+
+double FarthestDistance(const std::vector<cv::Point3f> &points,
+                        const cv::Vec3d &rvec, const cv::Vec3d &tvec) {
+  const std::vector<double> depths = Depths(points, rvec, tvec);
+  return depths.empty() ? -std::numeric_limits<double>::infinity()
+                        : *std::max_element(depths.begin(), depths.end());
+}
+
+double FarthestDistance(const BoardSpec &board, const cv::Vec3d &rvec,
+                        const cv::Vec3d &tvec) {
+  const std::array<cv::Point3f, 4> outline = BoardOutline(board);
+  return FarthestDistance(
+      std::vector<cv::Point3f>(outline.begin(), outline.end()), rvec, tvec);
 }
 
 double NearestDistance(const BoardSpec &board, const cv::Vec3d &rvec,
                        const cv::Vec3d &tvec) {
-  cv::Matx33d R;
-  cv::Rodrigues(rvec, R);
-  double nearest = std::numeric_limits<double>::infinity();
-  for (const cv::Point3f &corner : BoardOutline(board)) {
-    nearest = std::min(nearest,
-                       (R * cv::Vec3d(corner.x, corner.y, corner.z) + tvec)[2]);
-  }
-  return nearest;
+  const std::array<cv::Point3f, 4> outline = BoardOutline(board);
+  return NearestDistance(
+      std::vector<cv::Point3f>(outline.begin(), outline.end()), rvec, tvec);
 }
 
 std::array<cv::Point3f, 4> BoardOutline(const BoardSpec &board) {

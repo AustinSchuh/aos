@@ -904,8 +904,10 @@ void CalibrationServer::LookAtImage(const CameraImage &image) {
         std::vector<cv::Point3f>(outline.begin(), outline.end()),
         detection.rvec, detection.tvec);
     board_outline_ = {drawn[0], drawn[1], drawn[2], drawn[3]};
-    nearest_m_ = NearestDistance(board_, detection.rvec, detection.tvec);
-    farthest_m_ = FarthestDistance(board_, detection.rvec, detection.tvec);
+    // The corners seen: only they have to be in focus, and with the board
+    // off the image's edge, the rest may well not be.
+    nearest_m_ = NearestDistance(object, detection.rvec, detection.tvec);
+    farthest_m_ = FarthestDistance(object, detection.rvec, detection.tvec);
     if (target_.has_value()) {
       on_target_ = IntersectionOverUnion(*board_outline_, target_->outline);
     }
