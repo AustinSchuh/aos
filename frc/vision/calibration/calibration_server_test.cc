@@ -536,6 +536,9 @@ TEST_F(CalibrationServerTest, CalibratesSavesAndRemembers) {
   Command(CommandAction::UNDO);
   EXPECT_EQ(Status().captures(), 11);
 
+  // Nothing in view while it solves, or the view undone would be captured
+  // again.
+  image_ = cv::Mat(kHeight, kWidth, CV_8UC1, cv::Scalar(128));
   Command(CommandAction::SOLVE);
   WaitForSolve();
   EXPECT_EQ(Status().state(), SessionState::SOLVED);
@@ -611,6 +614,20 @@ TEST_F(CalibrationServerTest, CalibratesSavesAndRemembers) {
     EXPECT_TRUE(
         std::filesystem::exists(tmp_ / "www/calibration" / saved.filename()));
   }
+
+  // Solved isn't the end: a view that helps is still captured, and it's
+  // collecting again.
+  for (const cv::Vec3d &rvec :
+       {cv::Vec3d(0.45, -0.4, 0.05), cv::Vec3d(-0.45, 0.4, -0.1)}) {
+    cv::Mat R;
+    cv::Rodrigues(rvec, R);
+    const cv::Mat t = cv::Mat(cv::Vec3d(0.22, -0.2, 1.0)) -
+                      R * cv::Mat(cv::Vec3d(0.28, 0.18, 0.0));
+    image_ = renderer_.Render(rvec, cv::Vec3d(t));
+    factory_.RunFor(std::chrono::milliseconds(600));
+  }
+  EXPECT_GT(Status().captures(), 11);
+  EXPECT_EQ(Status().state(), SessionState::COLLECTING);
 
   // The target is remembered for next time.
   Command(CommandAction::FINISH);

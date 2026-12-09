@@ -966,9 +966,12 @@ void CalibrationServer::LookAtImage(const CameraImage &image) {
       MeanMotion(captures_.back().capture.ids, captures_.back().capture.corners,
                  detection.ids, detection.corners) > kNewPixels;
   const bool reached = CollectedEnough();
+  // Solved isn't done: a view that helps is still taken, and collecting
+  // starts again (as Save's being refused for too few in the corners needs).
   const bool capture =
-      capture_next_ || (state_ == SessionState::COLLECTING && !reached &&
-                        still_ && fresh && view_gain_ >= kMinGain);
+      capture_next_ || ((state_ == SessionState::COLLECTING ||
+                         state_ == SessionState::SOLVED) &&
+                        !reached && still_ && fresh && view_gain_ >= kMinGain);
   if (!capture) {
     verdict_ = reached   ? FrameVerdict::TARGET_REACHED
                : !still_ ? FrameVerdict::HOLD_STILL
