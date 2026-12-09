@@ -90,6 +90,12 @@ void CameraReaderMain() {
   CameraStatusSender status_sender(&event_loop, v4l2_reader.get(),
                                    absl::GetFlag(FLAGS_viddevice),
                                    absl::GetFlag(FLAGS_channel));
+  // A KAYETON camera's reader sets this from the video type.  For the others,
+  // it depends on the camera's model.
+  if (kayeton_reader == nullptr) {
+    v4l2_reader->set_color(IsColor(status_sender.model()));
+  }
+  ABSL_LOG(INFO) << "Images are " << (v4l2_reader->color() ? "color" : "mono");
 
   event_loop.MakeWatcher(
       "/camera", [&v4l2_reader, kayeton_reader, &last_exposure,

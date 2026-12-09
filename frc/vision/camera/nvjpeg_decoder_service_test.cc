@@ -135,7 +135,7 @@ TEST_P(NvjpegDecoderServiceTest, OutputMatchesTurbojpeg) {
     image_builder.add_rows(expected[index].height);
     image_builder.add_cols(expected[index].width);
     image_builder.add_data(data);
-    image_builder.add_format(ImageFormat::MJPEG);
+    image_builder.add_format(ImageFormat::MJPEG_MONO);
     image_builder.add_monotonic_timestamp_ns(static_cast<int64_t>(sent + 1) *
                                              1000);
     builder.CheckOk(builder.Send(image_builder.Finish()));
