@@ -5,6 +5,7 @@
 //! describes how tokio runs on the AOS event loop's thread.
 
 pub mod api;
+pub mod condition;
 
 use std::{
     ffi::CString,
