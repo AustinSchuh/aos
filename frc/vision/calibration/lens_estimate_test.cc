@@ -1,6 +1,8 @@
 #include "frc/vision/calibration/lens_estimate.h"
 
+#include <algorithm>
 #include <cmath>
+#include <iostream>
 #include <limits>
 #include <numbers>
 #include <random>
@@ -178,7 +180,18 @@ TEST(LensEstimateTest, AViewWhereNoneHaveBeenIsWorthMore) {
   ASSERT_TRUE(target.has_value());
   cv::Point2f centre(0, 0);
   for (const cv::Point2f &p : target->outline) centre += p * 0.25f;
-  EXPECT_GT(cv::norm(centre - cv::Point2f(728, 544)), 0.2 * kSize.width);
+  EXPECT_GT(cv::norm(centre - cv::Point2f(728, 544)), 0.15 * kSize.width);
+  // Reaching into one of the image's corners.
+  double to_corner = std::numeric_limits<double>::infinity();
+  for (const cv::Point2f &p : target->outline) {
+    for (const cv::Point2f corner :
+         {cv::Point2f(0, 0), cv::Point2f(kSize.width, 0),
+          cv::Point2f(0, kSize.height),
+          cv::Point2f(kSize.width, kSize.height)}) {
+      to_corner = std::min(to_corner, cv::norm(p - corner));
+    }
+  }
+  EXPECT_LT(to_corner, 0.15 * kSize.width);
   for (const cv::Point2f &p : target->outline) {
     EXPECT_GT(p.x, 0);
     EXPECT_GT(p.y, 0);
@@ -329,6 +342,62 @@ TEST(LensEstimateTest, OverlapOfOutlines) {
   EXPECT_NEAR(IntersectionOverUnion(a, a), 1.0, 1e-6);
   EXPECT_NEAR(IntersectionOverUnion(a, b), 50.0 / 150.0, 1e-6);
   EXPECT_NEAR(IntersectionOverUnion(a, far), 0.0, 1e-6);
+}
+
+// The kayeton's camera: an AR0234 at 1920x1200 behind the 3.3 mm ACOF10118,
+// whose published angles fit Kannala-Brandt k1 -0.1038, k2 0.0050.
+CameraLens Acof10118() {
+  return CameraLens{
+      .camera_matrix =
+          (cv::Mat_<double>(3, 3) << 1104, 0, 960, 0, 1104, 600, 0, 0, 1),
+      .dist_coeffs = (cv::Mat_<double>(4, 1) << -0.1038, 0.0050, 0, 0),
+      .kannala_brandt = true};
+}
+
+// The pixels across one of the board's squares in `outline`, at its
+// narrowest.
+double SquarePx(const BoardSpec &board, const BoardTarget &target) {
+  const auto &o = target.outline;
+  return std::min({cv::norm(o[1] - o[0]) / board.squares_x,
+                   cv::norm(o[2] - o[3]) / board.squares_x,
+                   cv::norm(o[3] - o[0]) / board.squares_y,
+                   cv::norm(o[2] - o[1]) / board.squares_y});
+}
+
+TEST(LensEstimateTest, CornerTargetsAreAsNearAsFocusAllows) {
+  const BoardSpec board;
+  const cv::Size size(1920, 1200);
+  LensEstimate estimate(Acof10118(), size);
+  const double min_distance = 0.83;
+  std::mt19937 random(4);
+  std::vector<double> depth, square;
+  // Nothing to aim at but the corners: candidates near these are skipped.
+  std::vector<cv::Point2f> middle;
+  for (float x = 480; x <= 1440; x += 240) middle.emplace_back(x, 600);
+  for (float y = 360; y <= 840; y += 240) middle.emplace_back(960, y);
+  for (int i = 0; i < 200 && depth.size() < 30; ++i) {
+    const std::optional<BoardTarget> target =
+        NextTarget(estimate, board, middle, 20, &random, min_distance);
+    if (!target.has_value()) continue;
+    cv::Point2f centre(0, 0);
+    for (const cv::Point2f &p : target->outline) centre += p * 0.25f;
+    // Only those in the image's corners.
+    if (std::abs(centre.x - 960) < 500 || std::abs(centre.y - 600) < 250) {
+      continue;
+    }
+    depth.push_back(NearestDistance(board, target->rvec, target->tvec));
+    square.push_back(SquarePx(board, *target));
+  }
+  ASSERT_GE(depth.size(), 10u);
+  std::sort(depth.begin(), depth.end());
+  std::sort(square.begin(), square.end());
+  const double median_depth = depth[depth.size() / 2];
+  const double median_square = square[square.size() / 2];
+  std::cout << depth.size() << " corner targets: nearest corner "
+            << median_depth << " m deep, squares " << median_square
+            << " px (medians)\n";
+  EXPECT_LT(median_depth, 1.3 * min_distance);
+  EXPECT_GT(median_square, 18);
 }
 
 }  // namespace

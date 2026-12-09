@@ -491,22 +491,20 @@ std::optional<BoardTarget> NextTarget(const LensEstimate &estimate,
         })) {
       continue;
     }
-    // Far enough for the board to fill this much of the width, but not so
-    // near it's out of focus.
-    double distance = p[0] * board_width / (in(0.3, 0.7) * size.width);
-    if (distance < 1.05 * min_distance) {
-      distance = min_distance * in(1.05, 1.35);
-    }
-    if (distance > 0.95 * max_distance) {
-      distance = std::max(min_distance * 1.05, max_distance * in(0.6, 0.9));
-    }
     std::vector<cv::Point2d> normalized;
     cv::fisheye::undistortPoints(std::vector<cv::Point2d>{pixel}, normalized,
                                  lens.camera_matrix, lens.dist_coeffs);
     const Eigen::Vector3d ray =
         Eigen::Vector3d(normalized[0].x, normalized[0].y, 1).normalized();
+    // Turned some of the way toward the camera, then tilted: square to the
+    // axis, a board far off it is seen nearly edge on, and small.
+    const Eigen::Quaterniond toward =
+        Eigen::Quaterniond::Identity().slerp(
+            in(0, 1), Eigen::Quaterniond::FromTwoVectors(
+                          Eigen::Vector3d::UnitZ(), ray));
     const Eigen::Matrix3d R =
-        (Eigen::AngleAxisd(in(-45, 45) * std::numbers::pi / 180,
+        (toward *
+         Eigen::AngleAxisd(in(-45, 45) * std::numbers::pi / 180,
                            Eigen::Vector3d::UnitX()) *
          Eigen::AngleAxisd(in(-45, 45) * std::numbers::pi / 180,
                            Eigen::Vector3d::UnitY()) *
@@ -518,11 +516,55 @@ std::optional<BoardTarget> NextTarget(const LensEstimate &estimate,
         std::cos(60.0 * std::numbers::pi / 180)) {
       continue;
     }
-    const Eigen::Vector3d t = distance * ray - R * centre;
-    const Eigen::AngleAxisd aa(R);
-    const cv::Vec3d rvec(aa.angle() * aa.axis().x(), aa.angle() * aa.axis().y(),
-                         aa.angle() * aa.axis().z());
-    const cv::Vec3d tvec(t.x(), t.y(), t.z());
+    // Where the board's centre is, by its depth (along the camera's axis,
+    // which is what focus goes by), along the ray: off axis, a distance
+    // along the ray is shallower than it is far.
+    const auto at_depth = [&](double depth) -> Eigen::Vector3d {
+      return (depth / ray.z()) * ray - R * centre;
+    };
+    const auto pose = [&](const Eigen::Vector3d &t) {
+      const Eigen::AngleAxisd aa(R);
+      return std::pair<cv::Vec3d, cv::Vec3d>(
+          cv::Vec3d(aa.angle() * aa.axis().x(), aa.angle() * aa.axis().y(),
+                    aa.angle() * aa.axis().z()),
+          cv::Vec3d(t.x(), t.y(), t.z()));
+    };
+    // The depths of the board's own corners, from its centre's: the nearest
+    // has to be in focus, and the farthest.
+    double nearer = 0, farther = 0;
+    for (const cv::Point3f &o : outline) {
+      const double dz = (R * (Eigen::Vector3d(o.x, o.y, o.z) - centre)).z();
+      nearer = std::min(nearer, dz);
+      farther = std::max(farther, dz);
+    }
+    const double nearest_depth = 1.02 * min_distance - nearer;
+    const double farthest_depth = 0.98 * max_distance - farther;
+    if (nearest_depth > farthest_depth) {
+      continue;
+    }
+    // Deep enough for the board to fill this much of the width, measured
+    // where it is (the lens shrinks things away from the middle, and the
+    // tilt does), but not so near it's out of focus.
+    const double fill = in(0.3, 0.7) * size.width;
+    double depth = p[0] * board_width / fill;
+    for (int pass = 0; pass < 2; ++pass) {
+      const auto [r, t] = pose(at_depth(depth));
+      const std::vector<cv::Point2f> drawn = lens.Project(
+          std::vector<cv::Point3f>(outline.begin(), outline.end()), r, t);
+      // Its width, as if its outline were a rectangle of its shape.
+      const double width = std::sqrt(
+          cv::contourArea(drawn) * board_width / (centre.y() * 2));
+      if (!(width > 0)) break;
+      // How big it looks goes as one over how far it is.
+      depth *= width / fill;
+    }
+    if (depth < nearest_depth) {
+      depth = nearest_depth * in(1.0, 1.25);
+    }
+    if (depth > farthest_depth) {
+      depth = std::max(nearest_depth, farthest_depth * in(0.6, 0.95));
+    }
+    const auto [rvec, tvec] = pose(at_depth(depth));
     if (NearestDistance(board, rvec, tvec) < min_distance ||
         FarthestDistance(board, rvec, tvec) > max_distance) {
       continue;
