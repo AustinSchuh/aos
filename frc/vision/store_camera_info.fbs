@@ -1,0 +1,14 @@
+include "frc/vision/stored_camera_info.fbs";
+
+namespace frc.vision;
+
+// Asks camera_reader to store `info` on its camera, replacing what is there.
+// The result is reported in KayetonStatus.store_sequence and store_error, in
+// CameraStatus.
+table StoreCameraInfo {
+  info:[ubyte] (id: 0, nested_flatbuffer: "StoredCameraInfo");
+  // Copied to KayetonStatus.store_sequence once this is done.
+  sequence:int (id: 1);
+}
+
+root_type StoreCameraInfo;
