@@ -98,6 +98,12 @@ ApriltagDetector::ApriltagDetector(
       image_annotations_sender_(
           event_loop->MakeSender<foxglove::ImageAnnotations>(channel_name)),
       rejections_(0) {
+  // Reserve enough for any frame, so that HandleImage doesn't allocate.  Each
+  // detection adds at most two annotations.  A frame without any annotations
+  // gets an empty one.
+  results_.reserve(GpuDetector::kMaxBlobs);
+  foxglove_corners_.reserve(2 * GpuDetector::kMaxBlobs + 1);
+  target_poses_.reserve(GpuDetector::kMaxBlobs);
   projection_matrix_ = cv::Mat::zeros(3, 4, CV_64F);
   intrinsics_.rowRange(0, 3).colRange(0, 3).copyTo(
       projection_matrix_.rowRange(0, 3).colRange(0, 3));
@@ -159,8 +165,8 @@ bool ApriltagDetector::UndistortDetection(apriltag_detection_t *det) const {
 }
 
 double ApriltagDetector::ComputeDistortionFactor(
-    const std::vector<cv::Point2f> &orig_corners,
-    const std::vector<cv::Point2f> &corners) {
+    const std::array<cv::Point2f, 4> &orig_corners,
+    const std::array<cv::Point2f, 4> &corners) {
   ABSL_CHECK_EQ(orig_corners.size(), 4ul);
   ABSL_CHECK_EQ(corners.size(), 4ul);
 
@@ -179,15 +185,12 @@ double ApriltagDetector::ComputeDistortionFactor(
       distortion_factor / absl::GetFlag(FLAGS_max_expected_distortion), 1.0);
 }
 
-std::vector<cv::Point2f> ApriltagDetector::MakeCornerVector(
+std::array<cv::Point2f, 4> ApriltagDetector::MakeCornerVector(
     const apriltag_detection_t *det) {
-  std::vector<cv::Point2f> corner_points;
-  corner_points.emplace_back(det->p[0][0], det->p[0][1]);
-  corner_points.emplace_back(det->p[1][0], det->p[1][1]);
-  corner_points.emplace_back(det->p[2][0], det->p[2][1]);
-  corner_points.emplace_back(det->p[3][0], det->p[3][1]);
-
-  return corner_points;
+  return {cv::Point2f(det->p[0][0], det->p[0][1]),
+          cv::Point2f(det->p[1][0], det->p[1][1]),
+          cv::Point2f(det->p[2][0], det->p[2][1]),
+          cv::Point2f(det->p[3][0], det->p[3][1])};
 }
 
 void ApriltagDetector::HandleImage(const vision::CameraImage &image,
@@ -223,9 +226,12 @@ void ApriltagDetector::HandleImage(const vision::CameraImage &image,
   const uint32_t max_y = image.rows() - absl::GetFlag(FLAGS_pixel_border);
 
   // Define variables for storing / visualizing the output
-  std::vector<Detection> results;
+  std::vector<Detection> &results = results_;
+  results.clear();
   auto builder = image_annotations_sender_.MakeBuilder();
-  std::vector<flatbuffers::Offset<foxglove::PointsAnnotation>> foxglove_corners;
+  std::vector<flatbuffers::Offset<foxglove::PointsAnnotation>>
+      &foxglove_corners = foxglove_corners_;
+  foxglove_corners.clear();
 
   for (int i = 0; i < zarray_size(detections); ++i) {
     apriltag_detection_t *gpu_detection;
@@ -250,11 +256,11 @@ void ApriltagDetector::HandleImage(const vision::CameraImage &image,
             << "Rejecting detection because corner is outside pixel border";
 
         // Send rejected corner points to foxglove in red
-        std::vector<cv::Point2f> rejected_corner_points =
+        const std::array<cv::Point2f, 4> rejected_corner_points =
             MakeCornerVector(gpu_detection);
         foxglove_corners.push_back(frc::vision::BuildPointsAnnotation(
             builder.fbb(), eof, rejected_corner_points,
-            std::vector<double>{1.0, 0.0, 0.0, 0.5}));
+            std::array<double, 4>{1.0, 0.0, 0.0, 0.5}));
         rejections_++;
         continue;
       }
@@ -276,11 +282,11 @@ void ApriltagDetector::HandleImage(const vision::CameraImage &image,
                    << " margin: " << gpu_detection->decision_margin;
 
       // Send original corner points in green
-      std::vector<cv::Point2f> orig_corner_points =
+      const std::array<cv::Point2f, 4> orig_corner_points =
           MakeCornerVector(gpu_detection);
       foxglove_corners.push_back(frc::vision::BuildPointsAnnotation(
           builder.fbb(), eof, orig_corner_points,
-          std::vector<double>{0.0, 1.0, 0.0, 0.5}));
+          std::array<double, 4>{0.0, 1.0, 0.0, 0.5}));
 
       bool converged = UndistortDetection(gpu_detection);
 
@@ -289,11 +295,11 @@ void ApriltagDetector::HandleImage(const vision::CameraImage &image,
             << "Rejecting detection because Undistort failed to coverge";
 
         // Send corner points rejected to to lack of convergence in orange
-        std::vector<cv::Point2f> rejected_corner_points =
+        const std::array<cv::Point2f, 4> rejected_corner_points =
             MakeCornerVector(gpu_detection);
         foxglove_corners.push_back(frc::vision::BuildPointsAnnotation(
             builder.fbb(), eof, rejected_corner_points,
-            std::vector<double>{1.0, 0.65, 0.0, 0.5}));
+            std::array<double, 4>{1.0, 0.65, 0.0, 0.5}));
         rejections_++;
         continue;
       }
@@ -324,10 +330,11 @@ void ApriltagDetector::HandleImage(const vision::CameraImage &image,
                    << " px for the other";
 
       // Send undistorted corner points in pink
-      std::vector<cv::Point2f> corner_points = MakeCornerVector(gpu_detection);
+      const std::array<cv::Point2f, 4> corner_points =
+          MakeCornerVector(gpu_detection);
       foxglove_corners.push_back(frc::vision::BuildPointsAnnotation(
           builder.fbb(), eof, corner_points,
-          std::vector<double>{1.0, 0.75, 0.8, 1.0}));
+          std::array<double, 4>{1.0, 0.75, 0.8, 1.0}));
 
       double distortion_factor =
           ComputeDistortionFactor(orig_corner_points, corner_points);
@@ -351,7 +358,7 @@ void ApriltagDetector::HandleImage(const vision::CameraImage &image,
   // found, send an annotation with no points, stamped with the capture time.
   if (foxglove_corners.empty()) {
     foxglove_corners.push_back(frc::vision::BuildPointsAnnotation(
-        builder.fbb(), eof, std::vector<cv::Point2f>()));
+        builder.fbb(), eof, absl::Span<const cv::Point2f>()));
   }
   const auto corners_offset = builder.fbb()->CreateVector(foxglove_corners);
   foxglove::ImageAnnotations::Builder annotation_builder(*builder.fbb());
@@ -359,7 +366,9 @@ void ApriltagDetector::HandleImage(const vision::CameraImage &image,
   builder.CheckOk(builder.Send(annotation_builder.Finish()));
 
   auto map_builder = target_map_sender_.MakeBuilder();
-  std::vector<flatbuffers::Offset<frc::vision::TargetPoseFbs>> target_poses;
+  std::vector<flatbuffers::Offset<frc::vision::TargetPoseFbs>> &target_poses =
+      target_poses_;
+  target_poses.clear();
   for (auto &detection : results) {
     auto *fbb = map_builder.fbb();
     auto pose = BuildTargetPose(detection, fbb);

@@ -241,6 +241,7 @@ cuda_library(
         ":distortion",
         ":lockless_pool",
         ":threshold",
+        "//aos:realtime",
         "//aos/time",
         "//frc/vision:calibration_fbs",
         "//frc/vision:vision_fbs",
