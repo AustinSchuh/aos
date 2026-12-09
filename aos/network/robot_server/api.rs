@@ -6,7 +6,8 @@
 //!       "frequency": 1, "fetchable": true}, ...]
 //! GET /api/latest?name=/constants&type=robot.Constants[&max_vector_size=100]
 //!     {"name": "/constants", "type": "robot.Constants",
-//!      "monotonic_event_time_ns": 123, "realtime_event_time_ns": 456, "message": {...}}
+//!      "monotonic_event_time_ns": 123, "realtime_event_time_ns": 456, "age_ns": 789,
+//!      "message": {...}}
 //! POST /api/send?name=/settings&type=robot.Settings, with the message as JSON in the body
 //!     {"sent": true}
 //! ```
@@ -71,6 +72,8 @@ pub struct ChannelInfo {
 pub struct Latest {
     pub monotonic_event_time_ns: i64,
     pub realtime_event_time_ns: i64,
+    /// How long ago it was sent, by the event loop's monotonic clock.
+    pub age_ns: i64,
     /// The message, as JSON.
     pub json: String,
 }
@@ -235,11 +238,12 @@ async fn latest(
             StatusCode::OK,
             format!(
                 "{{\"name\":{},\"type\":{},\"monotonic_event_time_ns\":{},\
-                 \"realtime_event_time_ns\":{},\"message\":{}}}",
+                 \"realtime_event_time_ns\":{},\"age_ns\":{},\"message\":{}}}",
                 json!(name),
                 json!(type_),
                 latest.monotonic_event_time_ns,
                 latest.realtime_event_time_ns,
+                latest.age_ns,
                 latest.json
             ),
         ),
@@ -600,6 +604,7 @@ impl<'a> Fetchers<'a> {
         Ok(Latest {
             monotonic_event_time_ns: message.monotonic_event_time().into(),
             realtime_event_time_ns: message.realtime_event_time().into(),
+            age_ns: now_ns(self.aos) - i64::from(message.monotonic_event_time()),
             json: channel
                 .message_to_json(data, max_vector_size)
                 .ok_or(LatestError::NotJson)?,
@@ -726,6 +731,7 @@ mod tests {
                             ("/constants", "test.Constants") => Ok(Latest {
                                 monotonic_event_time_ns: 12,
                                 realtime_event_time_ns: 34,
+                                age_ns: 56,
                                 json: format!(
                                     "{{\"a\": 1, \"max_vector_size\": {max_vector_size}}}"
                                 ),
@@ -792,7 +798,7 @@ mod tests {
         assert_eq!(
             body,
             json!({"name": "/constants", "type": "test.Constants",
-                   "monotonic_event_time_ns": 12, "realtime_event_time_ns": 34,
+                   "monotonic_event_time_ns": 12, "realtime_event_time_ns": 34, "age_ns": 56,
                    "message": {"a": 1, "max_vector_size": DEFAULT_MAX_VECTOR_SIZE}})
         );
         let (_, body) =
