@@ -158,7 +158,7 @@ pub fn tls_config(tls_dir: &Path) -> io::Result<Arc<ServerConfig>> {
     Ok(Arc::new(config))
 }
 
-/// robot_server's flags: its command line.
+/// robot_server's flags: its command line, and what a simulation starts it with.
 #[derive(clap::Parser, Debug)]
 #[command(name = "robot_server")]
 pub struct Flags {
@@ -955,6 +955,116 @@ pub unsafe extern "C" fn robot_server_add_to_simulation(
             ))
         })
     }
+}
+
+/// Parses `argv`, a command line from C++, as the flags `F`.  `argc` is the number of arguments,
+/// and the first one is the program's name.  Returns None, and logs why, if they can't be parsed.
+///
+/// # Safety
+///
+/// `argv` must point to `argc` C strings.
+pub unsafe fn flags_from_c<F: clap::Parser>(
+    argc: std::os::raw::c_int,
+    argv: *const *const std::os::raw::c_char,
+) -> Option<F> {
+    let mut args = Vec::new();
+    for i in 0..argc.max(0) as usize {
+        // SAFETY: As the caller promises.
+        match unsafe { std::ffi::CStr::from_ptr(*argv.add(i)) }.to_str() {
+            Ok(arg) => args.push(arg.to_string()),
+            Err(_) => {
+                startup_error!("robot_server: argument {i} isn't UTF-8");
+                return None;
+            }
+        }
+    }
+    F::try_parse_from(&args)
+        .inspect_err(|error| startup_error!("robot_server: {error}"))
+        .ok()
+}
+
+/// Adds the server to a simulation which a C++ test or replay created.  It runs the same way as
+/// [`run()`] does on the robot, including HTTPS, and with the same `flags` and `setup`.
+///
+/// Two of the flags are ignored.  `--config` is replaced by `config`, a flatbuffer of `config_size`
+/// bytes, which is copied.  `--user` isn't needed, because nothing runs as root.
+///
+/// Returns null, and logs why, if the server can't start.
+///
+/// # Safety
+///
+/// `event_loop` must be live until the application is destroyed, and can't run after that.  `config`
+/// must point to `config_size` bytes.
+pub unsafe fn add_to_simulation(
+    event_loop: *mut aos_events_event_loop_c::aos_event_loop_t,
+    config: *const u8,
+    config_size: usize,
+    flags: &Flags,
+    setup: impl for<'a> FnOnce(
+        EventLoopRuntime<'a>,
+        aos_configuration_fbs::aos::Configuration<'static>,
+        &mut api::ApiOptions<'a>,
+    ),
+) -> *mut RustApplication {
+    use aos_flatbuffers::Flatbuffer;
+    // SAFETY: As the caller promises.
+    let Some(config) = (unsafe { leak_config(config, config_size) }) else {
+        return std::ptr::null_mut();
+    };
+    if let Err(error) = flags.api_options() {
+        startup_error!("robot_server: {error}");
+        return std::ptr::null_mut();
+    }
+    let bind = |port: u16, what: &str| match std::net::TcpListener::bind(("::", port)) {
+        Ok(listener) => Some(listener),
+        Err(error) => {
+            startup_error!("robot_server: can't listen for {what} on {port}: {error}");
+            None
+        }
+    };
+    let (Some(https), Some(http)) = (
+        bind(flags.https_port, "HTTPS"),
+        bind(flags.http_port, "HTTP"),
+    ) else {
+        return std::ptr::null_mut();
+    };
+    let tls = match tls_config(&flags.tls_dir) {
+        Ok(tls) => tls,
+        Err(error) => {
+            startup_error!(
+                "robot_server: no certificate in {}: {error}",
+                flags.tls_dir.display()
+            );
+            return std::ptr::null_mut();
+        }
+    };
+    // setup() and start() panic if a channel isn't in the configuration.  A panic can't unwind into
+    // C, so it would abort the whole process.  Catch it here instead.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: As the caller promises.
+        unsafe {
+            RustApplication::new(event_loop, |aos| {
+                let mut api_options = flags.api_options().expect("Checked above");
+                setup(aos, config.message(), &mut api_options);
+                aos.spawn(start(
+                    aos,
+                    config.message(),
+                    flags.options(),
+                    api_options,
+                    Listen::Tls {
+                        https,
+                        https_port: flags.https_port,
+                        tls,
+                        http,
+                    },
+                ));
+            })
+        }
+    }))
+    .unwrap_or_else(|_| {
+        startup_error!("robot_server: couldn't start with those flags (see the panic above)");
+        std::ptr::null_mut()
+    })
 }
 
 #[cfg(test)]
