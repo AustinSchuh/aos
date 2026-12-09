@@ -124,7 +124,20 @@ def main(argv):
             copied.add(s)
             if s.endswith(".stripped"):
                 destination = destination[:destination.find(".stripped")]
-            shutil.copy2(s, destination)
+            if os.path.isdir(s):
+                # Bazel can output a directory, such as a built web page.  Copy
+                # all of it.
+                shutil.copytree(s, destination, dirs_exist_ok=True)
+                # Bazel's outputs are read only, and rsync copies the
+                # permissions.  Make them writable, so that a later download can
+                # update the files on the robot.
+                for root, dirs, files in os.walk(destination):
+                    os.chmod(root, 0o755)
+                    for name in files:
+                        path = os.path.join(root, name)
+                        os.chmod(path, os.stat(path).st_mode | stat.S_IWUSR)
+            else:
+                shutil.copy2(s, destination)
         # Make sure the folder that gets created on the roboRIO has open
         # permissions or the executables won't be visible to init.
         os.chmod(temp_dir, 0o775)
