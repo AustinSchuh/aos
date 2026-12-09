@@ -166,7 +166,8 @@ struct Found {
 };
 
 Found Detect(const cv::Ptr<cv::aruco::CharucoBoard> &board,
-             const cv::Mat &image, const Settings &settings) {
+             const cv::Mat &image, const Settings &settings,
+             cv::Mat *overlay = nullptr) {
   cv::Mat input = image;
   if (settings.upscale != 1.0) {
     cv::resize(image, input, cv::Size(), settings.upscale, settings.upscale,
@@ -198,6 +199,19 @@ Found Detect(const cv::Ptr<cv::aruco::CharucoBoard> &board,
   cv::aruco::interpolateCornersCharuco(corners, ids, input, board, charuco,
                                        charuco_ids);
   found.corners = charuco_ids.size();
+  if (overlay != nullptr) {
+    cv::cvtColor(input, *overlay, cv::COLOR_GRAY2BGR);
+    for (const auto &r : rejected) {
+      std::vector<cv::Point> poly(r.begin(), r.end());
+      cv::polylines(*overlay, poly, true, cv::Scalar(0, 0, 255), 1);
+    }
+    cv::aruco::drawDetectedMarkers(*overlay, corners, ids,
+                                   cv::Scalar(0, 255, 0));
+    if (!charuco_ids.empty()) {
+      cv::aruco::drawDetectedCornersCharuco(*overlay, charuco, charuco_ids,
+                                            cv::Scalar(255, 0, 0));
+    }
+  }
   return found;
 }
 
@@ -320,6 +334,52 @@ TEST(CharucoCornerBench, RealFrames) {
   std::vector<cv::Mat> images;
   for (const cv::String &file : files) {
     images.push_back(cv::imread(file, cv::IMREAD_GRAYSCALE));
+  }
+  if (const char *out = std::getenv("CORNER_OUT"); out != nullptr) {
+    Settings best = AllSettings().back();
+    for (const Settings &s : AllSettings()) {
+      if (s.name == "+ refine from the board") best = s;
+    }
+    for (size_t i = 0; i < images.size(); ++i) {
+      cv::Mat overlay;
+      const Found found = Detect(board, images[i], best, &overlay);
+      const CharucoDetection d = DetectCharuco(board, images[i], Acof10118());
+      cv::aruco::drawDetectedCornersCharuco(overlay, d.corners, d.ids,
+                                            cv::Scalar(0, 255, 255));
+      cv::imwrite(std::string(out) + "/overlay_" + std::to_string(i) + ".png",
+                  overlay);
+      std::cout << "  DetectCharuco " << i << ": " << d.ids.size()
+                << " corners\n";
+      // Just the corners found, to see they're on the board's.
+      cv::Mat clean;
+      cv::cvtColor(images[i], clean, cv::COLOR_GRAY2BGR);
+      for (const cv::Point2f &p : d.corners) {
+        cv::drawMarker(clean, p, cv::Scalar(0, 255, 255), cv::MARKER_CROSS, 7, 1);
+      }
+      cv::imwrite(std::string(out) + "/clean_" + std::to_string(i) + ".png",
+                  clean);
+      std::cout << "  overlay_" << i << ": " << found.markers << " markers, "
+                << found.corners << " corners\n";
+    }
+  }
+  {
+    std::vector<int> corners;
+    int usable = 0;
+    const auto start = std::chrono::steady_clock::now();
+    for (const cv::Mat &image : images) {
+      const CharucoDetection d = DetectCharuco(board, image, Acof10118());
+      corners.push_back(d.ids.size());
+      if (static_cast<int>(d.ids.size()) >= kMinCharucoCorners) ++usable;
+    }
+    std::sort(corners.begin(), corners.end());
+    std::cout << "  DetectCharuco: " << usable << "/" << images.size()
+              << " usable; corners min " << corners.front() << " median "
+              << corners[corners.size() / 2] << "; "
+              << std::chrono::duration<double, std::milli>(
+                     std::chrono::steady_clock::now() - start)
+                         .count() /
+                     images.size()
+              << " ms a frame\n";
   }
   for (const Settings &settings : AllSettings()) {
     std::vector<int> markers, corners;
