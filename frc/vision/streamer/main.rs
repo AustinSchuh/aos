@@ -4,9 +4,9 @@
 //! watching.  It draws a box on each AprilTag the detector found, from the `frc.vision.TargetMap`
 //! on the same channel name.
 //!
-//! The video is H.264 from x264, or VP8 with `--codec=vp8`.  There is one encoder for each
-//! camera, shared by its viewers.  Each viewer has one WebRTC peer connection, which carries every
-//! camera it watches.
+//! The video is H.264 from x264, or VP8 with `--codec=vp8`.  There is one encoder for each camera
+//! at each quality, shared by its viewers.  Each viewer has one WebRTC peer connection, which
+//! carries every camera it watches.
 //!
 //! Browsers set up their connections over a websocket.  It listens on localhost, and robot_server
 //! serves it to them as `wss://<robot>/cameras/ws`.

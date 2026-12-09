@@ -1,9 +1,10 @@
 //! The GStreamer pipeline that encodes the cameras and sends them to the viewers.  There is one
-//! encoder for each camera, shared by its viewers.  There is one WebRTC session for each viewer, which carries every camera it watches.
+//! encoder for each camera at each quality, shared by the viewers that asked for that quality.
+//! There is one WebRTC session for each viewer, which carries every camera it watches.
 //!
 //! ```text
 //! appsrc (I420) -> x264enc -> h264 caps -> tee -+-> queue -> rtph264pay -> caps -+-> webrtcbin
-//!   ...one encoder per camera                   |     ...one branch per camera   |   (send only)
+//!   ...one encoder per camera and quality       |     ...one branch per camera   |   (send only)
 //!                                               +-> other viewers                +<- other cameras
 //! ```
 //!
@@ -34,7 +35,7 @@ use gstreamer_video as gst_video;
 use gstreamer_webrtc as gst_webrtc;
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::signalling::ToBrowser;
+use crate::signalling::{Quality, ToBrowser};
 
 /// What the cameras are encoded with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
@@ -49,8 +50,14 @@ pub enum Codec {
 #[derive(Clone, Debug)]
 pub struct Settings {
     pub codec: Codec,
-    /// The encoder's target bitrate for each camera, in kbit/s.
+    /// The target bitrate of each camera shown in a grid, in kbit/s.
     pub bitrate_kbps: u32,
+    /// The target bitrate of a camera shown alone, in kbit/s.
+    pub single_bitrate_kbps: u32,
+    /// x264's quantizer for a camera being tuned.  Lower is better, and 0 is lossless.
+    pub tune_quantizer: u32,
+    /// VP8's target bitrate for a camera being tuned, in kbit/s.
+    pub tune_bitrate_kbps: u32,
     /// The longest time between keyframes, in frames.
     pub keyframe_interval: u32,
     /// The range of UDP ports WebRTC may use, inclusive.
@@ -61,6 +68,23 @@ pub struct Settings {
     pub ice_addresses: Vec<String>,
 }
 
+/// Returns the H.264 profile-level-id (RFC 6184) for Main profile and frames of `size`.
+///
+/// Each level limits the frame size, in 16x16 macroblocks (H.264 Table A-1).  This picks the lowest
+/// level that `size` fits in, which is what x264 does too.  1600x1200 is 7500 macroblocks, which is
+/// over the limit of 3600 for level 3.1.  1600x1304 is 8200, which is just over the limit of 8192
+/// for level 4.0.
+fn h264_profile_level_id(size: (u32, u32)) -> &'static str {
+    let macroblocks = size.0.div_ceil(16) * size.1.div_ceil(16);
+    match macroblocks {
+        0..=3600 => "4d001f",     // 3.1
+        3601..=8192 => "4d0028",  // 4.0
+        8193..=8704 => "4d002a",  // 4.2
+        8193..=22080 => "4d0032", // 5.0
+        _ => "4d0033",            // 5.1
+    }
+}
+
 /// Makes a GStreamer element of type `factory`.
 fn element(factory: &str) -> anyhow::Result<gst::Element> {
     gst::ElementFactory::make(factory)
@@ -68,8 +92,8 @@ fn element(factory: &str) -> anyhow::Result<gst::Element> {
         .with_context(|| format!("No {factory} element; is its GStreamer plugin installed?"))
 }
 
-/// The encoder for one camera.  It goes from the appsrc to the tee that each viewer's branch
-/// connects to.
+/// The encoder for one camera at one quality.  It goes from the appsrc to the tee that each
+/// viewer's branch connects to.
 struct Encoder {
     appsrc: gst_app::AppSrc,
     /// The number of frames pushed since the last statistics, and how many of those appsrc refused.
@@ -79,6 +103,9 @@ struct Encoder {
     tee: gst::Element,
     elements: Vec<gst::Element>,
     size: (u32, u32),
+    /// A different number for each encoder.  It makes the element names unique, and lets a test
+    /// tell when an encoder was replaced.
+    generation: u64,
 }
 
 /// One camera's part of a session.  It goes from the encoder's tee to the session's webrtcbin.
@@ -116,7 +143,10 @@ pub struct Session {
 pub struct Pipeline {
     settings: Settings,
     pipeline: gst::Pipeline,
-    encoders: HashMap<u32, Encoder>,
+    /// The encoders, by camera and quality.
+    encoders: HashMap<(u32, Quality), Encoder>,
+    /// The number of encoders started so far.
+    generations: u64,
 }
 
 impl Pipeline {
@@ -150,25 +180,45 @@ impl Pipeline {
             settings,
             pipeline,
             encoders: HashMap::new(),
+            generations: 0,
         })
     }
 
-    /// Returns the frame size of `camera`'s encoder, or `None` if it isn't running.
-    pub fn encoder_size(&self, camera: u32) -> Option<(u32, u32)> {
-        self.encoders.get(&camera).map(|encoder| encoder.size)
+    /// Returns the frame size of `camera`'s encoder at `quality`, or `None` if it isn't running.
+    pub fn encoder_size(&self, camera: u32, quality: Quality) -> Option<(u32, u32)> {
+        self.encoders
+            .get(&(camera, quality))
+            .map(|encoder| encoder.size)
     }
 
-    /// Starts an encoder for `camera`, for frames of `size`.  If it was already running, the old
-    /// encoder is replaced, and any sessions that used it must be restarted.
-    pub fn start_encoder(&mut self, camera: u32, size: (u32, u32)) -> anyhow::Result<()> {
-        self.stop_encoder(camera);
+    /// Returns a number that identifies `camera`'s encoder at `quality`, or `None` if it isn't
+    /// running.  The number changes if the encoder is replaced.
+    pub fn encoder_generation(&self, camera: u32, quality: Quality) -> Option<u64> {
+        self.encoders
+            .get(&(camera, quality))
+            .map(|encoder| encoder.generation)
+    }
+
+    /// Starts an encoder for `camera` at `quality`, for frames of `size`.  If it was already
+    /// running, the old encoder is replaced, and any sessions that used it must be restarted.
+    pub fn start_encoder(
+        &mut self,
+        camera: u32,
+        size: (u32, u32),
+        quality: Quality,
+    ) -> anyhow::Result<()> {
+        self.stop_encoder(camera, quality);
+        self.generations += 1;
+        let generation = self.generations;
         let info = gst_video::VideoInfo::builder(gst_video::VideoFormat::I420, size.0, size.1)
             // A rate of 0 means it varies.  Frames are pushed as the camera sends them, and nothing
             // downstream needs the rate.
             .fps(gst::Fraction::new(0, 1))
             .build()?;
         let appsrc = gst_app::AppSrc::builder()
-            .name(format!("camera{camera}"))
+            // The name must be unique.  The encoder this replaces may still be in the pipeline,
+            // because stop_encoder() removes it on another thread.
+            .name(format!("camera{camera}_{quality:?}_{generation}"))
             .caps(&info.to_caps()?)
             .is_live(true)
             .format(gst::Format::Time)
@@ -190,8 +240,28 @@ impl Pipeline {
                 // High profile isn't an option, because Chrome's WebRTC doesn't offer to decode it.
                 // Its 8x8 transforms would gain almost nothing here anyway.  At 600 kbit/s, the
                 // SSIM is 0.844 instead of 0.842.
-                encoder.set_property_from_str("speed-preset", "superfast");
-                encoder.set_property("bitrate", self.settings.bitrate_kbps);
+                match quality {
+                    Quality::Grid | Quality::Single => {
+                        encoder.set_property_from_str("speed-preset", "superfast");
+                        encoder.set_property(
+                            "bitrate",
+                            if quality == Quality::Grid {
+                                self.settings.bitrate_kbps
+                            } else {
+                                self.settings.single_bitrate_kbps
+                            },
+                        );
+                    }
+                    Quality::Tune => {
+                        // There are only a few frames a second, so there is time to encode them
+                        // well.  A low, fixed quantizer keeps the noise and fine edges as the
+                        // camera saw them, whatever the bitrate.  The medium preset takes about 160
+                        // ms of one Orin Nano core for a 1600x1200 frame of pure noise.
+                        encoder.set_property_from_str("speed-preset", "medium");
+                        encoder.set_property_from_str("pass", "qual");
+                        encoder.set_property("quantizer", self.settings.tune_quantizer);
+                    }
+                }
                 encoder.set_property("key-int-max", self.settings.keyframe_interval);
                 encoder.set_property("bframes", 0u32);
                 (
@@ -210,10 +280,14 @@ impl Pipeline {
                 encoder.set_property("lag-in-frames", 0i32);
                 encoder.set_property_from_str("end-usage", "cbr");
                 encoder.set_property("cpu-used", 8i32);
+                let kbps = match quality {
+                    Quality::Grid => self.settings.bitrate_kbps,
+                    Quality::Single => self.settings.single_bitrate_kbps,
+                    Quality::Tune => self.settings.tune_bitrate_kbps,
+                };
                 encoder.set_property(
                     "target-bitrate",
-                    i32::try_from(self.settings.bitrate_kbps.saturating_mul(1000))
-                        .unwrap_or(i32::MAX),
+                    i32::try_from(kbps.saturating_mul(1000)).unwrap_or(i32::MAX),
                 );
                 encoder.set_property(
                     "keyframe-max-dist",
@@ -233,7 +307,7 @@ impl Pipeline {
             element.sync_state_with_parent()?;
         }
         self.encoders.insert(
-            camera,
+            (camera, quality),
             Encoder {
                 appsrc,
                 pushed: Cell::new(0),
@@ -242,14 +316,16 @@ impl Pipeline {
                 tee,
                 elements,
                 size,
+                generation,
             },
         );
         Ok(())
     }
 
-    /// Stops `camera`'s encoder, if it is running.  The sessions that use it must be ended first.
-    pub fn stop_encoder(&mut self, camera: u32) {
-        if let Some(encoder) = self.encoders.remove(&camera) {
+    /// Stops `camera`'s encoder at `quality`, if it is running.  The sessions that use it must be
+    /// ended first.
+    pub fn stop_encoder(&mut self, camera: u32, quality: Quality) {
+        if let Some(encoder) = self.encoders.remove(&(camera, quality)) {
             let pipeline = self.pipeline.clone();
             // Stopping waits for the encoder's streaming thread, so do it off the AOS thread.
             std::thread::spawn(move || {
@@ -261,14 +337,21 @@ impl Pipeline {
         }
     }
 
-    /// Encodes one I420 frame with `camera`'s encoder.  It does nothing if the encoder isn't
-    /// running.
+    /// Encodes one I420 frame with `camera`'s encoder at `quality`.  It does nothing if the encoder
+    /// isn't running.
     ///
     /// `capture_ns` is when the frame was captured, and `now_ns` is the current time.  Both are on
     /// the event loop's monotonic clock.  The RTP timestamp comes from the capture time, so jitter
     /// in the processing time doesn't change the playback timing.
-    pub fn push(&self, camera: u32, frame: Vec<u8>, capture_ns: i64, now_ns: i64) {
-        let Some(encoder) = self.encoders.get(&camera) else {
+    pub fn push(
+        &self,
+        camera: u32,
+        quality: Quality,
+        frame: Vec<u8>,
+        capture_ns: i64,
+        now_ns: i64,
+    ) {
+        let Some(encoder) = self.encoders.get(&(camera, quality)) else {
             return;
         };
         // GStreamer and the event loop can have different clocks.  For example, a simulation's
@@ -294,12 +377,13 @@ impl Pipeline {
 
     /// Logs how many frames were pushed to each encoder since the last call, and resets the counts.
     pub fn log_statistics(&self) {
-        let mut cameras: Vec<_> = self.encoders.keys().copied().collect();
-        cameras.sort();
-        for camera in cameras {
-            let encoder = &self.encoders[&camera];
+        let mut keys: Vec<_> = self.encoders.keys().copied().collect();
+        keys.sort();
+        for key in keys {
+            let encoder = &self.encoders[&key];
+            let (camera, quality) = key;
             log::info!(
-                "Camera {camera}: {} frames to encode, {} refused",
+                "Camera {camera} {quality:?}: {} frames to encode, {} refused",
                 encoder.pushed.replace(0),
                 encoder.refused.replace(0)
             );
@@ -353,11 +437,12 @@ impl Pipeline {
             .emit_by_name::<()>("get-stats", &[&None::<gst::Pad>, &promise]);
     }
 
-    /// Starts a viewer's session with `cameras`.  Each camera must already have an encoder.  The
-    /// offer and the ICE candidates are sent to `to_browser`.
+    /// Starts a viewer's session with `cameras` at `quality`.  Each camera must already have an
+    /// encoder at that quality.  The offer and the ICE candidates are sent to `to_browser`.
     pub fn start_session(
         &mut self,
         cameras: Vec<u32>,
+        quality: Quality,
         to_browser: UnboundedSender<ToBrowser>,
     ) -> anyhow::Result<Session> {
         // This has to happen in a certain order:
@@ -422,8 +507,8 @@ impl Pipeline {
             for (index, &camera) in cameras.iter().enumerate() {
                 let encoder = self
                     .encoders
-                    .get(&camera)
-                    .ok_or_else(|| anyhow!("Camera {camera} has no encoder yet"))?;
+                    .get(&(camera, quality))
+                    .ok_or_else(|| anyhow!("Camera {camera} has no {quality:?} encoder yet"))?;
                 let branch = self.add_branch(camera, encoder, &webrtcbin, index)?;
                 session.branches.push(branch);
                 session.cameras.push(camera);
@@ -479,7 +564,7 @@ impl Pipeline {
 
         // Ask for a keyframe, so the browser can show every track right away.
         for camera in &session.cameras {
-            if let Some(encoder) = self.encoders.get(camera) {
+            if let Some(encoder) = self.encoders.get(&(*camera, quality)) {
                 encoder.encoder.send_event(
                     gst_video::UpstreamForceKeyUnitEvent::builder()
                         .all_headers(true)
@@ -521,10 +606,11 @@ impl Pipeline {
                     payloader,
                     rtp_caps
                         .field("encoding-name", "H264")
-                        // Say in the offer that this is Main profile at level 3.1.  Without this, a
-                        // browser assumes constrained baseline (RFC 6184), and may pick a decoder
-                        // that can't do CABAC.
-                        .field("profile-level-id", "4d001f")
+                        // Say in the offer that this is Main profile, at the level for its frame
+                        // size.  Without this, a browser assumes constrained baseline (RFC 6184),
+                        // and may pick a decoder that can't do CABAC.  The level must match the one
+                        // x264 puts in the stream, or the payloader won't negotiate.
+                        .field("profile-level-id", h264_profile_level_id(encoder.size))
                         .field("packetization-mode", "1"),
                 )
             }
@@ -772,6 +858,15 @@ mod tests {
             sent.push(message);
         }
         sent
+    }
+
+    #[test]
+    fn h264_level_follows_the_size() {
+        assert_eq!(super::h264_profile_level_id((800, 600)), "4d001f");
+        assert_eq!(super::h264_profile_level_id((1280, 720)), "4d001f");
+        assert_eq!(super::h264_profile_level_id((1600, 1200)), "4d0028");
+        assert_eq!(super::h264_profile_level_id((1600, 1304)), "4d002a");
+        assert_eq!(super::h264_profile_level_id((2560, 1440)), "4d0032");
     }
 
     #[test]
