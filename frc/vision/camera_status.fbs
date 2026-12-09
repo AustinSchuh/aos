@@ -1,0 +1,94 @@
+include "frc/vision/camera_settings.fbs";
+
+namespace frc.vision;
+
+// The model of a camera, identified by its USB IDs and name.  These are matched
+// the same way as PhotonVision's QuirkyCamera, so its notes on each camera
+// apply.
+enum CameraModel : ubyte {
+  UNKNOWN = 0,
+  // ThriftyCam (1bcf:28c5).
+  THRIFTY_OV9281 = 1,
+  // An Arducam (0c45:6366) whose name doesn't say which sensor it has.  All
+  // Arducams have the same USB IDs.
+  ARDUCAM_GENERIC = 2,
+  ARDUCAM_OV9281 = 3,
+  ARDUCAM_OV2311 = 4,
+  ARDUCAM_OV9782 = 5,
+  // Innomaker OV9281 (0c45:636d, "USB Camera").
+  INNOMAKER_OV9281 = 6,
+}
+
+// A V4L2 control.  The value is from VIDIOC_G_CTRL, and the limits are from
+// VIDIOC_QUERYCTRL.
+//
+// uvcvideo reports the value which was last set, instead of asking the camera.
+// So the value shows that the camera accepted the setting, but not that the
+// picture changed.
+table CameraControl {
+  value:int32 (id: 0);
+  minimum:int32 (id: 1);
+  maximum:int32 (id: 2);
+  step:int32 (id: 3);
+  default_value:int32 (id: 4);
+  // True if the driver is ignoring the value for now.  For example, it ignores
+  // exposure_absolute while auto exposure is on.
+  inactive:bool (id: 5);
+}
+
+// The camera which camera_reader has open, and its settings.  Sent once a
+// second on the camera's channel.
+table CameraStatus {
+  // The device camera_reader opened, as given on its command line, like
+  // "/dev/videoa".
+  device:string (id: 0);
+
+  // From VIDIOC_QUERYCAP.  card is the USB product name, truncated to 31 bytes.
+  driver:string (id: 1);
+  card:string (id: 2);
+  bus_info:string (id: 3);
+
+  // From the USB device in sysfs.  Not set if the camera isn't a USB device.
+  usb_vendor_id:uint16 (id: 4);
+  usb_product_id:uint16 (id: 5);
+  usb_manufacturer:string (id: 6);
+  usb_product:string (id: 7);
+  usb_serial:string (id: 8);
+  // The device's release number, bcdDevice.  For UVC cameras, this is the
+  // firmware version.
+  usb_device_version:uint16 (id: 9);
+
+  model:CameraModel (id: 10);
+
+  // The format it's streaming, from VIDIOC_G_FMT and VIDIOC_G_PARM.
+  image_width:uint32 (id: 11);
+  image_height:uint32 (id: 12);
+  frame_period:TimePerFrame (id: 13);
+
+  // The camera's controls.  Each one is left out if the camera doesn't have it.
+  //
+  // V4L2_CID_EXPOSURE_AUTO.  1 is manual, and 3 is aperture priority, which is
+  // auto.
+  auto_exposure:CameraControl (id: 14);
+  // V4L2_CID_EXPOSURE_ABSOLUTE, in units of 100 us.
+  exposure_absolute:CameraControl (id: 15);
+  gain:CameraControl (id: 16);
+  // V4L2_CID_EXPOSURE_AUTO_PRIORITY.  If 1, the camera may lower its frame rate
+  // to expose longer.
+  exposure_dynamic_framerate:CameraControl (id: 17);
+  // V4L2_CID_POWER_LINE_FREQUENCY.  0 is off, 1 is 50 Hz, and 2 is 60 Hz.
+  power_line_frequency:CameraControl (id: 18);
+
+  // The number of images sent since the previous status, and the time that
+  // covers, in nanoseconds.  Both are 0 in the first status, which is sent when
+  // camera_reader starts.
+  frames:uint32 (id: 19);
+  period_ns:int64 (id: 20);
+  // The number of frames since the previous status that the driver flagged as
+  // bad.  They aren't sent, so they aren't counted in `frames`.  The first
+  // frame after the stream starts is often bad.  If there are more, the camera
+  // probably doesn't have enough USB bandwidth.
+  bad_frames:uint32 (id: 21);
+}
+
+root_type CameraStatus;

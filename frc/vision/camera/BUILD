@@ -40,10 +40,40 @@ cc_library(
         "//aos/scoped:scoped_fd",
         "//aos/util:threaded_consumer",
         "//frc/vision:camera_constants_fbs",
+        "//frc/vision:camera_status_fbs",
         "//frc/vision:vision_fbs",
         "@com_google_absl//absl/base",
         "@com_google_absl//absl/log:absl_check",
         "@com_google_absl//absl/log:absl_log",
+    ],
+)
+
+# Reports which camera camera_reader has open, and its settings.
+cc_library(
+    name = "camera_status",
+    srcs = ["camera_status.cc"],
+    hdrs = ["camera_status.h"],
+    target_compatible_with = ["@platforms//os:linux"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":v4l2_reader",
+        "//aos/events:event_loop",
+        "//aos/util:file",
+        "//frc/vision:camera_status_fbs",
+        "@com_google_absl//absl/log:absl_log",
+        "@com_google_absl//absl/strings",
+    ],
+)
+
+cc_test(
+    name = "camera_status_test",
+    srcs = ["camera_status_test.cc"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":camera_status",
+        "//aos/testing:googletest",
+        "//aos/testing:tmpdir",
+        "//aos/util:file",
     ],
 )
 
@@ -390,6 +420,7 @@ cc_binary(
     target_compatible_with = ["@platforms//os:linux"],
     visibility = ["//visibility:public"],
     deps = [
+        ":camera_status",
         ":v4l2_reader",
         "//aos:init",
         "//aos/events:shm_event_loop",

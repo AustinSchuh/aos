@@ -1,7 +1,11 @@
 #ifndef FRC_VISION_CAMERA_V4L2_READER_H_
 #define FRC_VISION_CAMERA_V4L2_READER_H_
 
+#include <sys/types.h>
+
 #include <array>
+#include <cstdint>
+#include <optional>
 #include <string>
 
 #include "absl/log/absl_check.h"
@@ -15,6 +19,7 @@
 #include "aos/scoped/scoped_fd.h"
 #include "aos/util/threaded_consumer.h"
 #include "frc/vision/camera_constants_generated.h"
+#include "frc/vision/camera_status_generated.h"
 #include "frc/vision/vision_generated.h"
 
 namespace frc::vision {
@@ -65,6 +70,32 @@ class V4L2ReaderBase {
 
   // Switches from manual to auto exposure.
   void UseAutoExposure();
+
+  // Reads the control `id`, which is a V4L2_CID_*.  Returns nullopt if the
+  // camera doesn't have it.
+  std::optional<CameraControlT> GetControl(uint32_t id);
+
+  // Returns the time between frames from VIDIOC_G_PARM, as the numerator and
+  // denominator of a fraction in seconds.  Returns nullopt if the driver
+  // doesn't report it.
+  std::optional<std::pair<uint32_t, uint32_t>> FramePeriod();
+
+  // What VIDIOC_QUERYCAP reported when the device was opened.
+  const std::string &driver() const { return driver_; }
+  const std::string &card() const { return card_; }
+  const std::string &bus_info() const { return bus_info_; }
+
+  // Returns the open device's number, for finding it in sysfs.
+  dev_t device_number();
+
+  int rows() const { return rows_; }
+  int cols() const { return cols_; }
+
+  // The number of images sent since this was constructed.
+  uint64_t images_sent() const { return images_sent_; }
+  // The number of frames that the driver flagged as bad since this was
+  // constructed.  They aren't sent.
+  int64_t error_frames() const { return error_frames_; }
 
  protected:
   void StreamOff();
@@ -177,6 +208,12 @@ class V4L2ReaderBase {
   int cols_ = 0;
   // Image size reported by V4L2. This may not always be exactly rows * Cols.
   int image_size_ = 0;
+
+  std::string driver_;
+  std::string card_;
+  std::string bus_info_;
+
+  uint64_t images_sent_ = 0;
 
   aos::ScopedFD fd_;
 
