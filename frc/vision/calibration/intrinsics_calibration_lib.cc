@@ -346,8 +346,13 @@ IntrinsicsCalibration::BuildCalibration(
     cv::Mat camera_matrix, cv::Mat dist_coeffs,
     aos::realtime_clock::time_point realtime_now, std::string_view node_name,
     std::string_view camera_channel, std::string_view camera_id,
-    uint16_t team_number, double reprojection_error) {
+    uint16_t team_number, double reprojection_error,
+    std::optional<calibration::BoardSpecT> board) {
   flatbuffers::FlatBufferBuilder fbb;
+  flatbuffers::Offset<calibration::BoardSpec> board_offset;
+  if (board.has_value()) {
+    board_offset = calibration::BoardSpec::Pack(fbb, &*board);
+  }
   flatbuffers::Offset<flatbuffers::String> name_offset =
       fbb.CreateString(node_name);
   flatbuffers::Offset<flatbuffers::String> camera_id_offset =
@@ -382,6 +387,9 @@ IntrinsicsCalibration::BuildCalibration(
       realtime_now.time_since_epoch().count());
   camera_calibration_builder.add_intrinsics(intrinsics_offset);
   camera_calibration_builder.add_dist_coeffs(distortion_coefficients_offset);
+  if (!board_offset.IsNull()) {
+    camera_calibration_builder.add_board(board_offset);
+  }
   fbb.Finish(camera_calibration_builder.Finish());
 
   return fbb.Release();
