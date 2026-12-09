@@ -5,12 +5,16 @@ use std::cell::RefCell;
 use std::net::TcpListener as StdTcpListener;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
+use crate::join::JoinOptions;
 use crate::pipeline::Settings;
 use crate::signalling::{FromBrowser, ToBrowser};
 use crate::streamer::{Options, Streamer};
 use anyhow::Context;
-use aos_events_event_loop_runtime::{CallbackDeliveryStrategy, EventLoopRuntime, RawWatcher};
+use aos_events_event_loop_runtime::{
+    CallbackDeliveryStrategy, EventLoopRuntime, RawWatcher, Timer,
+};
 use clap::Parser;
 use futures::{future::LocalBoxFuture, never::Never, stream::FuturesUnordered, SinkExt, StreamExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -44,6 +48,17 @@ pub struct Flags {
     pub min_port: u32,
     #[arg(long, default_value_t = 5830)]
     pub max_port: u32,
+    /// The longest a frame waits for its overlays (the boxes on the tags in /cameraN/gray
+    /// frc.vision.TargetMap) before it is sent without them.
+    #[arg(long, default_value_t = 50)]
+    pub overlay_wait_ms: i64,
+    /// The node whose cameras' calibrations, in /constants frc.vision.CameraConstants, to draw
+    /// the tags' boxes with.
+    #[arg(long, default_value = "orin")]
+    pub node: String,
+    /// The AprilTags' size, in meters: 6.5 inches, as the detector assumes.
+    #[arg(long, default_value_t = 6.5 * 0.0254)]
+    pub tag_size: f64,
 }
 
 type Shared = Rc<RefCell<Streamer>>;
@@ -108,6 +123,19 @@ fn now_ns(aos: EventLoopRuntime) -> i64 {
     aos.monotonic_now().into()
 }
 
+/// Waits until `until_ns` on the event loop's monotonic clock.  This can be canceled.
+async fn sleep_until(aos: EventLoopRuntime<'_>, timer: &mut Timer, until_ns: i64) {
+    // If this was canceled just as the timer expired, the next tick() returns right away.  So,
+    // check the time.
+    while let Some(remaining) = u64::try_from(until_ns - now_ns(aos))
+        .ok()
+        .filter(|&ns| ns > 0)
+    {
+        timer.setup(aos.monotonic_now() + Duration::from_nanos(remaining), None);
+        timer.tick().await;
+    }
+}
+
 /// Sets up camera_streamer on `aos`'s event loop.  Call this before the event loop runs, because it
 /// makes the watchers, and after GStreamer is initialized.
 ///
@@ -129,8 +157,16 @@ pub fn serve<'a>(
             },
             half_size: flags.half_size,
             max_fps: flags.max_fps,
+            join: JoinOptions {
+                max_wait_ns: flags.overlay_wait_ms * 1_000_000,
+                // A detector that has been silent for a second has stopped, so don't delay the
+                // video for it.
+                absent_after_ns: 1_000_000_000,
+            },
             // If a camera hasn't sent a frame in 2 s, start the others without it.
             start_wait_ns: 2_000_000_000,
+            node: flags.node.clone(),
+            tag_size: flags.tag_size,
         },
         &flags.cameras,
     )?));
@@ -153,9 +189,21 @@ pub fn serve<'a>(
         .iter()
         .map(|&camera| {
             let channel = format!("/camera{camera}/gray");
-            Ok((camera, watch_latest(&channel, "frc.vision.CameraImage")?))
+            Ok((
+                camera,
+                watch_latest(&channel, "frc.vision.CameraImage")?,
+                watch_latest(&channel, "frc.vision.TargetMap")?,
+                aos.add_timer(),
+            ))
         })
         .collect::<anyhow::Result<_>>()?;
+    // The cameras' calibrations.  Fetch what was sent before this started, and watch for changes.
+    let mut constants_fetcher = aos.make_raw_fetcher(
+        aos.get_raw_channel("/constants", "frc.vision.CameraConstants")
+            .context("/constants frc.vision.CameraConstants")?,
+    );
+    let mut constants = watch("/constants", "frc.vision.CameraConstants")?;
+    let statistics_timer = aos.add_timer();
     let on_run = aos.on_run();
     listener.set_nonblocking(true)?;
     let serve = async move {
@@ -163,33 +211,88 @@ pub fn serve<'a>(
         // These run at the same time, as part of the event loop's task, so they can all use `aos`
         // and share `streamer`.
         let tasks = FuturesUnordered::<LocalBoxFuture<Never>>::new();
-        for (camera, mut images) in watches {
+        if constants_fetcher.fetch() {
+            if let Some(data) = constants_fetcher.context().data() {
+                streamer.borrow_mut().on_constants(data);
+            }
+        } else {
+            log::warn!("No /constants frc.vision.CameraConstants yet, so no boxes on tags");
+        }
+        {
             let streamer = streamer.clone();
             tasks.push(Box::pin(async move {
                 loop {
-                    let message = images.next().await;
-                    let now_ns = now_ns(aos);
-                    let Some(data) = message.data() else {
-                        continue;
-                    };
-                    let Ok(image) = vision::root_as_camera_image(data) else {
-                        log::warn!("Camera {camera}: not a CameraImage");
-                        continue;
-                    };
-                    if image.format() != vision::ImageFormat::MONO8 {
-                        continue;
+                    let message = constants.next().await;
+                    if let Some(data) = message.data() {
+                        streamer.borrow_mut().on_constants(data);
                     }
-                    let Some(gray) = image.data() else {
-                        continue;
-                    };
-                    streamer.borrow_mut().on_image(
-                        camera,
-                        gray.bytes(),
-                        image.cols() as u32,
-                        image.rows() as u32,
-                        image.monotonic_timestamp_ns(),
-                        now_ns,
-                    );
+                }
+            }));
+        }
+
+        // Handle each camera's images, its detected tags, and the deadline of the oldest frame
+        // waiting for its overlay.
+        for (camera, mut images, mut overlays, mut timer) in watches {
+            let streamer = streamer.clone();
+            tasks.push(Box::pin(async move {
+                loop {
+                    let deadline = streamer.borrow().next_deadline_ns(camera);
+                    tokio::select! {
+                        message = images.next() => {
+                            let now_ns = now_ns(aos);
+                            let Some(data) = message.data() else {
+                                continue;
+                            };
+                            let Ok(image) = vision::root_as_camera_image(data) else {
+                                log::warn!("Camera {camera}: not a CameraImage");
+                                continue;
+                            };
+                            if image.format() != vision::ImageFormat::MONO8 {
+                                continue;
+                            }
+                            let Some(gray) = image.data() else {
+                                continue;
+                            };
+                            streamer.borrow_mut().on_image(
+                                camera,
+                                gray.bytes(),
+                                image.cols() as u32,
+                                image.rows() as u32,
+                                image.monotonic_timestamp_ns(),
+                                now_ns,
+                            );
+                        }
+                        message = overlays.next() => {
+                            let now_ns = now_ns(aos);
+                            if let Some(data) = message.data() {
+                                streamer.borrow_mut().on_target_map(camera, data, now_ns);
+                            }
+                        }
+                        // The oldest frame has waited long enough for its overlay, so send it
+                        // without one.
+                        () = async {
+                            match deadline {
+                                Some(deadline) => sleep_until(aos, &mut timer, deadline).await,
+                                None => std::future::pending().await,
+                            }
+                        } => {
+                            streamer.borrow_mut().expire(camera, now_ns(aos));
+                        }
+                    }
+                }
+            }));
+        }
+
+        {
+            let streamer = streamer.clone();
+            let mut timer = statistics_timer;
+            let mut next_ns = now_ns(aos);
+            tasks.push(Box::pin(async move {
+                // Log every 10 s, on the event loop's clock.
+                loop {
+                    next_ns += 10_000_000_000;
+                    sleep_until(aos, &mut timer, next_ns).await;
+                    streamer.borrow_mut().log_statistics();
                 }
             }));
         }
