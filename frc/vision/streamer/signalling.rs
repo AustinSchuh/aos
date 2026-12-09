@@ -6,7 +6,7 @@
 //!
 //! ```text
 //! streamer -> browser  {"type": "cameras", "cameras": [0, 1, 2, 3]}        on connecting
-//! browser -> streamer  {"type": "watch", "cameras": [0, 2]}
+//! browser -> streamer  {"type": "watch", "cameras": [0, 2], "quality": "grid"}
 //! streamer -> browser  {"type": "offer", "sdp": "v=0...", "cameras": [0, 2]}
 //! browser -> streamer  {"type": "answer", "sdp": "v=0..."}
 //! both ways            {"type": "ice", "candidate": "candidate:...", "sdpMLineIndex": 0}
@@ -19,13 +19,31 @@
 //! The streamer sends a new offer after a new `watch`, when a camera's image size changes, or when
 //! another of the viewer's cameras sends its first image.  That starts a new session, which
 //! replaces the old one.  Closing the websocket ends the session.
+//!
+//! The `quality` in a `watch` says how the browser shows the cameras.  It is `"grid"`, `"single"`
+//! or `"tune"`, and defaults to `"grid"`.  See [`Quality`].
 
 use serde_json::{json, Value};
+
+/// How the browser shows a camera, which decides how it is encoded.  Each camera has a separate
+/// encoder for each quality its viewers ask for.  That way, a viewer coming or going at one quality
+/// doesn't restart the streams at another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Quality {
+    /// Several cameras, shown small.  They are half size (with `--half_size`), at a low bitrate.
+    Grid,
+    /// One camera, filling the page.  It is full size, at a higher bitrate.
+    Single,
+    /// One camera, shown while its settings are tuned, so the picture has to be close to what the
+    /// camera saw.  It is full size and nearly lossless, at a low frame rate.  It uses as much
+    /// bandwidth as that takes.
+    Tune,
+}
 
 /// A message from the browser.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FromBrowser {
-    Watch { cameras: Vec<u32> },
+    Watch { cameras: Vec<u32>, quality: Quality },
     Answer { sdp: String },
     Ice { candidate: String, mline_index: u32 },
 }
@@ -84,6 +102,12 @@ impl FromBrowser {
         match field(&value, "type")?.as_str() {
             Some("watch") => Ok(Self::Watch {
                 cameras: cameras_field(&value)?,
+                quality: match value.get("quality").map(Value::as_str) {
+                    None | Some(Some("grid")) => Quality::Grid,
+                    Some(Some("single")) => Quality::Single,
+                    Some(Some("tune")) => Quality::Tune,
+                    _ => return Err(format!("unknown \"quality\" in {text}")),
+                },
             }),
             Some("answer") => Ok(Self::Answer {
                 sdp: string_field(&value, "sdp")?,
@@ -128,8 +152,28 @@ mod tests {
         assert_eq!(
             FromBrowser::parse(r#"{"type": "watch", "cameras": [0, 2]}"#),
             Ok(FromBrowser::Watch {
-                cameras: vec![0, 2]
+                cameras: vec![0, 2],
+                quality: Quality::Grid
             })
+        );
+        assert_eq!(
+            FromBrowser::parse(r#"{"type": "watch", "cameras": [1], "quality": "tune"}"#),
+            Ok(FromBrowser::Watch {
+                cameras: vec![1],
+                quality: Quality::Tune
+            })
+        );
+        assert_eq!(
+            FromBrowser::parse(r#"{"type": "watch", "cameras": [1], "quality": "single"}"#),
+            Ok(FromBrowser::Watch {
+                cameras: vec![1],
+                quality: Quality::Single
+            })
+        );
+        assert!(
+            FromBrowser::parse(r#"{"type": "watch", "cameras": [1], "quality": "best"}"#)
+                .unwrap_err()
+                .contains("quality")
         );
         assert_eq!(
             FromBrowser::parse(r#"{"type": "answer", "sdp": "v=0\r\n"}"#),
@@ -153,12 +197,16 @@ mod tests {
         assert_eq!(
             FromBrowser::parse(r#"{"type": "watch", "cameras": [3, 1, 3]}"#),
             Ok(FromBrowser::Watch {
-                cameras: vec![3, 1]
+                cameras: vec![3, 1],
+                quality: Quality::Grid
             })
         );
         assert_eq!(
             FromBrowser::parse(r#"{"type": "watch", "cameras": []}"#),
-            Ok(FromBrowser::Watch { cameras: vec![] })
+            Ok(FromBrowser::Watch {
+                cameras: vec![],
+                quality: Quality::Grid
+            })
         );
     }
 
