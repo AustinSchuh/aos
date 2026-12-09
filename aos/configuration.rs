@@ -10,8 +10,9 @@ use aos_events_event_loop_c::{
     aos_configuration_buffer_destroy, aos_configuration_buffer_get_data,
     aos_configuration_buffer_get_size, aos_configuration_buffer_maybe_read_from_file,
     aos_configuration_channel_has_name, aos_configuration_channel_has_type,
+    aos_configuration_channel_json_to_message, aos_configuration_channel_message_to_json,
     aos_configuration_channel_name, aos_configuration_channel_type, aos_configuration_get_channel,
-    aos_configuration_get_node,
+    aos_configuration_get_node, aos_string_destroy,
 };
 use aos_flatbuffers::{transmute_table_to, NonSizePrefixedFlatbuffer};
 
@@ -155,6 +156,65 @@ pub trait ChannelExt<'a>: AsChannel<'a> {
             }
         }
     }
+
+    /// Converts `data`, a message on this channel, to single line JSON.
+    ///
+    /// The contents of vectors longer than `max_vector_size` are left out.  Bytes in a string field
+    /// that aren't UTF-8 are replaced with U+FFFD.
+    ///
+    /// Returns `None` if the channel has no schema, or if `data` doesn't verify against it.
+    fn message_to_json(self, data: &[u8], max_vector_size: usize) -> Option<String> {
+        let mut size = 0;
+        // SAFETY: The channel and data are valid for the call, and the C function doesn't keep
+        // them.
+        let json = unsafe {
+            aos_configuration_channel_message_to_json(
+                self.as_channel(),
+                data.as_ptr().cast(),
+                data.len(),
+                max_vector_size,
+                &mut size,
+            )
+        };
+        if json.is_null() {
+            return None;
+        }
+        // SAFETY: The C function returned `size` bytes, which we own until we destroy them below.
+        let result = unsafe { std::slice::from_raw_parts(json as *const u8, size) }.to_vec();
+        unsafe { aos_string_destroy(json) };
+        // FlatbufferToJson copies string fields byte for byte.  Verifying a flatbuffer doesn't
+        // check that its strings are UTF-8, so the JSON might not be either.  Replace the invalid
+        // bytes instead of failing the whole message.
+        Some(match String::from_utf8(result) {
+            Ok(json) => json,
+            Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+        })
+    }
+
+    /// Converts `json` to a message on this channel, and returns the flatbuffer's bytes.
+    ///
+    /// Returns `None` if the channel has no schema, or if `json` doesn't parse as the channel's
+    /// type.
+    fn json_to_message(self, json: &str) -> Option<Vec<u8>> {
+        let mut size = 0;
+        // SAFETY: The channel and json are valid for the call, and the C function doesn't keep
+        // them.
+        let message = unsafe {
+            aos_configuration_channel_json_to_message(
+                self.as_channel(),
+                json.as_ptr().cast(),
+                json.len(),
+                &mut size,
+            )
+        };
+        if message.is_null() {
+            return None;
+        }
+        // SAFETY: The C function returned `size` bytes, which we own until we destroy them below.
+        let result = unsafe { std::slice::from_raw_parts(message as *const u8, size) }.to_vec();
+        unsafe { aos_string_destroy(message) };
+        Some(result)
+    }
 }
 
 impl<'a, T: AsChannel<'a>> ChannelExt<'a> for T {}
@@ -223,5 +283,75 @@ mod tests {
             "Failed to find the .aos.bar channel: {:?}",
             config.message()
         );
+    }
+
+    #[test]
+    fn message_to_json() {
+        use ping_rust_fbs::aos::examples as ping;
+        let config = read_config_from(&artifact_path(Path::new(
+            "aos/testing/ping_pong/pingpong_config.json",
+        )))
+        .unwrap();
+        let channel = config
+            .message()
+            .get_channel("/test", "aos.examples.Ping", "", None)
+            .unwrap();
+        let mut fbb = flatbuffers::FlatBufferBuilder::new();
+        let message = ping::Ping::create(
+            &mut fbb,
+            &ping::PingArgs {
+                value: 7,
+                send_time: 123,
+            },
+        );
+        fbb.finish_minimal(message);
+        assert_eq!(
+            channel.message_to_json(fbb.finished_data(), 100).as_deref(),
+            Some(r#"{ "value": 7, "send_time": 123 }"#)
+        );
+        // These bytes aren't a valid Ping.
+        assert_eq!(channel.message_to_json(&[1, 2, 3], 100), None);
+    }
+
+    /// Checks that bytes in a string field which aren't UTF-8 come out as U+FFFD, and don't cause a
+    /// panic.
+    #[test]
+    fn message_to_json_with_bytes_that_are_not_utf8() {
+        let config = read_config_from(&artifact_path(Path::new(
+            "aos/testing/ping_pong/pingpong_config.json",
+        )))
+        .unwrap();
+        let channel = config
+            .message()
+            .get_channel("/aos", "aos.timing.Report", "", None)
+            .unwrap();
+        let mut message = channel.json_to_message(r#"{"name": "zz"}"#).unwrap();
+        let at = message.windows(2).position(|bytes| bytes == b"zz").unwrap();
+        message[at..at + 2].copy_from_slice(&[0xff, 0xfe]);
+        assert_eq!(
+            channel.message_to_json(&message, 100).as_deref(),
+            Some("{ \"name\": \"\u{fffd}\u{fffd}\" }")
+        );
+    }
+
+    #[test]
+    fn json_to_message() {
+        let config = read_config_from(&artifact_path(Path::new(
+            "aos/testing/ping_pong/pingpong_config.json",
+        )))
+        .unwrap();
+        let channel = config
+            .message()
+            .get_channel("/test", "aos.examples.Ping", "", None)
+            .unwrap();
+        let message = channel
+            .json_to_message(r#"{"value": 7, "send_time": 123}"#)
+            .unwrap();
+        assert_eq!(
+            channel.message_to_json(&message, 100).as_deref(),
+            Some(r#"{ "value": 7, "send_time": 123 }"#)
+        );
+        assert_eq!(channel.json_to_message(r#"{"nope": 1}"#), None);
+        assert_eq!(channel.json_to_message("not json"), None);
     }
 }

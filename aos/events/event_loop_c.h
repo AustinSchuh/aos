@@ -337,6 +337,31 @@ bool aos_configuration_node_has_name(const aos_node_t *node);
 const char *aos_configuration_node_name(const aos_node_t *node);
 const char *aos_configuration_channel_name(const aos_channel_t *channel);
 
+// Converts a message on `channel` to single line JSON.  The message is the
+// `size` bytes at `data`.  The contents of vectors longer than
+// `max_vector_size` are left out.
+//
+// Returns a new NUL-terminated string, and sets `*json_size` to its length
+// without the NUL.  Free it with aos_string_destroy().  Returns NULL if the
+// channel has no schema, or if the message doesn't verify against it.
+char *aos_configuration_channel_message_to_json(const aos_channel_t *channel,
+                                                const void *data, size_t size,
+                                                size_t max_vector_size,
+                                                size_t *json_size);
+// Frees a string or buffer returned by one of the JSON functions here.
+void aos_string_destroy(char *string);
+
+// Converts JSON to a message on `channel`.  The JSON is the `json_size` bytes
+// at `json`.
+//
+// Returns the message in a new buffer, and sets `*message_size` to its size in
+// bytes.  Free it with aos_string_destroy().  Returns NULL if the channel has
+// no schema, or if the JSON doesn't parse as the channel's type.
+char *aos_configuration_channel_json_to_message(const aos_channel_t *channel,
+                                                const char *json,
+                                                size_t json_size,
+                                                size_t *message_size);
+
 // All aos_simulated_event_loop_* functions may move to a different file, once
 // we decide on a path for scalable shared libraries.
 
