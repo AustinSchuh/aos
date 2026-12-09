@@ -166,8 +166,26 @@ impl<'config> ShmEventLoop<'config> {
     ///   });
     /// });
     /// ```
-    pub fn run_with<'env, F>(mut self, fun: F)
+    pub fn run_with<'env, F>(self, fun: F)
     where
+        F: for<'event_loop> FnOnce(Scoped<'event_loop, 'env, EventLoopRuntime<'event_loop>>),
+    {
+        // SAFETY: The event loop is valid, and we own the error which comes back.
+        self.run_with_outer_loop(fun, |event_loop, _| unsafe {
+            check_error(aos_shm_event_loop_run(event_loop))
+        });
+    }
+
+    /// The same as [`ShmEventLoop::run_with()`], for code that drives the event loop itself, like
+    /// `aos_events_tokio`.  Applications don't need this.
+    ///
+    /// `run` has to run the event loop, and only return once it has shut down.  It also gets the
+    /// state of the application, to [hand its task over][ExecutorState::hand_over].
+    pub fn run_with_outer_loop<'env, F>(
+        self,
+        fun: F,
+        run: impl FnOnce(*mut aos_event_loop_t, &Rc<ExecutorState>),
+    ) where
         F: for<'event_loop> FnOnce(Scoped<'event_loop, 'env, EventLoopRuntime<'event_loop>>),
     {
         // SAFETY: The runtime and the event loop (i.e. self) both get destroyed at the end of this
@@ -177,7 +195,7 @@ impl<'config> ShmEventLoop<'config> {
             unsafe { EventLoopRuntime::new(self.event_loop, self.state.as_ref().unwrap()) };
         let runtime = Scoped::new(runtime);
         fun(runtime);
-        self.run();
+        run(self.event_loop, self.state.as_ref().unwrap());
     }
 
     /// Makes an exit handle.
@@ -186,16 +204,6 @@ impl<'config> ShmEventLoop<'config> {
     /// task, other than panicking.
     pub fn make_exit_handle(&mut self) -> ThreadSafeExitHandle {
         self.exit.clone()
-    }
-
-    /// Runs the spawned task to completion.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the application returned an error.
-    fn run(&mut self) {
-        // SAFETY: `self.event_loop` is valid, and we own the error which comes back.
-        unsafe { check_error(aos_shm_event_loop_run(self.event_loop)) };
     }
 }
 
