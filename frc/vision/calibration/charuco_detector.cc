@@ -13,14 +13,28 @@ CharucoDetection DetectCharuco(const cv::Ptr<cv::aruco::CharucoBoard> &board,
   cv::Ptr<cv::aruco::DetectorParameters> parameters =
       cv::makePtr<cv::aruco::DetectorParameters>();
   parameters->cornerRefinementMethod = cv::aruco::CORNER_REFINE_CONTOUR;
+  // For small, dim markers, as in a wide lens's corners: smaller than OpenCV
+  // looks for by default (3% of the image's larger side, around the marker),
+  // a little bent by the lens, and thresholded at more window sizes.
+  parameters->minMarkerPerimeterRate = 0.01;
+  parameters->polygonalApproxAccuracyRate = 0.05;
+  parameters->adaptiveThreshWinSizeStep = 4;
 #if CV_VERSION_MINOR >= 9
   const cv::Ptr<cv::aruco::Dictionary> dictionary =
       cv::makePtr<cv::aruco::Dictionary>(board->getDictionary());
 #else
   const cv::Ptr<cv::aruco::Dictionary> dictionary = board->dictionary;
 #endif
+  std::vector<std::vector<cv::Point2f>> rejected;
   cv::aruco::detectMarkers(image, dictionary, marker_corners, marker_ids,
-                           parameters);
+                           parameters, rejected);
+  // The markers found and the board's layout say where the rest are: look
+  // again among the candidates rejected there.  In a wide lens's corners this
+  // finds most of a board that alone gives a few markers.
+  if (!marker_ids.empty()) {
+    cv::aruco::refineDetectedMarkers(image, board, marker_corners, marker_ids,
+                                     rejected);
+  }
   detection.markers = marker_ids.size();
   if (marker_ids.empty()) {
     return detection;
