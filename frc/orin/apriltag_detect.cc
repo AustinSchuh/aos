@@ -19,6 +19,7 @@
 #include "absl/log/absl_check.h"
 #include "absl/log/absl_log.h"
 
+#include "aos/realtime.h"
 #include "aos/time/time.h"
 #include "frc/orin/apriltag.h"
 #include "frc/orin/labeling_allegretti_2019_BKE.h"
@@ -692,17 +693,30 @@ void GpuDetector::DecodeQuad(size_t quad_index, image_u8_t *image,
         std::string("/tmp/quad" + std::to_string(quad_index) + ".pnm").c_str());
   }
 
-  quad_decode_index(tag_detector_, &quad_original, image, nullptr, detections);
+  {
+    // This runs on the realtime thread, which isn't allowed to allocate.  But
+    // the AprilTag library allocates the homographies (matd_create) and the
+    // detection for each quad.  These are small, and there are only a few per
+    // quad, so allow them until decoding uses preallocated matrices.
+    aos::ScopedNotRealtime not_realtime;
+    quad_decode_index(tag_detector_, &quad_original, image, nullptr,
+                      detections);
 
-  if (quad_original.H) matd_destroy(quad_original.H);
-  if (quad_original.Hinv) matd_destroy(quad_original.Hinv);
+    if (quad_original.H) matd_destroy(quad_original.H);
+    if (quad_original.Hinv) matd_destroy(quad_original.Hinv);
+  }
 }
 
 void GpuDetector::DecodeTags() {
-  for (int i = 0; i < zarray_size(detections_); ++i) {
-    apriltag_detection_t *det;
-    zarray_get(detections_, i, &det);
-    apriltag_detection_destroy(det);
+  {
+    // Free the last frame's detections.  The AprilTag library allocated them in
+    // DecodeQuad.
+    aos::ScopedNotRealtime not_realtime;
+    for (int i = 0; i < zarray_size(detections_); ++i) {
+      apriltag_detection_t *det;
+      zarray_get(detections_, i, &det);
+      apriltag_detection_destroy(det);
+    }
   }
 
   zarray_truncate(detections_, 0);
@@ -738,13 +752,29 @@ void GpuDetector::DecodeTags() {
     }
   }
 
-  reconcile_detections(detections_, poly0_, poly1_);
+  {
+    // reconcile_detections frees the duplicate detections which it removes.
+    aos::ScopedNotRealtime not_realtime;
+    reconcile_detections(detections_, poly0_, poly1_);
+  }
 
   apriltag_detection_t **detections =
       reinterpret_cast<apriltag_detection_t **>(detections_->data);
-  std::stable_sort(detections, detections + zarray_size(detections_),
-                   [](const apriltag_detection_t *a,
-                      const apriltag_detection_t *b) { return a->id < b->id; });
+  // Sort the detections by id, and keep the ones with the same id in quad
+  // order.
+  //
+  // This is an insertion sort because std::stable_sort allocates a buffer,
+  // which isn't allowed on the realtime thread.  There are a few dozen
+  // detections at most.
+  const int count = zarray_size(detections_);
+  for (int i = 1; i < count; ++i) {
+    apriltag_detection_t *const det = detections[i];
+    int j = i;
+    for (; j > 0 && detections[j - 1]->id > det->id; --j) {
+      detections[j] = detections[j - 1];
+    }
+    detections[j] = det;
+  }
 }
 
 }  // namespace frc::apriltag
