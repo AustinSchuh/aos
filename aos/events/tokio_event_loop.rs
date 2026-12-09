@@ -40,7 +40,7 @@
 //! ```
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     ffi::CString,
     future::Future,
     marker::PhantomData,
@@ -220,6 +220,11 @@ thread_local! {
     /// Whether an AOS event has woken a task since this was last cleared.  The simulation's park
     /// hook uses this to know when to stop running events and let the task run.
     static TASK_WOKEN: Cell<bool> = const { Cell::new(false) };
+
+    /// The applications of the simulations that C++ made on this thread.  C++ can run their event
+    /// loops again after the simulation is gone, and AOS watchers can't be removed.  So, their
+    /// callbacks need these until the thread exits.
+    static APPLICATIONS: RefCell<Vec<Application>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Polls an application's task as part of a tokio task.
@@ -517,9 +522,13 @@ async fn sleep_until_ns(deadline_ns: i64) {
 ///
 /// AOS's clock and timers use simulated time.  tokio's own timers and sockets run in real time.
 /// See `documentation/adr/0008-tokio-on-the-event-loop-thread.md`.
+///
+/// C++ can use this too, with `aos/events/tokio_simulation.h`.
 pub struct Simulation<'factory> {
     factory: *mut aos_simulated_event_loop_factory_t,
     wait_fd: RawFd,
+    /// The applications from [`Simulation::add_application()`].
+    applications: Vec<Application>,
     // This has to be dropped before the runtime, because its tasks may hold tokio objects.
     local: LocalSet,
     runtime: Runtime,
@@ -530,7 +539,17 @@ pub struct Simulation<'factory> {
 impl<'factory> Simulation<'factory> {
     /// Makes a simulation that runs `factory`.
     pub fn new(factory: &'factory mut SimulatedEventLoopFactory<'_>) -> Self {
-        let factory = factory.as_raw();
+        // SAFETY: This borrows the factory for as long as the simulation exists.
+        unsafe { Self::from_raw(factory.as_raw()) }
+    }
+
+    /// Makes a simulation that runs `factory`.
+    ///
+    /// # Safety
+    ///
+    /// `factory` must stay live until this is run or dropped, and nothing else may run it before
+    /// then.
+    pub unsafe fn from_raw(factory: *mut aos_simulated_event_loop_factory_t) -> Self {
         // SAFETY: The factory is live, and owns its scheduler's Aio.
         let aio = Aio(unsafe { aos_simulated_event_loop_factory_scheduler_aio(factory) });
         // Do this first, before anything can submit raw requests.  See ShmEventLoop::run_with().
@@ -539,6 +558,7 @@ impl<'factory> Simulation<'factory> {
         Self {
             factory,
             wait_fd,
+            applications: Vec::new(),
             local: LocalSet::new(),
             runtime,
             park,
@@ -574,6 +594,27 @@ impl<'factory> Simulation<'factory> {
         EventLoopRuntimeHolder::with_state(holder, application.0, fun)
     }
 
+    /// Sets up an application with `fun`, on an event loop that C++ made.
+    ///
+    /// # Safety
+    ///
+    /// `event_loop` must be one of this simulation's event loops.  It must stay live until this is
+    /// run or dropped.
+    pub unsafe fn add_application<F>(&mut self, event_loop: *mut aos_event_loop_t, fun: F)
+    where
+        F: for<'event_loop> FnOnce(EventLoopRuntime<'event_loop>),
+    {
+        let application = Application::new();
+        APPLICATIONS.with_borrow_mut(|all| all.push(application.clone()));
+        self.applications.push(application.clone());
+        self.local.spawn_local(application.clone());
+        let _runtime = self.runtime.enter();
+        let _local = self.local.enter();
+        // SAFETY: The caller promises that the event loop is live until this is run or dropped, and
+        // that destroys the task.  APPLICATIONS keeps the state for the event loop's callbacks.
+        unsafe { EventLoopRuntime::with(event_loop, &application.0, fun) };
+    }
+
     /// Makes a handle that stops the whole simulation.
     pub fn make_exit_handle(&mut self) -> ExitHandle {
         // SAFETY: The factory is live.
@@ -604,6 +645,55 @@ impl<'factory> Simulation<'factory> {
             unsafe { aos_simulated_event_loop_factory_finish_external_run(self.factory) },
             "The simulation stopped",
         );
+    }
+}
+
+impl Drop for Simulation<'_> {
+    fn drop(&mut self) {
+        let _runtime = self.runtime.enter();
+        for application in self.applications.drain(..) {
+            application.0.finish();
+        }
+    }
+}
+
+/// The C API for [`Simulation`].  `aos/events/tokio_simulation.h` declares it.
+pub mod c_api {
+    use super::*;
+
+    /// Makes a simulation that runs `factory`.
+    ///
+    /// # Safety
+    ///
+    /// The same as [`Simulation::from_raw()`].
+    #[no_mangle]
+    pub unsafe extern "C" fn aos_tokio_simulation_create(
+        factory: *mut aos_simulated_event_loop_factory_t,
+    ) -> *mut Simulation<'static> {
+        // SAFETY: The caller makes the same promises that from_raw() needs.
+        Box::into_raw(Box::new(unsafe { Simulation::from_raw(factory) }))
+    }
+
+    /// Runs the simulation, and destroys it.
+    ///
+    /// # Safety
+    ///
+    /// `simulation` must be from [`aos_tokio_simulation_create()`], not yet run or destroyed.
+    #[no_mangle]
+    pub unsafe extern "C" fn aos_tokio_simulation_run(simulation: *mut Simulation<'static>) {
+        // SAFETY: The caller gives us ownership.  The pointer came from Box::into_raw().
+        unsafe { Box::from_raw(simulation) }.run();
+    }
+
+    /// Destroys a simulation that hasn't run.
+    ///
+    /// # Safety
+    ///
+    /// The same as [`aos_tokio_simulation_run()`].
+    #[no_mangle]
+    pub unsafe extern "C" fn aos_tokio_simulation_destroy(simulation: *mut Simulation<'static>) {
+        // SAFETY: The caller gives us ownership.  The pointer came from Box::into_raw().
+        drop(unsafe { Box::from_raw(simulation) });
     }
 }
 
