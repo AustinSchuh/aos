@@ -52,18 +52,43 @@ cc_library(
     ],
 )
 
+cc_library(
+    name = "camera_own_calibration",
+    srcs = ["camera_own_calibration.cc"],
+    hdrs = ["camera_own_calibration.h"],
+    deps = [
+        "//aos:flatbuffers",
+        "//frc/vision:calibration_fbs",
+    ],
+)
+
+cc_test(
+    name = "camera_own_calibration_test",
+    srcs = ["camera_own_calibration_test.cc"],
+    deps = [
+        ":camera_own_calibration",
+        "//aos:json_to_flatbuffer",
+        "//aos/testing:googletest",
+    ],
+)
+
 cuda_library(
     name = "apriltag_detector_lib",
     srcs = ["apriltag_detector.cc"],
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
+        ":camera_own_calibration",
         "//aos:configuration",
+        "//aos:flatbuffer_merge",
+        "//aos:flatbuffers",
         "//aos:init",
         "//aos/events:shm_event_loop",
         "//aos/time",
         "//aos/util:status",
         "//frc/orin:gpu_apriltag_lib",
         "//frc/vision:camera_constants_fbs",
+        "//frc/vision:camera_status_fbs",
+        "//frc/vision:detector_calibration_fbs",
         "//frc/vision:require_realtime",
         "//frc/vision:stream_settings",
         "//frc/vision/calibration:calibration_validator",
@@ -72,6 +97,7 @@ cuda_library(
         "@com_google_absl//absl/flags:flag",
         "@com_google_absl//absl/log:absl_check",
         "@com_google_absl//absl/log:absl_log",
+        "@com_google_absl//absl/strings",
         "@cuda//:cub",
         "@cuda//:libcudacxx",
         "@cuda//:thrust",
