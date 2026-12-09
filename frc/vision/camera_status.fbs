@@ -1,4 +1,5 @@
 include "frc/vision/camera_settings.fbs";
+include "frc/vision/stored_camera_info.fbs";
 
 namespace frc.vision;
 
@@ -70,6 +71,17 @@ table KayetonStatus {
   frames_dropped:uint32 (id: 12);
   // True if the ISP's 2x gain is on.  See KayetonIspSettings.color_double_gain.
   double_gain:bool (id: 13);
+  // The information stored in the camera's flash.  See stored_camera_info.h.
+  // This is read when camera_reader starts, and updated when it writes the
+  // flash.  Absent if nothing is stored.  If the flash couldn't be read,
+  // stored_error says why.
+  stored:StoredCameraInfo (id: 14);
+  stored_error:string (id: 15);
+  // The sequence of the last StoreCameraInfo which was handled, and why it
+  // failed.  The error is empty if it succeeded.  Both are absent until there
+  // is one.
+  store_sequence:int = null (id: 16);
+  store_error:string (id: 17);
 }
 
 // The camera which camera_reader has open, and its settings.  Sent once a

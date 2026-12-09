@@ -143,6 +143,15 @@ void CameraReaderMain() {
         }
       });
 
+  // calibration_server sends this to store a calibration on a KAYETON camera.
+  // It can't do that itself, because this process owns the camera.
+  if (kayeton_reader != nullptr) {
+    event_loop.MakeWatcher("/camera",
+                           [kayeton_reader](const StoreCameraInfo &request) {
+                             kayeton_reader->Store(request);
+                           });
+  }
+
   // Run realtime, with the priority from the config.
   RequireRealtime(&event_loop);
   event_loop.Run();
