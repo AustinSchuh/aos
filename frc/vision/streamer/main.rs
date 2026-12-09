@@ -17,6 +17,7 @@ use std::path::Path;
 
 use aos_configuration::read_config_from;
 use aos_events_tokio::ShmEventLoop;
+use aos_flatbuffers::Flatbuffer;
 use aos_init::Init;
 use camera_streamer::server::{serve, Flags};
 
@@ -30,6 +31,9 @@ fn main() {
     let listener = StdTcpListener::bind(("127.0.0.1", flags.port))
         .unwrap_or_else(|error| panic!("Failed to listen on {}: {error}", flags.port));
     ShmEventLoop::new(config).run_with(|aos| {
-        aos.spawn(serve(*aos, flags, listener).expect("Failed to start the GStreamer pipeline"));
+        aos.spawn(
+            serve(*aos, config.message(), flags, listener)
+                .expect("Failed to start the GStreamer pipeline"),
+        );
     });
 }

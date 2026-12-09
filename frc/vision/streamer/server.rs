@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
+use crate::annotations::annotations_overlay;
 use crate::join::JoinOptions;
 use crate::pipeline::Settings;
 use crate::signalling::{FromBrowser, ToBrowser};
@@ -142,6 +143,7 @@ async fn sleep_until(aos: EventLoopRuntime<'_>, timer: &mut Timer, until_ns: i64
 /// Returns the event loop's task, which serves signalling on `listener` until the process ends.
 pub fn serve<'a>(
     aos: EventLoopRuntime<'a>,
+    config: aos_configuration_fbs::aos::Configuration<'static>,
     flags: Flags,
     listener: StdTcpListener,
 ) -> anyhow::Result<impl std::future::Future<Output = Never> + 'a> {
@@ -184,6 +186,18 @@ pub fn serve<'a>(
         Ok(watcher)
     };
 
+    // calibration_server's corners.  Not every robot's configuration has these channels.
+    let corner_cameras: Vec<u32> = flags
+        .cameras
+        .iter()
+        .copied()
+        .filter(|camera| {
+            config.channels().iter().flatten().any(|channel| {
+                channel.name() == Some(&format!("/camera{camera}/calibration"))
+                    && channel.type_() == Some("foxglove.ImageAnnotations")
+            })
+        })
+        .collect();
     let watches: Vec<_> = flags
         .cameras
         .iter()
@@ -203,6 +217,13 @@ pub fn serve<'a>(
             .context("/constants frc.vision.CameraConstants")?,
     );
     let mut constants = watch("/constants", "frc.vision.CameraConstants")?;
+    let corner_watches: Vec<_> = corner_cameras
+        .iter()
+        .map(|&camera| {
+            let channel = format!("/camera{camera}/calibration");
+            Ok((camera, watch(&channel, "foxglove.ImageAnnotations")?))
+        })
+        .collect::<anyhow::Result<_>>()?;
     let statistics_timer = aos.add_timer();
     let on_run = aos.on_run();
     listener.set_nonblocking(true)?;
@@ -211,6 +232,17 @@ pub fn serve<'a>(
         // These run at the same time, as part of the event loop's task, so they can all use `aos`
         // and share `streamer`.
         let tasks = FuturesUnordered::<LocalBoxFuture<Never>>::new();
+        for (camera, mut watch) in corner_watches {
+            let streamer = streamer.clone();
+            tasks.push(Box::pin(async move {
+                loop {
+                    let message = watch.next().await;
+                    if let Some(corners) = message.data().and_then(annotations_overlay) {
+                        streamer.borrow_mut().on_corners(camera, corners);
+                    }
+                }
+            }));
+        }
         if constants_fetcher.fetch() {
             if let Some(data) = constants_fetcher.context().data() {
                 streamer.borrow_mut().on_constants(data);
