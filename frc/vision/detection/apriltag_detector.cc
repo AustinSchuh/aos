@@ -12,6 +12,7 @@
 #include "absl/strings/str_cat.h"
 
 #include "aos/events/shm_event_loop.h"
+#include "aos/flatbuffer_merge.h"
 #include "aos/flatbuffers.h"
 #include "aos/init.h"
 #include "aos/time/time.h"
@@ -19,6 +20,7 @@
 #include "frc/vision/calibration/calibration_validator.h"
 #include "frc/vision/camera_constants_generated.h"
 #include "frc/vision/camera_status_generated.h"
+#include "frc/vision/detector_calibration_generated.h"
 #include "frc/vision/detection/camera_own_calibration.h"
 #include "frc/vision/require_realtime.h"
 #include "frc/vision/stream_settings.h"
@@ -116,18 +118,31 @@ void CheckCalibration(const CameraConstants &constants,
                     << status.message();
 }
 
-// The calibration to detect with: the robot's for this camera, with the
-// camera's own parts (intrinsics, distortion, its id, when, and the board)
-// from what it keeps in its flash, if it keeps a calibration there.  What
-// belongs to the robot, where the camera's mounted, stays the constants'.
-// Waits up to --flash_wait_ms for camera_reader to say.
-aos::FlatbufferDetachedBuffer<calibration::CameraCalibration> CalibrationToUse(
-    aos::EventLoop *event_loop, int camera,
-    const calibration::CameraCalibration &robots) {
-  aos::FlatbufferDetachedBuffer<calibration::CameraCalibration> constants =
-      aos::RecursiveCopyFlatBuffer(&robots);
+// The calibration to detect with, and where it came from.
+struct CalibrationInUse {
+  aos::FlatbufferDetachedBuffer<calibration::CameraCalibration> calibration;
+  CalibrationSource source;
+  // Why it's the constants', when it is.
+  std::string why;
+};
+
+// The robot's calibration of this camera, with the camera's own parts
+// (intrinsics, distortion, its id, when, and the board) from what it keeps in
+// its flash, if it keeps a calibration there.  What belongs to the robot,
+// where the camera's mounted, stays the constants'.  Waits up to
+// --flash_wait_ms for camera_reader to say.
+CalibrationInUse CalibrationToUse(aos::EventLoop *event_loop, int camera,
+                                  const calibration::CameraCalibration &robots) {
+  const auto constants = [&](std::string why) {
+    ABSL_LOG(INFO) << "Camera " << camera
+                   << ": using the constants' calibration: " << why;
+    return CalibrationInUse{
+        .calibration = aos::RecursiveCopyFlatBuffer(&robots),
+        .source = CalibrationSource::CONSTANTS,
+        .why = std::move(why)};
+  };
   if (!absl::GetFlag(FLAGS_flash_calibration)) {
-    return constants;
+    return constants("told not to use the camera's own (--noflash_calibration)");
   }
   aos::Fetcher<CameraStatus> status_fetcher =
       event_loop->MakeFetcher<CameraStatus>(absl::StrCat("/camera", camera));
@@ -136,27 +151,26 @@ aos::FlatbufferDetachedBuffer<calibration::CameraCalibration> CalibrationToUse(
       std::chrono::milliseconds(absl::GetFlag(FLAGS_flash_wait_ms));
   while (!status_fetcher.Fetch()) {
     if (std::chrono::steady_clock::now() > deadline) {
-      ABSL_LOG(WARNING) << "Nothing from camera " << camera
-                        << "'s camera_reader: using the constants' calibration";
-      return constants;
+      return constants(absl::StrCat("camera_reader didn't say what the camera ",
+                                    "keeps within ",
+                                    absl::GetFlag(FLAGS_flash_wait_ms),
+                                    " ms of starting"));
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
   }
   const CameraStatus &status = *status_fetcher;
-  if (!status.has_kayeton() || !status.kayeton()->has_stored() ||
+  if (!status.has_kayeton()) {
+    return constants("the camera has no flash to keep a calibration in");
+  }
+  if (!status.kayeton()->has_stored() ||
       !status.kayeton()->stored()->has_calibration()) {
-    ABSL_LOG(INFO) << "Camera " << camera
-                   << " keeps no calibration: using the constants'";
-    return constants;
+    return constants("the camera keeps no calibration in its flash");
   }
   const calibration::CameraCalibration &own =
       *status.kayeton()->stored()->calibration();
   if (!own.has_intrinsics() || own.intrinsics()->size() != 9 ||
       !own.has_dist_coeffs()) {
-    ABSL_LOG(WARNING) << "Camera " << camera
-                      << "'s own calibration is incomplete: using the "
-                         "constants'";
-    return constants;
+    return constants("the calibration in the camera's flash is incomplete");
   }
   aos::FlatbufferDetachedBuffer<calibration::CameraCalibration> merged =
       WithCamerasOwn(robots, own);
@@ -178,7 +192,25 @@ aos::FlatbufferDetachedBuffer<calibration::CameraCalibration> CalibrationToUse(
                       << "\": using the camera's, mounted where the "
                          "constants say";
   }
-  return merged;
+  return CalibrationInUse{.calibration = std::move(merged),
+                          .source = CalibrationSource::CAMERA_FLASH,
+                          .why = ""};
+}
+
+// What the detector says about its calibration, built before it runs
+// realtime, so sending it only copies.
+aos::FlatbufferDetachedBuffer<DetectorCalibration> DetectorCalibrationMessage(
+    const CalibrationInUse &in_use) {
+  flatbuffers::FlatBufferBuilder fbb;
+  fbb.ForceDefaults(true);
+  const auto calibration = aos::CopyFlatBuffer(&in_use.calibration.message(), &fbb);
+  const auto why = fbb.CreateString(in_use.why);
+  DetectorCalibration::Builder builder(fbb);
+  builder.add_source(in_use.source);
+  builder.add_why(why);
+  builder.add_calibration(calibration);
+  fbb.Finish(builder.Finish());
+  return aos::FlatbufferDetachedBuffer<DetectorCalibration>(fbb.Release());
 }
 
 void GpuApriltagDetector() {
@@ -195,14 +227,25 @@ void GpuApriltagDetector() {
   ABSL_CHECK_GE(absl::GetFlag(FLAGS_channel).length(), 8u)
       << ": Channel name must be of the form /cameraX*";
   int camera_id = std::stoi(absl::GetFlag(FLAGS_channel).substr(7, 1));
-  const aos::FlatbufferDetachedBuffer<calibration::CameraCalibration>
-      calibration_buffer = CalibrationToUse(
-          &event_loop, camera_id,
-          *FindCameraCalibration(calibration_data.constants(),
-                                 event_loop.node()->name()->string_view(),
-                                 camera_id));
+  const CalibrationInUse in_use = CalibrationToUse(
+      &event_loop, camera_id,
+      *FindCameraCalibration(calibration_data.constants(),
+                             event_loop.node()->name()->string_view(),
+                             camera_id));
   const frc::vision::calibration::CameraCalibration *calibration =
-      &calibration_buffer.message();
+      &in_use.calibration.message();
+  // Which it is, for the page: now, and each second, so a page opened later
+  // sees it.
+  const aos::FlatbufferDetachedBuffer<DetectorCalibration> in_use_message =
+      DetectorCalibrationMessage(in_use);
+  aos::Sender<DetectorCalibration> in_use_sender =
+      event_loop.MakeSender<DetectorCalibration>(
+          absl::StrCat("/camera", camera_id));
+  aos::TimerHandler *const in_use_timer = event_loop.AddTimer(
+      [&]() { in_use_sender.CheckOk(in_use_sender.Send(in_use_message)); });
+  event_loop.OnRun([&]() {
+    in_use_timer->Schedule(event_loop.monotonic_now(), std::chrono::seconds(1));
+  });
 
   ABSL_CHECK(calibration_data.constants().has_default_camera_stream_settings())
       << ": Must provide camera stream settings for image width/height.";

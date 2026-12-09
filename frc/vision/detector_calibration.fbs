@@ -1,0 +1,24 @@
+include "frc/vision/calibration.fbs";
+
+namespace frc.vision;
+
+// Where an AprilTag detector's calibration of its camera came from.
+enum CalibrationSource : byte {
+  // The robot's constants.
+  CONSTANTS = 0,
+  // What the camera keeps in its own flash (a KAYETON's), for the camera's
+  // own parts; where it's mounted is still the constants'.
+  CAMERA_FLASH = 1,
+}
+
+// The calibration a camera's AprilTag detector is detecting with, and where
+// it came from: sent when it starts, and each second after.
+table DetectorCalibration {
+  source:CalibrationSource (id: 0);
+  // Why not the camera's own, when it's the constants': it keeps none, has
+  // no flash, camera_reader didn't say, or the detector was told not to.
+  why:string (id: 1);
+  calibration:frc.vision.calibration.CameraCalibration (id: 2);
+}
+
+root_type DetectorCalibration;

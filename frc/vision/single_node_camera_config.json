@@ -136,6 +136,13 @@
       "frequency": 2
     },
     {
+      "name": "/camera0",
+      "type": "frc.vision.DetectorCalibration",
+      "source_node": "orin",
+      "max_size": 2048,
+      "frequency": 2
+    },
+    {
       "name": "/camera0/gray",
       "type": "frc.vision.CameraImage",
       "read_method": "PIN",
@@ -224,6 +231,13 @@
       "frequency": 2
     },
     {
+      "name": "/camera1",
+      "type": "frc.vision.DetectorCalibration",
+      "source_node": "orin",
+      "max_size": 2048,
+      "frequency": 2
+    },
+    {
       "name": "/camera1/gray",
       "type": "frc.vision.CameraImage",
       "read_method": "PIN",
@@ -291,6 +305,13 @@
       "frequency": 2
     },
     {
+      "name": "/camera2",
+      "type": "frc.vision.DetectorCalibration",
+      "source_node": "orin",
+      "max_size": 2048,
+      "frequency": 2
+    },
+    {
       "name": "/camera2/gray",
       "type": "frc.vision.CameraImage",
       "read_method": "PIN",
@@ -355,6 +376,13 @@
       "type": "frc.vision.StoreCameraInfo",
       "source_node": "orin",
       "max_size": 4096,
+      "frequency": 2
+    },
+    {
+      "name": "/camera3",
+      "type": "frc.vision.DetectorCalibration",
+      "source_node": "orin",
+      "max_size": 2048,
       "frequency": 2
     },
     {
