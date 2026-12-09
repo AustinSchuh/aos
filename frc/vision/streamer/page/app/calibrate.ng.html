@@ -215,6 +215,14 @@
       [mirrored]="mirror"
       (pick)="pick($event)"
     ></samples-view>
+    <p
+      class="solve-state"
+      [class.ok]="solveState.kind === 'ok'"
+      [class.warn]="solveState.kind === 'warn'"
+      [class.source]="solveState.kind === 'pending'"
+    >
+      {{ solveState.text }}
+    </p>
     <div class="row">
       <span class="spacer"></span>
       <button
@@ -239,19 +247,6 @@
         [disabled]="calibration.busy || status.captures === 0"
       >
         Undo
-      </button>
-      <button
-        type="button"
-        [class.primary]="
-          status.uncertaintyPx !== null && status.uncertaintyPx <= overkillPx
-        "
-        (click)="solve()"
-        [disabled]="
-          calibration.busy || status.captures < 4 || status.state === 'SOLVING'
-        "
-        title="Solves run by themselves as captures come; this waits for one of every capture"
-      >
-        {{ status.state === 'SOLVING' ? 'Solving…' : 'Solve' }}
       </button>
     </div>
     </section>
@@ -621,8 +616,8 @@
         <section class="card calibrate-step">
           <h2>Solve</h2>
           <p class="source">
-            Nothing solved yet: solves run by themselves as captures come, from 4
-            on, or press Solve on the Capture step.
+            Nothing solved yet: it solves by itself each time the captures
+            change, from 4 on.
           </p>
         </section>
       </ng-template>

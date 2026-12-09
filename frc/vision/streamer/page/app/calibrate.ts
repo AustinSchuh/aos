@@ -483,8 +483,43 @@ export class CalibratePanel implements DoCheck {
     void this.calibration.send({action: 'UNDO'});
   }
 
-  solve(): void {
-    void this.calibration.send({action: 'SOLVE'});
+  /**
+   * Whether the captures as they are have been solved, and if so whether it can be saved: it
+   * solves by itself in the background each time they change.
+   */
+  get solveState(): {kind: 'ok' | 'warn' | 'pending'; text: string} {
+    const captures = this.captures.length;
+    const solve = this.session?.solve;
+    if (captures < 4) {
+      return {
+        kind: 'pending',
+        text: `Not solved: it solves by itself from 4 captures (${captures} so far).`,
+      };
+    }
+    if (!solve || !this.solveCurrent) {
+      if (solve?.error) {
+        return {kind: 'warn', text: `Solve failed: ${solve.error}`};
+      }
+      return {
+        kind: 'pending',
+        text: solve?.calibration
+          ? `Solving ${captures} captures (last solved from ${solve.captures})…`
+          : `Solving ${captures} captures…`,
+      };
+    }
+    const error = `${solve.reprojectionError.toFixed(3)} px`;
+    if (!solve.valid) {
+      return {
+        kind: 'warn',
+        text:
+          `Solved from all ${captures} captures (${error}), but it fails ` +
+          `validation: capture more toward the image's edges and corners.`,
+      };
+    }
+    return {
+      kind: 'ok',
+      text: `Solved from all ${captures} captures (${error}): ready to save.`,
+    };
   }
 
   pick(index: number): void {
