@@ -439,7 +439,16 @@ unsafe extern "C" fn start_application(event_loop: *mut aos_event_loop_t, local:
 ///
 /// Panics if the simulation reports an error.
 pub fn run(factory: &mut SimulatedEventLoopFactory<'_>) {
-    let factory = factory.as_raw();
+    // SAFETY: The factory is live, and nothing else can run it during this call.
+    unsafe { run_raw(factory.as_raw()) };
+}
+
+/// The same as [`run()`].
+///
+/// # Safety
+///
+/// `factory` must be live, and nothing else may be running it.
+unsafe fn run_raw(factory: *mut aos_simulated_event_loop_factory_t) {
     // SAFETY: The factory is live, and owns its scheduler's Aio.
     let aio = Aio(unsafe { aos_simulated_event_loop_factory_scheduler_aio(factory) });
     // Do this first, before anything can submit raw requests.  See ShmEventLoop::run_with().
@@ -467,6 +476,67 @@ pub fn run(factory: &mut SimulatedEventLoopFactory<'_>) {
             factory,
         ))
     };
+}
+
+/// The C API.  `aos/events/tokio_simulation.cc` declares it.
+pub mod c_api {
+    use super::*;
+    use aos_events_event_loop_runtime::{CppEventLoop, EventLoopHolder, EventLoopRuntimeHolder};
+
+    struct CppEventLoopHolder(*const CppEventLoop);
+
+    // SAFETY: RustApplication::new()'s caller promises that the event loop is live.
+    unsafe impl EventLoopHolder for CppEventLoopHolder {
+        fn as_raw(&self) -> *const CppEventLoop {
+            self.0
+        }
+    }
+
+    /// An application on an event loop that C++ owns.  This has nothing to do with tokio until
+    /// something runs the event loop with it.
+    pub struct RustApplication {
+        _runtime: EventLoopRuntimeHolder<CppEventLoopHolder>,
+    }
+
+    impl RustApplication {
+        /// Sets up an application with `fun`.  Return the result to C++, which owns it.
+        ///
+        /// # Safety
+        ///
+        /// `event_loop` must be live until the application is destroyed, and can't run after that.
+        pub unsafe fn new<F>(event_loop: *mut aos_event_loop_t, fun: F) -> *mut Self
+        where
+            F: for<'event_loop> FnOnce(EventLoopRuntime<'event_loop>),
+        {
+            let event_loop = CppEventLoopHolder(event_loop as *const CppEventLoop);
+            Box::into_raw(Box::new(Self {
+                _runtime: EventLoopRuntimeHolder::new(event_loop, fun),
+            }))
+        }
+    }
+
+    /// Destroys an application.
+    ///
+    /// # Safety
+    ///
+    /// `application` must be from [`RustApplication::new()`], and its event loop must be live but
+    /// not running.
+    #[no_mangle]
+    pub unsafe extern "C" fn aos_rust_application_destroy(application: *mut RustApplication) {
+        // SAFETY: The caller gives us ownership.  The pointer came from Box::into_raw().
+        drop(unsafe { Box::from_raw(application) });
+    }
+
+    /// See [`run()`].
+    ///
+    /// # Safety
+    ///
+    /// `factory` must be live, and nothing else may be running it.
+    #[no_mangle]
+    pub unsafe extern "C" fn aos_tokio_run(factory: *mut aos_simulated_event_loop_factory_t) {
+        // SAFETY: As the caller promises.
+        unsafe { run_raw(factory) };
+    }
 }
 
 #[cfg(test)]
