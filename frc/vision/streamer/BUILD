@@ -8,11 +8,18 @@ rust_library(
     name = "camera_streamer_core",
     srcs = [
         "core.rs",
+        "draw.rs",
         "frame.rs",
+        "join.rs",
+        "overlay.rs",
         "signalling.rs",
+        "tag_box.rs",
     ],
     crate_root = "core.rs",
     deps = [
+        "//frc/vision:camera_constants_rust_fbs",
+        "//frc/vision:target_map_rust_fbs",
+        "@aos_flatbuffers//rust:flatbuffers",
         "@crate_index//:serde_json",
     ],
 )

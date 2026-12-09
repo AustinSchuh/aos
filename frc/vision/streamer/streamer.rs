@@ -1,12 +1,16 @@
-//! Keeps track of which cameras each viewer watches, and sends the encoders their frames.
+//! Keeps track of which cameras each viewer watches, and sends the encoders their frames, with the
+//! overlays drawn on them.
 
 use std::collections::HashMap;
 
 use tokio::sync::mpsc::UnboundedSender;
 
+use crate::draw::{self, Frame};
 use crate::frame;
+use crate::join::{Join, JoinOptions, Ready};
 use crate::pipeline::{Pipeline, Session, Settings};
 use crate::signalling::ToBrowser;
+use crate::tag_box::{self, Intrinsics};
 
 /// Identifies a viewer, which is one websocket connection.
 pub type ViewerId = u64;
@@ -19,13 +23,27 @@ pub struct Options {
     pub half_size: bool,
     /// The most frames to send each second for each camera.  The rest are skipped.
     pub max_fps: f64,
+    /// How long a frame waits for its overlay, and how long until a silent detector isn't waited
+    /// for.
+    pub join: JoinOptions,
     /// How long a session waits for the first frame from all of its cameras.  After this, it starts
     /// with the cameras it has.
     pub start_wait_ns: i64,
+    /// The name of the node the cameras are on, to find their calibrations.
+    pub node: String,
+    /// The width of an AprilTag's black square, in meters.
+    pub tag_size: f64,
 }
 
 struct Camera {
     last_sent_ns: Option<i64>,
+    /// Frames waiting for their overlays.
+    join: Join<Frame>,
+    /// Stream pixels per camera-image pixel, to draw the overlays at the right size.
+    scale: f64,
+    /// The calibration in the vision constants, or `None` if there isn't one.  It is used to draw
+    /// the boxes on the tags.
+    intrinsics: Option<Intrinsics>,
 }
 
 struct Viewer {
@@ -51,7 +69,17 @@ impl Streamer {
             pipeline: Pipeline::new(options.settings.clone())?,
             cameras: cameras
                 .iter()
-                .map(|&camera| (camera, Camera { last_sent_ns: None }))
+                .map(|&camera| {
+                    (
+                        camera,
+                        Camera {
+                            last_sent_ns: None,
+                            join: Join::new(options.join),
+                            scale: 1.0,
+                            intrinsics: None,
+                        },
+                    )
+                })
                 .collect(),
             viewers: HashMap::new(),
             options,
@@ -204,9 +232,34 @@ impl Streamer {
         }
     }
 
-    /// Handles a gray image from `camera`, which arrived at `now_ns`.  It is encoded if anyone is
-    /// watching the camera, unless it is too soon after the last one.  `capture_ns` is when the
-    /// image was captured.
+    /// Draws the overlays on each frame in `ready`, and encodes it.
+    fn send(&self, camera: u32, ready: Vec<Ready<Frame>>) {
+        let Some(size) = self.pipeline.encoder_size(camera) else {
+            return;
+        };
+        let scale = self.cameras.get(&camera).map_or(1.0, |state| state.scale);
+        for Ready {
+            mut frame,
+            capture_ns,
+            overlay,
+        } in ready
+        {
+            if (frame.width, frame.height) != size {
+                // This frame was waiting when the camera's image size changed, so it doesn't fit
+                // the new encoder.
+                continue;
+            }
+            if let Some(overlay) = overlay {
+                draw::draw(&mut frame, &overlay, scale);
+            }
+            self.pipeline.push(camera, frame.i420, capture_ns);
+        }
+    }
+
+    /// Handles an image from `camera`, which arrived at `now_ns`.  It is encoded if a viewer is
+    /// watching the camera, unless it is too soon after the last one.
+    ///
+    /// `cols` and `rows` are the size of `gray`.  `capture_ns` is when the image was captured.
     pub fn on_image(
         &mut self,
         camera: u32,
@@ -260,8 +313,86 @@ impl Streamer {
 
         let mut i420 = Vec::new();
         frame::gray_to_i420(gray, cols, rows, self.options.half_size, &mut i420);
-        self.cameras.get_mut(&camera).expect("Checked").last_sent_ns = Some(capture_ns);
-        self.pipeline.push(camera, i420, capture_ns);
+        let state = self.cameras.get_mut(&camera).expect("Checked");
+        state.scale = size.0 as f64 / cols as f64;
+        state.last_sent_ns = Some(capture_ns);
+        let ready = state.join.add_frame(
+            Frame {
+                i420,
+                width: size.0,
+                height: size.1,
+            },
+            capture_ns,
+            now_ns,
+        );
+        self.send(camera, ready);
         self.start_waiting_sessions(now_ns);
+    }
+
+    /// Handles `frc.vision.CameraConstants`, which has each camera's calibration.
+    pub fn on_constants(&mut self, data: &[u8]) {
+        for (&camera, state) in self.cameras.iter_mut() {
+            let intrinsics = Intrinsics::find(data, &self.options.node, camera);
+            if intrinsics.is_none() {
+                log::warn!(
+                    "No calibration for camera {camera} on {}, so no boxes on its tags",
+                    self.options.node
+                );
+            }
+            state.intrinsics = intrinsics;
+        }
+    }
+
+    /// Handles a `frc.vision.TargetMap` from `camera`, which arrived at `now_ns`.  It has the tags
+    /// found in one of the camera's images.
+    pub fn on_target_map(&mut self, camera: u32, data: &[u8], now_ns: i64) {
+        let tag_size = self.options.tag_size;
+        let Some(state) = self.cameras.get_mut(&camera) else {
+            return;
+        };
+        let overlay = match tag_box::target_map_overlay(data, state.intrinsics.as_ref(), tag_size) {
+            Ok(overlay) => overlay,
+            Err(error) => {
+                log::warn!("Camera {camera}: bad TargetMap: {error}");
+                return;
+            }
+        };
+        let ready = state.join.add_overlay(overlay, now_ns);
+        self.send(camera, ready);
+    }
+
+    /// Returns the earliest deadline of `camera`'s frames that are waiting for overlays, or `None`
+    /// if no frame is waiting.
+    pub fn next_deadline_ns(&self, camera: u32) -> Option<i64> {
+        self.cameras
+            .get(&camera)
+            .and_then(|state| state.join.next_deadline_ns())
+    }
+
+    /// Sends `camera`'s frames whose deadline has passed at `now_ns`, without their overlays.
+    pub fn expire(&mut self, camera: u32, now_ns: i64) {
+        if let Some(state) = self.cameras.get_mut(&camera) {
+            let ready = state.join.expire(now_ns);
+            self.send(camera, ready);
+        }
+    }
+
+    /// Logs how many of each camera's frames got their overlays since the last call.
+    pub fn log_statistics(&mut self) {
+        for camera in self.cameras() {
+            let join = &mut self.cameras.get_mut(&camera).expect("Listed").join;
+            if join.drawn + join.missed + join.unmatched > 0 {
+                log::info!(
+                    "Camera {camera}: {} frames with overlays, {} without (none in time), {} \
+                     overlays for no waiting frame",
+                    join.drawn,
+                    join.missed,
+                    join.unmatched
+                );
+            }
+            join.drawn = 0;
+            join.missed = 0;
+            join.unmatched = 0;
+        }
     }
 }

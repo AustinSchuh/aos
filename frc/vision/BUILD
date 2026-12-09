@@ -75,6 +75,12 @@ static_flatbuffer(
     visibility = ["//visibility:public"],
 )
 
+flatbuffer_rust_library(
+    name = "target_map_rust_fbs",
+    srcs = ["target_map.fbs"],
+    visibility = ["//visibility:public"],
+)
+
 aos_config(
     name = "aos_config",
     src = "single_node_camera_config.json",
@@ -186,6 +192,30 @@ static_flatbuffer(
     deps = [
         ":calibration_fbs",
         ":camera_settings_fbs",
+    ],
+)
+
+flatbuffer_rust_library(
+    name = "calibration_rust_fbs",
+    srcs = ["calibration.fbs"],
+    visibility = ["//visibility:public"],
+)
+
+flatbuffer_rust_library(
+    name = "camera_settings_rust_fbs",
+    srcs = ["camera_settings.fbs"],
+    visibility = ["//visibility:public"],
+    deps = [":calibration_rust_fbs"],
+)
+
+flatbuffer_rust_library(
+    name = "camera_constants_rust_fbs",
+    srcs = ["camera_constants.fbs"],
+    crate_name = "camera_constants_rust_fbs",
+    visibility = ["//visibility:public"],
+    deps = [
+        ":calibration_rust_fbs",
+        ":camera_settings_rust_fbs",
     ],
 )
 
