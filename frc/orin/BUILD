@@ -61,7 +61,10 @@ cc_library(
     name = "distortion",
     hdrs = ["distortion.h"],
     visibility = ["//visibility:public"],
-    deps = ["//frc/vision:calibration_fbs"],
+    deps = [
+        "//frc/vision:calibration_fbs",
+        "@com_google_absl//absl/log:absl_log",
+    ],
 )
 
 cuda_library(

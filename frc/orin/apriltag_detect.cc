@@ -249,14 +249,14 @@ void GpuDetector::ReDistort(double *x, double *y,
 
 namespace {
 
-// Undistorts the count pixels in u and v in place, with the same results as
+// UnDistortPixels for OpenCV's model, with the same results as
 // GpuDetector::UnDistort on each.  Each pixel's iterations are one chain of
 // dependent divides, so this steps several pixels at once, in lanes which the
 // compiler vectorizes, and starts the next pixel in a lane as soon as the
 // last one there finishes.
-void UnDistortPixels(double *u, double *v, int count,
-                     const CameraMatrix &camera_matrix,
-                     const DistCoeffs &distortion_coefficients) {
+void UnDistortPixelsOpenCv(double *u, double *v, int count,
+                           const CameraMatrix &camera_matrix,
+                           const DistCoeffs &distortion_coefficients) {
   const double fx = camera_matrix.fx;
   const double cx = camera_matrix.cx;
   const double fy = camera_matrix.fy;
@@ -312,6 +312,26 @@ void UnDistortPixels(double *u, double *v, int count,
       }
     }
   }
+}
+
+// Undistorts the count pixels in u and v in place.
+void UnDistortPixels(double *u, double *v, int count,
+                     const CameraMatrix &camera_matrix,
+                     const DistCoeffs &distortion_coefficients) {
+  switch (distortion_coefficients.model) {
+    case frc::vision::calibration::DistortionModel::KANNALA_BRANDT:
+      // Newton's method converges in a few steps: no lanes needed.
+      for (int i = 0; i < count; ++i) {
+        UnDistort(&u[i], &v[i], camera_matrix, distortion_coefficients);
+      }
+      return;
+    case frc::vision::calibration::DistortionModel::OPENCV:
+      UnDistortPixelsOpenCv(u, v, count, camera_matrix,
+                            distortion_coefficients);
+      return;
+  }
+  ABSL_LOG(FATAL) << "Unknown distortion model "
+                  << static_cast<int>(distortion_coefficients.model);
 }
 
 // RefineEdges searches along each sample point's normal from -kRefineRange to

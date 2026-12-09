@@ -3,13 +3,15 @@
 
 #include <cmath>
 
+#include "absl/log/absl_log.h"
+
 #include "frc/vision/calibration_generated.h"
 
-// OpenCV's pinhole camera model with its 8 parameter rational distortion, as
-// the AprilTag detector applies and inverts it.  Everything here is inline so
-// the detector's CUDA translation units compile it in place, and
-// frc/vision/calibration/calibration_validator.h checks a calibration with the
-// same code.
+// OpenCV's pinhole camera model with its 8 parameter rational distortion, or
+// Kannala-Brandt's, as the AprilTag detector applies and inverts them.
+// Everything here is inline so the detector's CUDA translation units compile it
+// in place, and frc/vision/calibration/calibration_validator.h checks a
+// calibration with the same code.
 namespace frc::apriltag {
 
 struct CameraMatrix {
@@ -20,6 +22,8 @@ struct CameraMatrix {
 };
 
 struct DistCoeffs {
+  // OpenCV's coefficients, or Kannala-Brandt's k1..k4 in k1..k4, with p1, p2,
+  // k5 and k6 0.
   double k1;
   double k2;
   double p1;
@@ -28,8 +32,10 @@ struct DistCoeffs {
   double k4;
   double k5;
   double k6;
-  // Are we using 5 or 8 parameter model?
+  // Are we using 5 or 8 parameter model?  4 for Kannala-Brandt.
   int num_params;
+  frc::vision::calibration::DistortionModel model =
+      frc::vision::calibration::DistortionModel::OPENCV;
 };
 
 // Returns calibration's intrinsics in the forms the detector takes.
@@ -52,15 +58,35 @@ inline DistCoeffs GetDistCoeffs(
     const frc::vision::calibration::CameraCalibration *calibration) {
   auto dist_coeffs = calibration->dist_coeffs();
   int num_params = dist_coeffs->size();
-  return DistCoeffs{.k1 = dist_coeffs->Get(0),
-                    .k2 = dist_coeffs->Get(1),
-                    .p1 = dist_coeffs->Get(2),
-                    .p2 = dist_coeffs->Get(3),
-                    .k3 = dist_coeffs->Get(4),
-                    .k4 = (num_params >= 8 ? dist_coeffs->Get(5) : 0.0),
-                    .k5 = (num_params >= 8 ? dist_coeffs->Get(6) : 0.0),
-                    .k6 = (num_params >= 8 ? dist_coeffs->Get(7) : 0.0),
-                    .num_params = num_params};
+  switch (calibration->distortion_model()) {
+    case frc::vision::calibration::DistortionModel::KANNALA_BRANDT: {
+      const auto get = [&](int i) {
+        return i < num_params ? dist_coeffs->Get(i) : 0.0;
+      };
+      return DistCoeffs{.k1 = get(0),
+                        .k2 = get(1),
+                        .p1 = 0.0,
+                        .p2 = 0.0,
+                        .k3 = get(2),
+                        .k4 = get(3),
+                        .k5 = 0.0,
+                        .k6 = 0.0,
+                        .num_params = num_params,
+                        .model = calibration->distortion_model()};
+    }
+    case frc::vision::calibration::DistortionModel::OPENCV:
+      return DistCoeffs{.k1 = dist_coeffs->Get(0),
+                        .k2 = dist_coeffs->Get(1),
+                        .p1 = dist_coeffs->Get(2),
+                        .p2 = dist_coeffs->Get(3),
+                        .k3 = dist_coeffs->Get(4),
+                        .k4 = (num_params >= 8 ? dist_coeffs->Get(5) : 0.0),
+                        .k5 = (num_params >= 8 ? dist_coeffs->Get(6) : 0.0),
+                        .k6 = (num_params >= 8 ? dist_coeffs->Get(7) : 0.0),
+                        .num_params = num_params};
+  }
+  ABSL_LOG(FATAL) << "Unknown distortion model "
+                  << static_cast<int>(calibration->distortion_model());
 }
 
 // The rational model's radial factor, which UnDistort divides by and ReDistort
@@ -113,18 +139,55 @@ inline void UnDistortStep(const DistCoeffs &distortion_coefficients, double x0,
   *y = (y0 - tangential_dy) * radial_distortion_inv;
 }
 
-// Moves the pixel (*u, *v) to where it would be without distortion, starting
-// OpenCV's fixed point iteration from the distorted point itself.  Returns
-// false if it gives up, and sets *iterations, if given, to how many steps it
-// took before stopping.
+// Kannala-Brandt's distorted angle from the axis for the angle theta.
+inline double KannalaBrandtThetaD(const DistCoeffs &d, double theta) {
+  const double t2 = theta * theta;
+  return theta * (1 + t2 * (d.k1 + t2 * (d.k2 + t2 * (d.k3 + t2 * d.k4))));
+}
+
+// Its derivative in theta.
+inline double KannalaBrandtSlope(const DistCoeffs &d, double theta) {
+  const double t2 = theta * theta;
+  return 1 +
+         t2 * (3 * d.k1 + t2 * (5 * d.k2 + t2 * (7 * d.k3 + t2 * 9 * d.k4)));
+}
+
+// The angle from the axis which Kannala-Brandt distorts to theta_d, by
+// Newton's method from theta_d, as OpenCV's fisheye undistortPoints does.
+// Returns false if it doesn't converge to an angle in front of the camera
+// where the mapping increases, and sets *iterations to the steps it took.
+inline bool KannalaBrandtTheta(const DistCoeffs &d, double theta_d,
+                               double *theta, int *iterations) {
+  double t = theta_d;
+  *theta = t;
+  for (*iterations = 0; *iterations <= kUndistortIterationThreshold;
+       ++*iterations) {
+    const double slope = KannalaBrandtSlope(d, t);
+    if (!(slope > 0)) {
+      return false;
+    }
+    const double step = (KannalaBrandtThetaD(d, t) - theta_d) / slope;
+    t -= step;
+    *theta = t;
+    if (std::abs(step) <= kUndistortConvergenceEpsilon * 1e-3) {
+      // In front of the camera, on the increasing branch.
+      return t >= 0 && t < M_PI / 2 && KannalaBrandtSlope(d, t) > 0;
+    }
+  }
+  return false;
+}
+
+// UnDistort for OpenCV's model, by its fixed point iteration, starting from the
+// distorted point itself.
 //
 // We're undistorting using math found from this github page
 // https://yangyushi.github.io/code/2020/03/04/opencv-undistort.html
 // Also, see for reference the source code:
 // https://github.com/opencv/opencv/blob/master/modules/calib3d/src/undistort.dispatch.cpp
-inline bool UnDistort(double *u, double *v, const CameraMatrix &camera_matrix,
-                      const DistCoeffs &distortion_coefficients,
-                      int *iterations_out = nullptr) {
+inline bool UnDistortOpenCv(double *u, double *v,
+                            const CameraMatrix &camera_matrix,
+                            const DistCoeffs &distortion_coefficients,
+                            int *iterations_out) {
   bool converged = true;
 
   const double fx = camera_matrix.fx;
@@ -168,11 +231,52 @@ inline bool UnDistort(double *u, double *v, const CameraMatrix &camera_matrix,
   return converged;
 }
 
-// (Re-)distorts the pixel (*x, *y) with the pinhole camera model.
+// UnDistort for Kannala-Brandt's.
+inline bool UnDistortKannalaBrandt(double *u, double *v,
+                                   const CameraMatrix &camera_matrix,
+                                   const DistCoeffs &distortion_coefficients,
+                                   int *iterations_out) {
+  const double x = (*u - camera_matrix.cx) / camera_matrix.fx;
+  const double y = (*v - camera_matrix.cy) / camera_matrix.fy;
+  const double theta_d = std::hypot(x, y);
+  double theta = 0;
+  int iterations = 0;
+  const bool converged =
+      theta_d < 1e-12 ||
+      KannalaBrandtTheta(distortion_coefficients, theta_d, &theta, &iterations);
+  const double scale = theta_d < 1e-12 ? 1.0 : std::tan(theta) / theta_d;
+  *u = x * scale * camera_matrix.fx + camera_matrix.cx;
+  *v = y * scale * camera_matrix.fy + camera_matrix.cy;
+  if (iterations_out != nullptr) {
+    *iterations_out = iterations;
+  }
+  return converged;
+}
+
+// Moves the pixel (*u, *v) to where it would be without distortion.  Returns
+// false if it gives up, and sets *iterations_out, if given, to how many steps
+// it took before stopping.
+inline bool UnDistort(double *u, double *v, const CameraMatrix &camera_matrix,
+                      const DistCoeffs &distortion_coefficients,
+                      int *iterations_out = nullptr) {
+  switch (distortion_coefficients.model) {
+    case frc::vision::calibration::DistortionModel::KANNALA_BRANDT:
+      return UnDistortKannalaBrandt(u, v, camera_matrix,
+                                    distortion_coefficients, iterations_out);
+    case frc::vision::calibration::DistortionModel::OPENCV:
+      return UnDistortOpenCv(u, v, camera_matrix, distortion_coefficients,
+                             iterations_out);
+  }
+  ABSL_LOG(FATAL) << "Unknown distortion model "
+                  << static_cast<int>(distortion_coefficients.model);
+}
+
+// ReDistort for OpenCV's model.
 // Algorithm mainly taken from
 // https://docs.opencv.org/4.0.0/d9/d0c/group__calib3d.html#ga7dfb72c9cf9780a347fbe3d1c47e5d5a
-inline void ReDistort(double *x, double *y, const CameraMatrix &camera_matrix,
-                      const DistCoeffs &distortion_coefficients) {
+inline void ReDistortOpenCv(double *x, double *y,
+                            const CameraMatrix &camera_matrix,
+                            const DistCoeffs &distortion_coefficients) {
   double p1 = distortion_coefficients.p1;
   double p2 = distortion_coefficients.p2;
 
@@ -192,6 +296,36 @@ inline void ReDistort(double *x, double *y, const CameraMatrix &camera_matrix,
 
   *x = xPP * fx + cx;
   *y = yPP * fy + cy;
+}
+
+// ReDistort for Kannala-Brandt's.
+inline void ReDistortKannalaBrandt(double *x, double *y,
+                                   const CameraMatrix &camera_matrix,
+                                   const DistCoeffs &distortion_coefficients) {
+  const double xP = (*x - camera_matrix.cx) / camera_matrix.fx;
+  const double yP = (*y - camera_matrix.cy) / camera_matrix.fy;
+  const double r = std::hypot(xP, yP);
+  const double scale =
+      r < 1e-12
+          ? 1.0
+          : KannalaBrandtThetaD(distortion_coefficients, std::atan(r)) / r;
+  *x = xP * scale * camera_matrix.fx + camera_matrix.cx;
+  *y = yP * scale * camera_matrix.fy + camera_matrix.cy;
+}
+
+// (Re-)distorts the pixel (*x, *y).
+inline void ReDistort(double *x, double *y, const CameraMatrix &camera_matrix,
+                      const DistCoeffs &distortion_coefficients) {
+  switch (distortion_coefficients.model) {
+    case frc::vision::calibration::DistortionModel::KANNALA_BRANDT:
+      ReDistortKannalaBrandt(x, y, camera_matrix, distortion_coefficients);
+      return;
+    case frc::vision::calibration::DistortionModel::OPENCV:
+      ReDistortOpenCv(x, y, camera_matrix, distortion_coefficients);
+      return;
+  }
+  ABSL_LOG(FATAL) << "Unknown distortion model "
+                  << static_cast<int>(distortion_coefficients.model);
 }
 
 }  // namespace frc::apriltag
