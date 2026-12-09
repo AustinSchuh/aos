@@ -33,6 +33,9 @@ typedef struct aos_timer_handler_t aos_timer_handler_t;
 // member functions.
 typedef struct aos_exit_handle_t aos_exit_handle_t;
 
+// Wrapper for aos::Aio. See the aos_aio_* functions for the member functions.
+typedef struct aos_aio_t aos_aio_t;
+
 // Wrapper for aos::Context. Fields correspond one-to-one with the same names.
 // See aos/events/context.h for detailed documentation.
 typedef struct aos_context_t {
@@ -211,6 +214,35 @@ void aos_shm_event_loop_set_fd_events(aos_event_loop_t *self, intptr_t fd,
                                       uint32_t events);
 aos_event_loop_t *aos_shm_event_loop_create(
     const aos_configuration_t *configuration);
+
+// Runs a ShmEventLoop from another event loop, instead of with
+// aos_shm_event_loop_run().
+//
+// Call aos_shm_event_loop_startup(), then drive aos_shm_event_loop_aio() until
+// aos_aio_should_run() returns false, and then call
+// aos_shm_event_loop_shutdown().  See aos::QueueEventLoop::Startup().
+aos_aio_t *aos_shm_event_loop_aio(aos_event_loop_t *self);
+void aos_shm_event_loop_startup(aos_event_loop_t *self);
+// Returns nullptr to indicate Ok(), like aos_shm_event_loop_run().
+aos_error_t *aos_shm_event_loop_shutdown(aos_event_loop_t *self);
+
+// Functions for driving an aos::Aio from another event loop.  See
+// aos/events/aio.h.
+
+bool aos_aio_poll(aos_aio_t *self, bool block);
+// See Aio::should_run().  Returns false once the loop has been told to stop,
+// either by ^C or because an event loop on it exited.
+bool aos_aio_should_run(aos_aio_t *self);
+// See Aio::PrepareToWait().  `*deadline_ns` is in nanoseconds on the monotonic
+// clock.  It is INT64_MAX if there is no deadline.
+void aos_aio_prepare_to_wait(aos_aio_t *self, bool *poll_now,
+                             int64_t *deadline_ns);
+// See Aio::WaitFd().  The fd is returned as an intptr_t, like the fds above.
+intptr_t aos_aio_wait_fd(aos_aio_t *self);
+// Returns the time on the real monotonic clock, in nanoseconds.  Aio's
+// deadlines are on this clock, even in a simulation, where an event loop's
+// monotonic_now() is simulated.
+int64_t aos_monotonic_clock_now(void);
 
 void aos_fetcher_destroy(aos_fetcher_t *self);
 // Fetches the latest message on the channel. Returns true if a new message
