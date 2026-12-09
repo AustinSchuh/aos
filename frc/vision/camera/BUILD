@@ -544,6 +544,7 @@ cc_binary(
         "//aos/events:shm_event_loop",
         "//aos/logging",
         "//frc/constants:constants_sender_lib",
+        "//frc/vision:stream_settings",
         "@com_google_absl//absl/flags:flag",
         "@com_google_absl//absl/log:absl_check",
         "@com_google_absl//absl/log:absl_log",

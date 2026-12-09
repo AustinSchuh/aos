@@ -239,6 +239,31 @@ flatbuffer_rust_library(
     ],
 )
 
+# Checks that the config makes a program run realtime.
+cc_library(
+    name = "stream_settings",
+    srcs = ["stream_settings.cc"],
+    hdrs = ["stream_settings.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":camera_constants_fbs",
+        ":camera_settings_fbs",
+        "//aos:flatbuffer_merge",
+        "//aos:flatbuffers",
+        "@com_google_absl//absl/strings",
+    ],
+)
+
+cc_test(
+    name = "stream_settings_test",
+    srcs = ["stream_settings_test.cc"],
+    deps = [
+        ":stream_settings",
+        "//aos:json_to_flatbuffer",
+        "//aos/testing:googletest",
+    ],
+)
+
 static_flatbuffer(
     name = "camera_constants_list_fbs",
     srcs = ["camera_constants_list.fbs"],
@@ -286,6 +311,7 @@ cc_library(
     deps = [
         ":camera_constants_fbs",
         ":camera_settings_fbs",
+        ":stream_settings",
         "//aos:configuration",
         "//aos:flatbuffer_merge",
         "//aos:json_to_flatbuffer",

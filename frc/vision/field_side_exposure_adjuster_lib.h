@@ -13,10 +13,13 @@
 
 namespace frc::vision {
 
-// Sends every camera the same exposure and gain.
+// Sends every camera its settings, with the same exposure and gain for all of
+// them.
 //
 // The settings are sent to camera_reader as a CameraStreamSettings on each
-// /cameraN channel, once a second and when the page changes them.
+// /cameraN channel, once a second and when the page changes them.  They are the
+// camera's settings from the constants, with the exposure and gain merged over
+// them.
 //
 // The web page sets the exposure and gain by sending a CameraStreamSettings on
 // /camera_settings.  They are saved, so they last across restarts and deploys.
@@ -68,6 +71,8 @@ class ExposureAdjuster {
   std::optional<std::string> www_contents_;
   // A sender for each /cameraN channel in the config.
   std::vector<aos::Sender<CameraStreamSettings>> senders_;
+  // The camera number for each of senders_.
+  std::vector<int> camera_numbers_;
   std::optional<uint32_t> exposure_100us_;
   std::optional<uint32_t> gain_;
 };

@@ -15,6 +15,7 @@
 #include "frc/vision/camera/kayeton_v4l2_reader.h"
 #include "frc/vision/camera/v4l2_reader.h"
 #include "frc/vision/camera_constants_generated.h"
+#include "frc/vision/stream_settings.h"
 
 ABSL_FLAG(std::string, config, "aos_config.json",
           "Path to the config file to use.");
@@ -44,8 +45,18 @@ void CameraReaderMain() {
   ABSL_CHECK(calibration_data.constants().has_default_camera_stream_settings())
       << ": Must provide camera stream settings for camera initialization.";
 
+  // The settings for this camera.  They are the robot's defaults, with this
+  // camera's own settings merged over them.
+  const std::optional<int> camera_number =
+      CameraNumberOfChannel(absl::GetFlag(FLAGS_channel));
+  const aos::FlatbufferDetachedBuffer<CameraStreamSettings> settings_buffer =
+      camera_number.has_value()
+          ? StreamSettingsFor(calibration_data.constants(), *camera_number)
+          : MergeStreamSettings(
+                calibration_data.constants().default_camera_stream_settings(),
+                nullptr);
   const CameraStreamSettings *const stream_settings =
-      calibration_data.constants().default_camera_stream_settings();
+      &settings_buffer.message();
 
   uint32_t last_exposure = stream_settings->exposure_100us();
   uint32_t last_gain = stream_settings->gain();
