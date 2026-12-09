@@ -11,22 +11,23 @@ The knobs, in the order the signal meets them. Each multiplies the signal,
 so they trade off against each other, but they differ in noise, clipping and
 when they reset.
 
-| #   | Stage               | Knob                                                                                | Units / range                        | Notes                                                                                             |
-| --- | ------------------- | ----------------------------------------------------------------------------------- | ------------------------------------ | ------------------------------------------------------------------------------------------------- |
-| 1   | Light               | lens f-number, scene lighting                                                       |                                      | The only things besides exposure that add signal. f/1.5 → f/1.1 is 1.86x.                         |
-| 2   | Exposure            | `kayeton.shutter_us` (or `exposure_100us`)                                          | µs                                   | More signal, more motion blur.                                                                    |
-| 3   | Analog gain         | `kayeton.analog_gain` (or integer `gain`)                                           | 1.0 to 14.6, 64 steps                | Lowers read noise relative to the signal up to ~4-8x, then just scales.                           |
-| 4   | ADC                 |                                                                                     | 10 bit, black ≈ 42, saturates ≈ 1020 | **Clip point 1**: the sensor.                                                                     |
-| 5   | Sensor digital gain | `kayeton.digital_gain`                                                              | 0 to 15.99, 1/128 steps              | Scales only. Still clips at 1023.                                                                 |
-| 6   | Sensor colour gains | `kayeton.sensor_color_gains`                                                        | 0 to 15.99 each                      | Per-channel scaling. Clips at 1023.                                                               |
-| 7   | White balance       | `kayeton.white_balance`                                                             | 64 = 1.0, max 511                    | Per channel, in the ISP.                                                                          |
-| 8   | Colour matrix       | `kayeton.color_matrix`                                                              | 1.0 = no change, -4 to 3.98          | Mixes channels. Amplifies colour differences ~1.6-2x with the factory matrix.                     |
-| 9   | Tone curve          | `kayeton.srgb_white_level` (or `srgb_tone_gain`, `linear_tone_gain`, `gamma_table`) | raw value above black → 255          | **Clip point 2**: anything (after 6-8) above the white level is 255.                              |
-| 10  | Noise filter        | `kayeton.noise_filter`                                                              | OFF / MEDIUM / FULL                  | Smears noise into blotches; no AprilTag benefit. Exact pipeline position unknown.                 |
-| 11  | Sharpening          | `sharpness` (UVC, min 14), `kayeton.disable_sharpening`                             |                                      | Halos; no AprilTag benefit with linearization.                                                    |
-| 12  | JPEG                | `kayeton.jpeg_quality`                                                              | 50-95                                | The firmware lowers quality to fit the USB bandwidth, down to 60. Below that it truncates frames. |
-| 13  | USB                 | `frame_period`, uvcvideo `bandwidth_quirk_divisor`                                  |                                      | Bandwidth reservation scales with fps / divisor; see below.                                       |
-| 14  | Detector            | (automatic)                                                                         |                                      | Undoes the sRGB curve on tag edges when `srgb_white_level` / `srgb_tone_gain` is set.             |
+| #   | Stage               | Knob                                                                                | Units / range                        | Notes                                                                                                                                                                                                                                                                                                                             |
+| --- | ------------------- | ----------------------------------------------------------------------------------- | ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | Light               | lens f-number, scene lighting                                                       |                                      | The only things besides exposure that add signal. f/1.5 → f/1.1 is 1.86x.                                                                                                                                                                                                                                                         |
+| 2   | Exposure            | `kayeton.shutter_us` (or `exposure_100us`)                                          | µs                                   | More signal, more motion blur.                                                                                                                                                                                                                                                                                                    |
+| 3   | Analog gain         | `kayeton.analog_gain` (or integer `gain`)                                           | 1.0 to 14.6, 64 steps                | Lowers read noise relative to the signal up to ~4-8x, then just scales.                                                                                                                                                                                                                                                           |
+| 4   | ADC                 |                                                                                     | 10 bit, black ≈ 42, saturates ≈ 1020 | **Clip point 1**: the sensor.                                                                                                                                                                                                                                                                                                     |
+| 5   | Sensor digital gain | `kayeton.digital_gain`                                                              | 0 to 15.99, 1/128 steps              | Scales only. Still clips at 1023.                                                                                                                                                                                                                                                                                                 |
+| 6   | Sensor colour gains | `kayeton.sensor_color_gains`                                                        | 0 to 15.99 each                      | Per-channel scaling. Clips at 1023.                                                                                                                                                                                                                                                                                               |
+| 7   | White balance       | `kayeton.white_balance`                                                             | 64 = 1.0, max 511                    | Per channel, in the ISP.                                                                                                                                                                                                                                                                                                          |
+| 8   | Colour matrix       | `kayeton.color_matrix`                                                              | 1.0 = no change, -4 to 3.98          | Mixes channels. Amplifies colour differences ~1.6-2x with the factory matrix. Its unity really is 64: off, or an identity at 64, changes a neutral by < 1%.                                                                                                                                                                       |
+| 8a  | 2x gain             | `kayeton.color_double_gain`                                                         | off unless set                       | Colour only: bit 0 of 0x90020130, which the firmware sets at every stream start and video type change; camera_reader clears it. Doubles the signal into stage 9's fixed curve, which tops out at ~950 of 1023: **with it on, anything over ~460 above black clips here**, under half the sensor's range, whatever the tone curve. |
+| 9   | Tone curve          | `kayeton.srgb_white_level` (or `srgb_tone_gain`, `linear_tone_gain`, `gamma_table`) | raw value above black → 255          | **Clip point 2**: anything (after 6-8) above the white level is 255.                                                                                                                                                                                                                                                              |
+| 10  | Noise filter        | `kayeton.noise_filter`                                                              | OFF / MEDIUM / FULL                  | Smears noise into blotches; no AprilTag benefit. Exact pipeline position unknown.                                                                                                                                                                                                                                                 |
+| 11  | Sharpening          | `sharpness` (UVC, min 14), `kayeton.disable_sharpening`                             |                                      | Halos; no AprilTag benefit with linearization.                                                                                                                                                                                                                                                                                    |
+| 12  | JPEG                | `kayeton.jpeg_quality`                                                              | 50-95                                | The firmware lowers quality to fit the USB bandwidth, down to 60. Below that it truncates frames.                                                                                                                                                                                                                                 |
+| 13  | USB                 | `frame_period`, uvcvideo `bandwidth_quirk_divisor`                                  |                                      | Bandwidth reservation scales with fps / divisor; see below.                                                                                                                                                                                                                                                                       |
+| 14  | Detector            | (automatic)                                                                         |                                      | Undoes the sRGB curve on tag edges when `srgb_white_level` / `srgb_tone_gain` is set.                                                                                                                                                                                                                                             |
 
 Brightness of a channel in the output, before the sRGB encoding, is
 
@@ -111,6 +112,8 @@ the last rate set.
    range. Check with
    `kayeton_camera_cli --raw_stats --raw_stats_roi=x,y,w,h`. Raising it
    further buys little (read noise flattens out past ~4x) and costs headroom.
+   This assumes the colour 2x gain (stage 8a) is off, as camera_reader
+   leaves it: with it on, only ~45% of the range is usable in colour.
 4. **White level** to put tag whites around 190-210 in the output:
    `srgb_white_level ≈ (tag raw − 42) × 255 / 200`, scaled by the white
    balance gain for the limiting channel. Check the predicted clipping with
@@ -148,6 +151,37 @@ px on a 40 px tag. The ThriftyCam at its match settings was 0.23 px on an
 With an AICO ACOF10118 (3.3 mm f/1.1, ~110° H) in place of the CIL327, Dec
 2026, same lights and shutter: re-fit white balance R72 G64 B166, and
 `srgb_white_level` ~1190 to bring the brighter tag whites back to ~205.
+
+Those settings were made, and measured, with the firmware's colour 2x gain
+on (stage 8a), which nothing knew about then: at analog 4 the tag whites
+(~74% of the sensor's range) were clipping inside the ISP, before the tone
+curve, so the output still moved with the white level. That's also why
+colour looked ~1.4x brighter than mono, and why the white level had to be
+found by eye rather than from raw.
+
+### The colour pipeline, Dec 2026
+
+Measured on the AR0234 with the ACOF10118, by loading flat, identity and
+scaled identity gamma tables (`kayeton_camera_cli`) and reading the tag
+ring's output against its raw values:
+
+    white balance → colour matrix → [2x gain] → fixed curve → gamma table
+                  → 1.11 × (c − 34) / 4 → JPEG
+
+- After the gamma table, colour is the same as mono: a flat table of v
+  comes out at 1.11 × (v − 34) / 4, R = G = B, slightly compressed at the
+  top (896 → 235, not 239).
+- Nothing adapts: the same input gives the same table input c whatever the
+  table, and nothing drifts after loading one.
+- The fixed curve, with the 2x gain off, is mono's within ~5%, except in
+  the shadows, where it's ~13% lower; ToneTable uses its own colour curve
+  (KayetonCamera::ToneInput::kColor).
+- With the 2x gain off (the default now), a tune from raw predicts the
+  camera's picture: tag white solved for 205 verified at 208-211.
+
+Re-tuned that way (Exposure tab, then called Tune, Dec 2026), same lights: analog 4.616, WB
+73/64/158, `srgb_white_level` 841. The jitter and contrast to noise above
+should be re-measured with the 2x gain off.
 
 |                        | CIL327, WL 1020 | ACOF10118, WL 1020 | ACOF10118, WL ~1190 |
 | ---------------------- | --------------- | ------------------ | ------------------- |
