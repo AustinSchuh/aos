@@ -188,6 +188,33 @@ pub struct Flags {
     /// proxies `wss://<robot>/video/ws` to that.  Repeat for each.
     #[arg(long = "proxy", value_parser = parse_proxy)]
     pub proxies: Vec<Proxy>,
+    /// Channels POST /api/send may send on, as name:type.
+    #[arg(long, value_delimiter = ',')]
+    pub sendable_channels: Vec<String>,
+}
+
+impl Flags {
+    /// Returns the options for `/api`, or an error if `--sendable-channels` can't be parsed.
+    pub fn api_options(&self) -> Result<api::ApiOptions, String> {
+        Ok(api::ApiOptions {
+            sendable: self
+                .sendable_channels
+                .iter()
+                .map(|text| parse_channel(text, "sendable_channels"))
+                .collect::<Result<_, _>>()?,
+        })
+    }
+}
+
+/// Parses a channel written as `name:type`.  Returns its name and type.  `flag` is the name of the
+/// flag it came from, for the error message.
+pub fn parse_channel(text: &str, flag: &str) -> Result<(String, String), String> {
+    match text.rsplit_once(':') {
+        Some((name, type_)) if !name.is_empty() && !type_.is_empty() => {
+            Ok((name.to_string(), type_.to_string()))
+        }
+        _ => Err(format!("--{flag} {text} isn't name:type")),
+    }
 }
 
 /// A websocket which robot_server proxies.
@@ -680,9 +707,10 @@ pub fn start<'a>(
     aos: EventLoopRuntime<'a>,
     config: aos_configuration_fbs::aos::Configuration<'static>,
     options: Options,
+    api_options: api::ApiOptions,
     listen: Listen,
 ) -> impl std::future::Future<Output = Never> + 'a {
-    let fetchers = api::Fetchers::new(aos, config);
+    let fetchers = api::Fetchers::new(aos, config, api_options);
     let (api_requests, api_incoming) = mpsc::unbounded_channel();
     let router = router(options, api_requests);
     async move {
@@ -705,7 +733,13 @@ pub fn start<'a>(
                         serve_http(tokio_listener(http), trust_router(https_port)),
                     );
                 }
-                Listen::Plain { http } => serve_http(tokio_listener(http), router).await,
+                Listen::Plain { http } => {
+                    serve_http(
+                        tokio_listener(http),
+                        router.layer(axum::middleware::from_fn(api::loopback_host_only)),
+                    )
+                    .await
+                }
             }
         };
         // Don't answer requests until the event loop runs.
@@ -813,6 +847,7 @@ pub unsafe extern "C" fn robot_server_add_to_simulation(
                     foxglove_ws: "ws://127.0.0.1:8765".to_string(),
                     proxies: Vec::new(),
                 },
+                api::ApiOptions::default(),
                 Listen::Plain { http },
             ))
         })
@@ -1139,6 +1174,17 @@ mod tests {
             .unwrap();
         let echoed = socket.next().await.unwrap().unwrap();
         assert_eq!(echoed.to_text().unwrap(), "hello");
+    }
+
+    #[test]
+    fn parses_channel_flags() {
+        assert_eq!(
+            parse_channel("/settings:robot.Settings", "f"),
+            Ok(("/settings".into(), "robot.Settings".into()))
+        );
+        assert!(parse_channel("/settings", "f").is_err());
+        assert!(parse_channel(":x", "f").is_err());
+        assert!(parse_channel("/x:", "f").is_err());
     }
 
     #[test]
