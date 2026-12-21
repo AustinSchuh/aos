@@ -7,9 +7,14 @@
 //! GET /api/latest?name=/constants&type=robot.Constants[&max_vector_size=100]
 //!     {"name": "/constants", "type": "robot.Constants",
 //!      "monotonic_event_time_ns": 123, "realtime_event_time_ns": 456, "message": {...}}
+//! POST /api/send?name=/settings&type=robot.Settings, with the message as JSON in the body
+//!     {"sent": true}
 //! ```
 //!
-//! axum's handlers have to be `Send`, but AOS's fetchers aren't.  So a handler can't
+//! A POST can only send on the channels listed in `--sendable-channels`, and only from the robot's
+//! own pages (see [`same_origin()`]).
+//!
+//! axum's handlers have to be `Send`, but AOS's fetchers and senders aren't.  So a handler can't
 //! use them directly.  Instead, it sends an [`ApiRequest`] to [`serve()`], which owns them, and
 //! waits for the reply.
 //!
@@ -20,13 +25,15 @@ use std::{collections::HashMap, ffi::CStr};
 use aos_configuration::{AsChannel, ChannelExt, ConfigurationExt, Node};
 use aos_configuration_fbs::aos::{Channel, Configuration, ReadMethod};
 use aos_events_event_loop_c::aos_configuration_node_name;
-use aos_events_event_loop_runtime::{EventLoopRuntime, RawFetcher};
+use aos_events_event_loop_runtime::{
+    EventLoopRuntime, RawFetcher, RawSender, SendError as AosSendError,
+};
 
 use axum::{
     extract::Query,
-    http::{header, StatusCode},
+    http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
     Router,
 };
 use serde_json::json;
@@ -75,6 +82,28 @@ pub enum LatestError {
     NotJson,
 }
 
+/// Why a message wasn't sent.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SendError {
+    /// The configuration has no such channel.
+    NoChannel,
+    /// The channel isn't in [`ApiOptions::sendable`].
+    NotSendable,
+    /// The JSON couldn't be converted to the channel's type.
+    NotAMessage,
+    /// The message is bigger than the channel's `max_size`.  Both are in bytes.
+    TooBig { size: usize, max_size: usize },
+    /// AOS failed to send it.
+    Failed(AosSendError),
+}
+
+/// What the robot's pages can send.
+#[derive(Clone, Debug, Default)]
+pub struct ApiOptions {
+    /// The name and type of each channel which `POST /api/send` can send on.
+    pub sendable: Vec<(String, String)>,
+}
+
 /// A request from a handler to [`serve()`].  The answer comes back through `reply`.
 #[derive(Debug)]
 pub enum ApiRequest {
@@ -86,6 +115,12 @@ pub enum ApiRequest {
         type_: String,
         max_vector_size: usize,
         reply: oneshot::Sender<Result<Latest, LatestError>>,
+    },
+    Send {
+        name: String,
+        type_: String,
+        json: String,
+        reply: oneshot::Sender<Result<(), SendError>>,
     },
 }
 
@@ -187,10 +222,126 @@ async fn latest(
     }
 }
 
+/// Returns whether a request could have come from one of the robot's own pages.  This is true if
+/// its Origin header names the same host as its Host header, or if there is no Origin.
+///
+/// A page on any other site can make a browser POST to the robot, with a form, or with `fetch()`
+/// and `mode: "no-cors"`.  The browser doesn't send a preflight request for those, so nothing else
+/// stops them.  Anything that changes the robot has to check this first.
+///
+/// Browsers send an Origin with every POST.  A request without one isn't from a page.  It's from
+/// something like curl, or an MCP client.
+///
+/// Another site could try to get around this with DNS rebinding, which points the site's own name
+/// at the robot's address.  Then the Origin and the Host match.  Over HTTPS the connection fails,
+/// because the robot's certificate doesn't have that name.  Plain HTTP only accepts the loopback
+/// names (see [`loopback_host_only()`]).
+pub fn same_origin(headers: &HeaderMap) -> bool {
+    let Some(origin) = headers.get(header::ORIGIN) else {
+        return true;
+    };
+    let host = headers
+        .get(header::HOST)
+        .and_then(|host| host.to_str().ok())
+        .unwrap_or("");
+    let origin = origin.to_str().unwrap_or("");
+    let origin_host = origin
+        .strip_prefix("https://")
+        .or_else(|| origin.strip_prefix("http://"))
+        .unwrap_or("");
+    !host.is_empty() && origin_host == host
+}
+
+/// Middleware which refuses requests unless their Host is one of this computer's loopback names.
+/// robot_server uses it when it serves plain HTTP, which is in a replay.
+///
+/// This blocks DNS rebinding.  Another site can point its own name at 127.0.0.1.  Its pages would
+/// then pass [`same_origin()`], and could read and control the replay.
+pub async fn loopback_host_only(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let host = request
+        .headers()
+        .get(header::HOST)
+        .and_then(|host| host.to_str().ok())
+        .unwrap_or("");
+    // Remove the port.  The host looks like [::1]:8000, 127.0.0.1:8000 or localhost:8000.
+    let name = match host.strip_prefix('[') {
+        Some(rest) => rest.split(']').next().unwrap_or(""),
+        None => host.split(':').next().unwrap_or(""),
+    };
+    if matches!(name, "localhost" | "127.0.0.1" | "::1") {
+        next.run(request).await
+    } else {
+        error(
+            StatusCode::FORBIDDEN,
+            "Only http://127.0.0.1 or http://localhost reaches this",
+        )
+    }
+}
+
+async fn send(
+    requests: mpsc::UnboundedSender<ApiRequest>,
+    headers: HeaderMap,
+    query: HashMap<String, String>,
+    json: String,
+) -> Response {
+    if !same_origin(&headers) {
+        return error(
+            StatusCode::FORBIDDEN,
+            "Only this robot's own pages may send on its channels",
+        );
+    }
+    let (Some(name), Some(type_)) = (query.get("name"), query.get("type")) else {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "Say which channel: ?name=...&type=...",
+        );
+    };
+    let (reply, answer) = oneshot::channel();
+    let request = ApiRequest::Send {
+        name: name.clone(),
+        type_: type_.clone(),
+        json,
+        reply,
+    };
+    if requests.send(request).is_err() {
+        return gone();
+    }
+    let Ok(result) = answer.await else {
+        return gone();
+    };
+    match result {
+        Ok(()) => json_response(StatusCode::OK, json!({ "sent": true }).to_string()),
+        Err(SendError::NoChannel) => error(
+            StatusCode::NOT_FOUND,
+            &format!("There's no channel {name} {type_}"),
+        ),
+        Err(SendError::NotSendable) => error(
+            StatusCode::FORBIDDEN,
+            &format!("robot_server doesn't send on {name} {type_}"),
+        ),
+        Err(SendError::NotAMessage) => error(
+            StatusCode::BAD_REQUEST,
+            &format!("That isn't a {type_}, as JSON"),
+        ),
+        Err(SendError::TooBig { size, max_size }) => error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            &format!("That's {size} bytes as a {type_}; {name} takes at most {max_size}"),
+        ),
+        Err(SendError::Failed(code)) => error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("Sending failed: AOS error {code}"),
+        ),
+    }
+}
+
 /// Returns the `/api` routes.  The handlers send their requests to `requests`, for [`serve()`] to
 /// answer.
 pub fn router(requests: mpsc::UnboundedSender<ApiRequest>) -> Router {
     let for_latest = requests.clone();
+    let for_send = requests.clone();
     Router::new()
         .route("/api/channels", get(move || channels(requests.clone())))
         .route(
@@ -198,6 +349,16 @@ pub fn router(requests: mpsc::UnboundedSender<ApiRequest>) -> Router {
             get(move |Query(query): Query<HashMap<String, String>>| {
                 latest(for_latest.clone(), query)
             }),
+        )
+        .route(
+            "/api/send",
+            post(
+                move |headers: HeaderMap,
+                      Query(query): Query<HashMap<String, String>>,
+                      body: String| {
+                    send(for_send.clone(), headers, query, body)
+                },
+            ),
         )
 }
 
@@ -236,20 +397,35 @@ fn key(channel: &Channel) -> ChannelKey {
     )
 }
 
-/// The fetchers which answer the requests.
+/// Returns the key for a channel which `get_channel()` found.  This is the same as [`key()`], for
+/// the configuration crate's own channel type.
+fn mapped_key(channel: &aos_configuration::Channel) -> ChannelKey {
+    (
+        channel.name().unwrap_or_default().to_string(),
+        channel.type_().unwrap_or_default().to_string(),
+    )
+}
+
+/// The fetchers and senders which answer the requests.
 ///
-/// AOS only allows fetchers to be created before the event loop runs.  So this creates one for
-/// every channel which can be fetched up front, instead of when it's first needed.
+/// AOS only allows fetchers and senders to be created before the event loop runs.  So this creates
+/// one for every channel up front, instead of when it's first needed.
 pub struct Fetchers {
     config: Configuration<'static>,
     node: Option<&'static Node>,
     /// One for every channel which can be fetched.
     fetchers: HashMap<ChannelKey, RawFetcher>,
+    /// One for every channel in [`ApiOptions::sendable`].
+    senders: HashMap<ChannelKey, RawSender>,
 }
 
 impl Fetchers {
-    /// Creates the fetchers on `aos`'s event loop, which must not be running yet.
-    pub fn new(aos: EventLoopRuntime, config: Configuration<'static>) -> Self {
+    /// Creates the fetchers and senders on `aos`'s event loop, which must not be running yet.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a channel in `options` isn't in the configuration.
+    pub fn new(aos: EventLoopRuntime, config: Configuration<'static>, options: ApiOptions) -> Self {
         let node = node_of(aos, config);
         let fetchers = config
             .channels()
@@ -258,11 +434,64 @@ impl Fetchers {
             .filter(|channel| not_fetchable(channel, node).is_none())
             .map(|channel| (key(&channel), aos.make_raw_fetcher(channel.as_channel())))
             .collect();
+        let senders = options
+            .sendable
+            .iter()
+            .map(|(name, type_)| {
+                let channel = config
+                    .get_channel(name, type_, "robot_server", node)
+                    .unwrap_or_else(|_| panic!("There's no channel {name} {type_} to send on"));
+                (mapped_key(channel), aos.make_raw_sender(channel))
+            })
+            .collect();
         Self {
             config,
             node,
             fetchers,
+            senders,
         }
+    }
+
+    /// Looks up a channel, after applying the configuration's maps.  Returns None if there isn't
+    /// one.
+    fn mapped(
+        &self,
+        name: &str,
+        type_: &str,
+    ) -> Option<(&'static aos_configuration::Channel, ChannelKey)> {
+        let channel = self
+            .config
+            .get_channel(name, type_, "robot_server", self.node)
+            .ok()?;
+        Some((channel, mapped_key(channel)))
+    }
+
+    /// Converts `json` to a flatbuffer, and sends it on channel `name` `type_`.
+    fn send(&mut self, name: &str, type_: &str, json: &str) -> Result<(), SendError> {
+        let (channel, wanted) = self.mapped(name, type_).ok_or(SendError::NoChannel)?;
+        if !self.senders.contains_key(&wanted) {
+            return Err(SendError::NotSendable);
+        }
+        let message = channel
+            .json_to_message(json)
+            .ok_or(SendError::NotAMessage)?;
+        // AOS crashes the process if a message is too big for its channel, so check first.
+        let max_size = self
+            .config
+            .channels()
+            .iter()
+            .flatten()
+            .find(|entry| key(entry) == wanted)
+            .map_or(0, |entry| entry.max_size().max(0) as usize);
+        if message.len() > max_size {
+            return Err(SendError::TooBig {
+                size: message.len(),
+                max_size,
+            });
+        }
+        let sender = self.senders.get_mut(&wanted).expect("Checked above");
+        // SAFETY: json_to_message() makes a message of the channel's type.
+        unsafe { sender.send_message(&message) }.map_err(SendError::Failed)
     }
 
     fn channels(&self) -> Vec<ChannelInfo> {
@@ -340,6 +569,14 @@ pub async fn serve(mut api: Fetchers, mut requests: mpsc::UnboundedReceiver<ApiR
             } => {
                 let _ = reply.send(api.latest(&name, &type_, max_vector_size));
             }
+            ApiRequest::Send {
+                name,
+                type_,
+                json,
+                reply,
+            } => {
+                let _ = reply.send(api.send(&name, &type_, &json));
+            }
         }
     }
 }
@@ -386,6 +623,20 @@ mod tests {
                             }
                             ("/empty", _) => Err(LatestError::NoMessage),
                             _ => Err(LatestError::NoChannel),
+                        });
+                    }
+                    ApiRequest::Send {
+                        name, json, reply, ..
+                    } => {
+                        let _ = reply.send(match name.as_str() {
+                            "/settings" if json.len() > 100 => Err(SendError::TooBig {
+                                size: json.len(),
+                                max_size: 100,
+                            }),
+                            "/settings" if json.starts_with('{') => Ok(()),
+                            "/settings" => Err(SendError::NotAMessage),
+                            "/constants" => Err(SendError::NotSendable),
+                            _ => Err(SendError::NoChannel),
                         });
                     }
                 }
@@ -455,6 +706,113 @@ mod tests {
             let (got, body) = get_json(uri).await;
             assert_eq!(got, status, "{uri}: {body}");
             assert!(body["error"].is_string(), "{uri}: {body}");
+        }
+    }
+
+    async fn post_json(
+        uri: &str,
+        headers: &[(&str, &str)],
+        body: &str,
+    ) -> (StatusCode, serde_json::Value) {
+        let mut request = Request::post(uri);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let response = router(fake_robot())
+            .oneshot(request.body(Body::from(body.to_string())).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&body).unwrap())
+    }
+
+    #[tokio::test]
+    async fn sends_where_it_may() {
+        let (status, body) = post_json(
+            "/api/send?name=/settings&type=robot.Settings",
+            &[],
+            r#"{"action": "UNDO"}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, json!({"sent": true}));
+        for (uri, payload, status) in [
+            (
+                "/api/send?name=/settings&type=robot.Settings",
+                "nope",
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                "/api/send?name=/settings&type=robot.Settings",
+                &format!("{{\"pad\": \"{}\"}}", "x".repeat(200)),
+                StatusCode::PAYLOAD_TOO_LARGE,
+            ),
+            (
+                "/api/send?name=/constants&type=robot.Constants",
+                "{}",
+                StatusCode::FORBIDDEN,
+            ),
+            ("/api/send?name=/nope&type=x", "{}", StatusCode::NOT_FOUND),
+            ("/api/send?name=/settings", "{}", StatusCode::BAD_REQUEST),
+        ] {
+            let (got, body) = post_json(uri, &[], payload).await;
+            assert_eq!(got, status, "{uri}: {body}");
+            assert!(body["error"].is_string(), "{uri}: {body}");
+        }
+    }
+
+    /// A page on the robot can send.  A page on another site can't, even though its browser does
+    /// send the POST.
+    #[tokio::test]
+    async fn sends_only_from_the_robots_own_pages() {
+        const URI: &str = "/api/send?name=/settings&type=robot.Settings";
+        let (status, _) = post_json(
+            URI,
+            &[("host", "orin-1.local"), ("origin", "https://orin-1.local")],
+            "{}",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        for origin in [
+            "https://example.com",
+            "http://orin-1.local.example.com",
+            "null",
+        ] {
+            let (status, body) =
+                post_json(URI, &[("host", "orin-1.local"), ("origin", origin)], "{}").await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{origin}: {body}");
+        }
+    }
+
+    /// On plain HTTP, only the loopback names reach robot_server.
+    #[tokio::test]
+    async fn plain_http_answers_only_loopback_names() {
+        let app = Router::new()
+            .route("/", get(|| async { "ok" }))
+            .layer(axum::middleware::from_fn(loopback_host_only));
+        for (host, status) in [
+            ("127.0.0.1:8000", StatusCode::OK),
+            ("localhost:8000", StatusCode::OK),
+            ("[::1]:8000", StatusCode::OK),
+            ("localhost", StatusCode::OK),
+            ("evil.example.com:8000", StatusCode::FORBIDDEN),
+            ("127.0.0.1.example.com:8000", StatusCode::FORBIDDEN),
+            ("", StatusCode::FORBIDDEN),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::get("/")
+                        .header("host", host)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), status, "{host}");
         }
     }
 

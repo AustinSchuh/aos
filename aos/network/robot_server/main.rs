@@ -5,7 +5,8 @@
 //! * The robot's web pages.  These are the same ones that `web_proxy` serves from its `--data_dir`.
 //! * `/ws`, `/foxglove`, and any paths from `--proxy`.  These are proxied to websockets on other
 //!   servers, so that browsers and the Foxglove web app can connect to them over `wss://`.
-//! * `/api`, which returns the latest messages on the robot's channels as JSON.
+//! * `/api`, which returns the latest messages on the robot's channels as JSON.  The robot's own
+//!   pages can also use it to send on the channels in `--sendable-channels`.
 //!
 //! Over plain HTTP, it serves a page that checks whether this computer trusts the certificate.
 //!
@@ -79,7 +80,14 @@ fn main() {
         tls,
         http,
     };
+    let api_options = app.api_options().unwrap_or_else(|error| panic!("{error}"));
     aos_events_tokio::run_with(ShmEventLoop::new(config), |aos| {
-        aos.spawn(robot_server::start(*aos, config.message(), options, listen))
+        aos.spawn(robot_server::start(
+            *aos,
+            config.message(),
+            options,
+            api_options,
+            listen,
+        ))
     });
 }
