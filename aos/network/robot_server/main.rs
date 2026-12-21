@@ -5,6 +5,7 @@
 //! * The robot's web pages.  These are the same ones that `web_proxy` serves from its `--data_dir`.
 //! * `/ws`, `/foxglove`, and any paths from `--proxy`.  These are proxied to websockets on other
 //!   servers, so that browsers and the Foxglove web app can connect to them over `wss://`.
+//! * `/api`, which returns the latest messages on the robot's channels as JSON.
 //!
 //! Over plain HTTP, it serves a page that checks whether this computer trusts the certificate.
 //!
@@ -15,6 +16,7 @@ use std::{net::TcpListener as StdTcpListener, path::Path};
 
 use aos_configuration::read_config_from;
 use aos_events_tokio::ShmEventLoop;
+use aos_flatbuffers::Flatbuffer;
 use aos_init::Init;
 use robot_server::Flags as App;
 
@@ -77,5 +79,6 @@ fn main() {
         tls,
         http,
     };
-    ShmEventLoop::new(config).run_with(|aos| aos.spawn(robot_server::start(options, listen)));
+    ShmEventLoop::new(config)
+        .run_with(|aos| aos.spawn(robot_server::start(*aos, config.message(), options, listen)));
 }
