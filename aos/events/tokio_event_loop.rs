@@ -2,8 +2,9 @@
 
 //! Runs an `EventLoopRuntime` application and tokio on the same thread.
 //!
-//! [`run_with()`] runs a `ShmEventLoop`.  Nothing else about it changes, but its application can also
-//! use tokio's sockets, timers and tasks, once `EventLoopRuntime::on_run()` finishes.
+//! [`run_with()`] runs a `ShmEventLoop`, and [`run()`] runs a `SimulatedEventLoopFactory`.  Nothing
+//! else about them changes, but their applications can also use tokio's sockets, timers and tasks,
+//! once `EventLoopRuntime::on_run()` finishes.
 //!
 //! A current-thread tokio runtime is the outer loop, and the event loop's `Aio` is one of its event
 //! sources.  A driver future waits for `Aio::WaitFd()` with [`AsyncFd`], and then calls
@@ -44,6 +45,7 @@
 //! ```
 
 use std::{
+    ffi::c_void,
     future::Future,
     os::fd::{AsRawFd, RawFd},
     pin::Pin,
@@ -56,11 +58,16 @@ use std::{
 
 use aos_events_event_loop_c::{
     aos_aio_poll, aos_aio_prepare_to_wait, aos_aio_should_run, aos_aio_t, aos_aio_wait_fd,
-    aos_monotonic_clock_now, aos_shm_event_loop_aio, aos_shm_event_loop_shutdown,
-    aos_shm_event_loop_startup,
+    aos_event_loop_t, aos_monotonic_clock_now, aos_shm_event_loop_aio, aos_shm_event_loop_shutdown,
+    aos_shm_event_loop_startup, aos_simulated_event_loop_factory_finish_external_run,
+    aos_simulated_event_loop_factory_is_running, aos_simulated_event_loop_factory_scheduler_aio,
+    aos_simulated_event_loop_factory_start_external_run, aos_simulated_event_loop_factory_t,
 };
-use aos_events_event_loop_runtime::{check_error, ApplicationTask, EventLoopRuntime, TaskFuture};
+use aos_events_event_loop_runtime::{
+    application_on, check_error, ApplicationTask, EventLoopRuntime, TaskFuture,
+};
 use aos_events_shm_event_loop::{Scoped, ShmEventLoop};
+use aos_events_simulated_event_loop::SimulatedEventLoopFactory;
 use tokio::{io::unix::AsyncFd, sync::Notify, task::LocalSet};
 
 /// The `Aio` that an event loop runs on.  tokio drives it.
@@ -294,6 +301,101 @@ fn build_runtime(aio: &Aio) -> (tokio::runtime::Runtime, Arc<ParkState>) {
     (runtime, park)
 }
 
+/// A simulation factory pointer that tokio's park hook can hold.  See [`AioForParkHook`].
+struct FactoryForParkHook(*mut aos_simulated_event_loop_factory_t);
+
+impl FactoryForParkHook {
+    fn is_running(&self) -> bool {
+        // SAFETY: The factory outlives the runtime whose hook this is.
+        unsafe { aos_simulated_event_loop_factory_is_running(self.0) }
+    }
+}
+
+// SAFETY: As for AioForParkHook, this is only used on the simulation's thread.
+unsafe impl Send for FactoryForParkHook {}
+// SAFETY: As above.
+unsafe impl Sync for FactoryForParkHook {}
+
+/// Builds the current-thread runtime for a simulation.  Its park hook runs the simulation.
+///
+/// Simulated time only advances when tokio has nothing to run.  That way, a task that an event
+/// wakes runs at that event's simulated time:
+///
+/// 1. tokio has no ready tasks, so it calls the park hook.
+/// 2. The hook runs one simulated event, whose callbacks run the applications it is for.  Then it
+///    wakes the driver, so that tokio doesn't park.
+/// 3. tokio runs the tasks that are ready, including any that the event woke.
+/// 4. Once tokio is idle again, it calls the hook, which runs the next event.
+fn build_simulation_runtime(
+    aio: &Aio,
+    factory: *mut aos_simulated_event_loop_factory_t,
+) -> (tokio::runtime::Runtime, Arc<ParkState>) {
+    let park = Arc::new(ParkState::new());
+    let park_hook_state = park.clone();
+    let park_hook_aio = AioForParkHook(aio.0);
+    let park_hook_factory = FactoryForParkHook(factory);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .on_thread_park(move || {
+            let aio = park_hook_aio.aio();
+            // Run one event.  Its callbacks run the applications, which may use tokio.
+            let ran = park_hook_factory.is_running() && aio.poll();
+            let wake_driver = if !park_hook_factory.is_running() {
+                // The simulation has stopped.  The driver checks for that, and returns.
+                true
+            } else {
+                match aio.prepare_to_wait() {
+                    None => true,
+                    // The driver waits for the deadline, so tell it if this one is earlier.
+                    Some(deadline_ns) => {
+                        let armed = &park_hook_state.armed_deadline_ns;
+                        deadline_ns < armed.swap(deadline_ns, Ordering::Relaxed)
+                    }
+                }
+            };
+            // There may be another event to run right away.  Waking the driver keeps tokio from
+            // parking, so it calls this hook again as soon as no task is ready.
+            if ran || wake_driver {
+                park_hook_state.rearm.notify_one();
+            }
+        })
+        .build()
+        .expect("Failed to build the tokio runtime");
+    (runtime, park)
+}
+
+/// Waits until the simulation has stopped.
+///
+/// The park hook runs the simulation, not this.  tokio only calls the hook when it is about to
+/// park, so something has to wake tokio up again.  This does that when the scheduler `Aio`'s fd
+/// becomes readable, when its deadline passes, or when the hook asks.
+async fn wait_for_simulation(
+    wait_fd: RawFd,
+    park: &ParkState,
+    factory: *mut aos_simulated_event_loop_factory_t,
+) {
+    // SAFETY: As in drive().
+    let wait_fd =
+        unsafe { AsyncFd::register_with_interest(WaitFd(wait_fd), tokio::io::Interest::READABLE) }
+            .expect("Failed to register the Aio's wait fd with tokio");
+    loop {
+        // SAFETY: The factory is live for the simulation.
+        if !unsafe { aos_simulated_event_loop_factory_is_running(factory) } {
+            return;
+        }
+        let deadline_ns = park.armed_deadline_ns.load(Ordering::Relaxed);
+        tokio::select! {
+            guard = wait_fd.readable() => {
+                guard.expect("Waiting on the Aio's wait fd failed").clear_ready();
+            }
+            _ = sleep_until_ns(deadline_ns) => {
+                park.armed_deadline_ns.store(i64::MAX, Ordering::Relaxed);
+            }
+            _ = park.rearm.notified() => {}
+        }
+    }
+}
+
 /// Sleeps until `deadline_ns` on the real monotonic clock, or forever if it is `i64::MAX`.
 async fn sleep_until_ns(deadline_ns: i64) {
     if deadline_ns == i64::MAX {
@@ -305,18 +407,82 @@ async fn sleep_until_ns(deadline_ns: i64) {
     tokio::time::sleep(Duration::from_nanos(remaining)).await;
 }
 
+/// Hands the application on `event_loop` over to tokio, if there is one.  The simulation calls this
+/// right before each event loop starts to run, including the ones it makes later.
+///
+/// # Safety
+///
+/// `event_loop` must be live, and `local` must be a [`LocalSet`].
+unsafe extern "C" fn start_application(event_loop: *mut aos_event_loop_t, local: *mut c_void) {
+    // SAFETY: As the caller promises.
+    let (application, local) =
+        unsafe { (application_on(event_loop), &*(local as *const LocalSet)) };
+    // An event loop can stop and start again during a run, and then tokio already has the task.
+    if let Some(task) = application.and_then(|state| state.hand_over(with_local_set)) {
+        local.spawn_local(task);
+    }
+}
+
+/// Runs a simulation until it runs out of events, or an exit handle stops it.  Use this instead of
+/// [`SimulatedEventLoopFactory::run()`], and its applications can also use tokio.
+///
+/// tokio drives the simulation scheduler's `Aio`, which runs the simulated events.  Simulated time
+/// only advances when no task is ready to run.
+///
+/// AOS's clock and timers use simulated time.  tokio's own timers and sockets run in real time.
+/// See `documentation/adr/0008-tokio-on-the-event-loop-thread.md`.
+///
+/// An application can only use tokio once [`EventLoopRuntime::on_run()`] finishes.  It can be made
+/// at any time that the simulation allows, such as by an `OnStartup()` handler after a reboot.
+///
+/// # Panics
+///
+/// Panics if the simulation reports an error.
+pub fn run(factory: &mut SimulatedEventLoopFactory<'_>) {
+    let factory = factory.as_raw();
+    // SAFETY: The factory is live, and owns its scheduler's Aio.
+    let aio = Aio(unsafe { aos_simulated_event_loop_factory_scheduler_aio(factory) });
+    // Do this first, before anything can submit raw requests.  See ShmEventLoop::run_with().
+    let wait_fd = aio.wait_fd();
+    let (runtime, park) = build_simulation_runtime(&aio, factory);
+    let local = LocalSet::new();
+    local.block_on(&runtime, async {
+        // This runs the applications' OnRun callbacks, which may use tokio, so do it in here.
+        // SAFETY: The factory is live.  It only calls start_application() during this block_on(),
+        // and `local` outlives that.
+        unsafe {
+            check_error(aos_simulated_event_loop_factory_start_external_run(
+                factory,
+                Some(start_application),
+                &local as *const LocalSet as *mut c_void,
+            ))
+        };
+        wait_for_simulation(wait_fd, &park, factory).await
+    });
+    // Drop the tasks before the runtime, because they may hold tokio objects.
+    drop(local);
+    // SAFETY: The factory is live, and its external run has stopped.
+    unsafe {
+        check_error(aos_simulated_event_loop_factory_finish_external_run(
+            factory,
+        ))
+    };
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use aos_configuration_fbs::aos::Configuration as RustConfiguration;
     use aos_flatbuffers::Flatbuffer;
-    use std::{borrow::Borrow, cell::RefCell, future::Future, path::Path, rc::Rc};
+    use std::{borrow::Borrow, cell::RefCell, future::Future, path::Path, rc::Rc, time::Duration};
 
     use aos_configuration::read_config_from;
     use aos_events_event_loop_runtime::{ExitHandle, Sender, ThreadSafeExitHandle, Watcher};
     use aos_events_event_loop_runtime_test_lib::empty_shared_memory;
     use aos_testing_path::artifact_path;
     use futures::never::Never;
+    use ping_lib::PingTask;
+    use ping_rust_fbs::aos::examples as ping;
     use pong_rust_fbs::aos::examples as pong;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -331,6 +497,77 @@ mod tests {
             "aos/testing/ping_pong/pingpong_config.json",
         )))
         .unwrap()
+    }
+
+    type Log = Rc<RefCell<Vec<(&'static str, i32, i64)>>>;
+
+    /// An application that records every ping and pong, and when it got them.  It doesn't use tokio.
+    async fn record(runtime: EventLoopRuntime<'_>, log: Log, exit: ExitHandle) -> Never {
+        let mut pings: Watcher<ping::Ping> = runtime.make_watcher("/test").unwrap();
+        let mut pongs: Watcher<pong::Pong> = runtime.make_watcher("/test").unwrap();
+        let mut timer = runtime.add_timer();
+        timer.setup(
+            runtime.monotonic_now() + Duration::from_millis(10_005),
+            None,
+        );
+        runtime.on_run().borrow().await;
+        let start: i64 = runtime.monotonic_now().into();
+        let now = || i64::from(runtime.monotonic_now()) - start;
+        let pings = async {
+            loop {
+                let value = pings.next().await.message().unwrap().value();
+                log.borrow_mut().push(("ping", value, now()));
+            }
+        };
+        let pongs = async {
+            loop {
+                let value = pongs.next().await.message().unwrap().value();
+                log.borrow_mut().push(("pong", value, now()));
+            }
+        };
+        tokio::select! {
+            biased;
+            // tokio::join! rotates which one it polls first, which would change the order here.
+            _ = async { futures::join!(pings, pongs) } => unreachable!(),
+            _ = timer.tick() => exit.exit().await,
+        }
+    }
+
+    /// ping_lib and pong_lib don't know about tokio.  They have to give exactly the same results
+    /// with it, at the same simulated times.
+    #[test]
+    fn simulation_matches_without_tokio() {
+        let config = config();
+        let events = |on_tokio: bool| {
+            let log = Log::default();
+            let mut factory = SimulatedEventLoopFactory::new(&config);
+            let ping_app = |runtime: EventLoopRuntime| {
+                let ping = PingTask::new();
+                runtime.spawn(async move { ping.tasks(runtime, 10000).await });
+            };
+            let pong_app = |runtime: EventLoopRuntime| {
+                runtime.spawn(async move { pong_lib::pong(runtime).await });
+            };
+            let exit = factory.make_exit_handle();
+            let seen = log.clone();
+            let record_app = move |runtime: EventLoopRuntime| {
+                runtime.spawn(async move { record(runtime, seen, exit).await });
+            };
+            let _ping = factory.make_runtime("ping", "", ping_app);
+            let _pong = factory.make_runtime("pong", "", pong_app);
+            let _record = factory.make_runtime("record", "", record_app);
+            // This is all that has to change.
+            if on_tokio {
+                run(&mut factory);
+            } else {
+                factory.run();
+            }
+            log.take()
+        };
+        let without = events(false);
+        let with = events(true);
+        assert!(without.len() > 2000);
+        assert_eq!(without, with);
     }
 
     /// Runs `application` until something is sent to `stop`.
@@ -385,6 +622,160 @@ mod tests {
         write.unwrap();
         *got.borrow_mut() = Some(value);
         exit.exit().await
+    }
+
+    /// Each event at the same time gets its own callback, and the application runs in each one.
+    #[test]
+    fn simultaneous_events_match_without_tokio() {
+        let config = config();
+        let events = |on_tokio: bool| {
+            let log = Rc::new(RefCell::new(Vec::new()));
+            let mut factory = SimulatedEventLoopFactory::new(&config);
+            let exit = factory.make_exit_handle();
+            let seen = log.clone();
+            let _app = factory.make_runtime("app", "", move |runtime| {
+                let mut first = runtime.add_timer();
+                let mut second = runtime.add_timer();
+                let mut done = runtime.add_timer();
+                let start = runtime.monotonic_now();
+                let period = Some(Duration::from_millis(1));
+                first.setup(start + Duration::from_millis(1), period);
+                second.setup(start + Duration::from_millis(1), period);
+                done.setup(start + Duration::from_millis(100), None);
+                runtime.spawn(async move {
+                    loop {
+                        // If both timers were ready, this would always pick `second`.
+                        tokio::select! {
+                            biased;
+                            _ = done.tick() => exit.exit().await,
+                            _ = second.tick() => seen.borrow_mut().push("second"),
+                            _ = first.tick() => seen.borrow_mut().push("first"),
+                        }
+                    }
+                });
+            });
+            if on_tokio {
+                run(&mut factory);
+            } else {
+                factory.run();
+            }
+            log.take()
+        };
+        let without = events(false);
+        assert!(without.len() > 100);
+        assert_eq!(&without[..2], ["first", "second"]);
+        assert_eq!(without, events(true));
+    }
+
+    /// Messages can arrive while a task waits for tokio.  It still gets all of them, in order.
+    #[test]
+    fn messages_while_waiting_for_tokio() {
+        let config = config();
+        let mut factory = SimulatedEventLoopFactory::new(&config);
+        let exit = factory.make_exit_handle();
+        let got = Rc::new(RefCell::new(Vec::<(&str, i32)>::new()));
+        let result = got.clone();
+        let _pinger = factory.make_runtime("pinger", "", |runtime| {
+            let mut pings: Sender<ping::Ping> = runtime.make_sender("/test").unwrap();
+            let mut pongs: Sender<pong::Pong> = runtime.make_sender("/test").unwrap();
+            let mut timer = runtime.add_interval(Duration::from_millis(10));
+            runtime.spawn(async move {
+                for value in 0..5 {
+                    timer.tick().await;
+                    let mut builder = pings.make_builder();
+                    let mut message = ping::PingBuilder::new(builder.fbb());
+                    message.add_value(value);
+                    let message = message.finish();
+                    builder.send(message).unwrap();
+                    let mut builder = pongs.make_builder();
+                    let mut message = pong::PongBuilder::new(builder.fbb());
+                    message.add_value(value);
+                    let message = message.finish();
+                    builder.send(message).unwrap();
+                }
+                // Keep simulated time moving.
+                loop {
+                    timer.tick().await;
+                }
+            });
+        });
+        let _slow = factory.make_runtime("slow", "", move |runtime| {
+            let mut pings: Watcher<ping::Ping> = runtime.make_watcher("/test").unwrap();
+            let mut pongs: Watcher<pong::Pong> = runtime.make_watcher("/test").unwrap();
+            runtime.spawn(async move {
+                runtime.on_run().borrow().await;
+                while RefCell::borrow(&got).len() < 10 {
+                    // This picks a random one if both are ready.
+                    let value = tokio::select! {
+                        ping = pings.next() => ("ping", ping.message().unwrap().value()),
+                        pong = pongs.next() => ("pong", pong.message().unwrap().value()),
+                    };
+                    // AOS callbacks don't run in a tokio task.  The task isn't busy yet for the first
+                    // message, so it gets that one inside of the callback.
+                    let first = RefCell::borrow(&got).is_empty();
+                    assert!(!first || tokio::task::try_id().is_none());
+                    got.borrow_mut().push(value);
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                    assert!(tokio::task::try_id().is_some());
+                }
+                exit.exit().await
+            });
+        });
+        run(&mut factory);
+        let expected: Vec<_> = (0..5).flat_map(|i| [("ping", i), ("pong", i)]).collect();
+        assert_eq!(result.take(), expected);
+    }
+
+    #[test]
+    fn sockets_in_a_simulation() {
+        let config = config();
+        let mut factory = SimulatedEventLoopFactory::new(&config);
+        let exit = factory.make_exit_handle();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let got = Rc::new(RefCell::new(None));
+        let result = got.clone();
+        let _from = factory.make_runtime("from", "", move |runtime| {
+            runtime.spawn(async move { from_socket(runtime, tx).await });
+        });
+        let _to = factory.make_runtime("to", "", move |runtime| {
+            runtime.spawn(async move { to_socket(runtime, rx, got, exit).await });
+        });
+        run(&mut factory);
+        assert_eq!(result.take(), Some(971));
+    }
+
+    /// tokio's sockets still work while there is always another simulated event to run.
+    #[test]
+    fn sockets_in_a_busy_simulation() {
+        let config = config();
+        let mut factory = SimulatedEventLoopFactory::new(&config);
+        let exit = factory.make_exit_handle();
+        // This doesn't use tokio, and never stops.
+        let _busy = factory.make_runtime("busy", "", |runtime| {
+            let mut timer = runtime.add_timer();
+            let period = Duration::from_millis(1);
+            timer.setup(runtime.monotonic_now() + period, Some(period));
+            runtime.spawn(async move {
+                loop {
+                    timer.tick().await;
+                }
+            });
+        });
+        let _socket = factory.make_runtime("socket", "", move |runtime| {
+            runtime.spawn(async move {
+                runtime.on_run().borrow().await;
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let address = listener.local_addr().unwrap();
+                let client = std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(50));
+                    std::net::TcpStream::connect(address).unwrap()
+                });
+                listener.accept().await.unwrap();
+                client.join().unwrap();
+                exit.exit().await
+            });
+        });
+        run(&mut factory);
     }
 
     /// Runs `application` on a `ShmEventLoop` with tokio, until it returns.
@@ -504,5 +895,28 @@ mod event_loop_runtime_tests {
         }
 
         event_loop_runtime_tests!(TokioShm);
+    }
+
+    mod simulated {
+        use super::*;
+
+        struct TokioSimulated;
+
+        impl Backend for TokioSimulated {
+            fn run(config: &Config, setups: Vec<Setup>) {
+                let mut factory = SimulatedEventLoopFactory::new(config);
+                let mut runtimes = Vec::new();
+                for (i, setup) in setups.into_iter().enumerate() {
+                    let exit = factory.make_exit_handle();
+                    runtimes.push(
+                        factory
+                            .make_runtime(&format!("app{i}"), "", |runtime| setup(runtime, exit)),
+                    );
+                }
+                run(&mut factory);
+            }
+        }
+
+        event_loop_runtime_tests!(TokioSimulated);
     }
 }

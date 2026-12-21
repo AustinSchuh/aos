@@ -57,6 +57,12 @@ impl<'config> SimulatedEventLoopFactory<'config> {
         }
     }
 
+    /// Returns the underlying C++ factory, for code that drives the simulation itself, like
+    /// `aos_events_tokio`.
+    pub fn as_raw(&mut self) -> *mut aos_simulated_event_loop_factory_t {
+        self.factory
+    }
+
     /// Creates a Rust-owned EventLoop on the node named `node_name`, or on the only node if
     /// `node_name` is `""`.
     ///

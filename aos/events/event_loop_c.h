@@ -92,6 +92,8 @@ typedef void (*aos_no_arg_watcher_callback_t)(const aos_context_t *context,
 typedef void (*aos_timer_callback_t)(void *user_data);
 typedef void (*aos_on_run_callback_t)(void *user_data);
 typedef void (*aos_on_startup_callback_t)(void *user_data);
+typedef void (*aos_before_run_callback_t)(aos_event_loop_t *event_loop,
+                                          void *user_data);
 typedef void (*aos_shm_event_loop_fd_callback_t)(void *user_data,
                                                  uint32_t events);
 
@@ -354,6 +356,23 @@ aos_error_t *aos_simulated_event_loop_factory_non_fatal_run_for(
 aos_error_t *aos_simulated_event_loop_factory_non_fatal_run(
     aos_simulated_event_loop_factory_t *self);
 aos_exit_handle_t *aos_simulated_event_loop_factory_make_exit_handle(
+    aos_simulated_event_loop_factory_t *self);
+// Functions for driving a simulation from another event loop.  See
+// SimulatedEventLoopFactory::StartExternalRun().
+//
+// Drive the returned Aio with the aos_aio_* functions while
+// aos_simulated_event_loop_factory_is_running() returns true.
+aos_aio_t *aos_simulated_event_loop_factory_scheduler_aio(
+    aos_simulated_event_loop_factory_t *self);
+// These return nullptr to indicate Ok().
+//
+// before_run can be called until finish_external_run() returns.
+aos_error_t *aos_simulated_event_loop_factory_start_external_run(
+    aos_simulated_event_loop_factory_t *self,
+    aos_before_run_callback_t before_run, void *user_data);
+aos_error_t *aos_simulated_event_loop_factory_finish_external_run(
+    aos_simulated_event_loop_factory_t *self);
+bool aos_simulated_event_loop_factory_is_running(
     aos_simulated_event_loop_factory_t *self);
 
 aos_node_event_loop_factory_t *

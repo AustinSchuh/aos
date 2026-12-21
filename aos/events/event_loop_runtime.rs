@@ -55,7 +55,7 @@ use std::{
     rc::{Rc, Weak},
     sync::{
         atomic::{AtomicUsize, Ordering},
-        Arc,
+        Arc, Mutex,
     },
     task::{Poll, Waker},
     time::Duration,
@@ -450,6 +450,35 @@ impl Drop for ApplicationTask {
     }
 }
 
+/// Every application that an [`EventLoopRuntimeHolder`] owns, in the order they were made.
+///
+/// This is how a simulation's run finds the application on each event loop, because C++ only knows
+/// about the event loops.
+static APPLICATIONS: Mutex<Vec<ListedApplication>> = Mutex::new(Vec::new());
+
+struct ListedApplication {
+    event_loop: *mut aos_event_loop_t,
+    state: Weak<ExecutorState>,
+}
+
+// SAFETY: Only the application's own thread adds, uses or removes `state`.  Other threads only
+// compare `event_loop`.
+unsafe impl Send for ListedApplication {}
+
+/// Returns the application on `event_loop`, if there is one.  This is for backends.
+///
+/// # Safety
+///
+/// `event_loop` must be live, and on this thread.
+pub unsafe fn application_on(event_loop: *mut aos_event_loop_t) -> Option<Rc<ExecutorState>> {
+    APPLICATIONS
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|application| application.event_loop == event_loop)
+        .and_then(|application| application.state.upgrade())
+}
+
 /// Polls the task, aborting instead of unwinding if it panics.
 ///
 /// The callbacks C++ invokes are all `extern "C"`, which already aborts on an escaping panic
@@ -574,6 +603,10 @@ impl<T: EventLoopHolder> EventLoopRuntimeHolder<T> {
         // get dropped after the runtime (see
         // https://doc.rust-lang.org/reference/destructors.html).
         unsafe { EventLoopRuntime::with(event_loop_ptr, &state, fun) };
+        APPLICATIONS.lock().unwrap().push(ListedApplication {
+            event_loop: event_loop_ptr,
+            state: Rc::downgrade(&state),
+        });
         Self {
             runtime: Some(state),
             _event_loop: event_loop,
@@ -583,6 +616,11 @@ impl<T: EventLoopHolder> EventLoopRuntimeHolder<T> {
 
 impl<T: EventLoopHolder> Drop for EventLoopRuntimeHolder<T> {
     fn drop(&mut self) {
+        let event_loop = self._event_loop.as_raw() as *mut aos_event_loop_t;
+        APPLICATIONS
+            .lock()
+            .unwrap()
+            .retain(|application| application.event_loop != event_loop);
         self.runtime.take();
     }
 }
