@@ -4,6 +4,8 @@
 //! See `documentation/adr/0007-robot-web-server-tls-mcp-logs.md` for the design.  ADR 0008
 //! describes how tokio runs on the AOS event loop's thread.
 
+pub mod api;
+
 use std::{
     ffi::CString,
     fs, io,
@@ -13,6 +15,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use aos_events_event_loop_runtime::EventLoopRuntime;
 use axum::{
     extract::ws::{self, WebSocket, WebSocketUpgrade},
     response::{Html, IntoResponse, Response},
@@ -30,7 +33,7 @@ use rustls::{
     ServerConfig,
 };
 use rustls_pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
-use tokio::{net::TcpListener, task::JoinSet};
+use tokio::{net::TcpListener, sync::mpsc, task::JoinSet};
 use tokio_rustls::TlsAcceptor;
 use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest};
 use tower_http::services::ServeDir;
@@ -227,13 +230,15 @@ pub struct Options {
     pub proxies: Vec<Proxy>,
 }
 
-/// Returns the routes for HTTPS.  That is the web pages, the websocket proxies, and `/healthz`,
-/// which the certificate page probes.
-pub fn router(options: Options) -> Router {
+/// Returns the routes for everything except the certificate page.  This includes the web pages, the
+/// websocket proxies, and `/api`.  The requests for messages are sent to `api`, for
+/// [`api::serve()`] to answer.
+pub fn router(options: Options, api: mpsc::UnboundedSender<api::ApiRequest>) -> Router {
     let web_proxy_ws = options.web_proxy_ws.clone();
     let foxglove_ws = options.foxglove_ws.clone();
     let mut router = Router::new()
         .route("/healthz", get(|| async { "ok" }))
+        .merge(api::router(api))
         .route(
             "/ws",
             get(move |upgrade: WebSocketUpgrade| {
@@ -671,14 +676,23 @@ pub enum Listen {
     },
 }
 
-/// Sets up robot_server, and returns a future which serves until the process ends.  Run the future
-/// on the event loop's thread.
-pub fn start(
+/// Sets up robot_server on `aos`'s event loop, and returns a future which serves until the process
+/// ends.
+///
+/// Call this before the event loop runs, because it creates the fetchers for `/api`.  Run the
+/// future on the event loop's thread.
+pub fn start<'a>(
+    aos: EventLoopRuntime<'a>,
+    config: aos_configuration_fbs::aos::Configuration<'static>,
     options: Options,
     listen: Listen,
-) -> impl std::future::Future<Output = Never> + 'static {
-    let router = router(options);
+) -> impl std::future::Future<Output = Never> + 'a {
+    let fetchers = api::Fetchers::new(aos, config);
+    let (api_requests, api_incoming) = mpsc::unbounded_channel();
+    let router = router(options, api_requests);
     async move {
+        // tokio can't be used before this.
+        (&aos.on_run()).await;
         let tokio_listener = |listener: std::net::TcpListener| {
             listener
                 .set_nonblocking(true)
@@ -700,7 +714,8 @@ pub fn start(
                 }
             }
         };
-        serve.await;
+        // Don't answer requests until the event loop runs.
+        futures::join!(api::serve(fetchers, api_incoming), serve);
         futures::future::pending().await
     }
 }
@@ -758,7 +773,7 @@ mod tests {
         tokio::spawn(serve_https(
             listener,
             tls_config(tls_dir).unwrap(),
-            router(options),
+            router(options, mpsc::unbounded_channel().0),
         ));
         address
     }
