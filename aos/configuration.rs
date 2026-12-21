@@ -15,9 +15,9 @@ use aos_events_event_loop_c::{
     aos_configuration_buffer_destroy, aos_configuration_buffer_get_data,
     aos_configuration_buffer_get_size, aos_configuration_buffer_maybe_read_from_file,
     aos_configuration_channel_has_name, aos_configuration_channel_has_type,
-    aos_configuration_channel_json_to_message, aos_configuration_channel_message_to_json,
-    aos_configuration_channel_name, aos_configuration_channel_type, aos_configuration_get_channel,
-    aos_configuration_get_node,
+    aos_configuration_channel_is_readable_on_node, aos_configuration_channel_json_to_message,
+    aos_configuration_channel_message_to_json, aos_configuration_channel_name,
+    aos_configuration_channel_type, aos_configuration_get_channel, aos_configuration_get_node,
 };
 use aos_flatbuffers::{transmute_table_to, NonSizePrefixedFlatbuffer};
 
@@ -159,6 +159,18 @@ pub trait ChannelExt<'a>: AsChannel<'a> {
             } else {
                 None
             }
+        }
+    }
+
+    /// Returns whether `node` can read this channel.  Pass `None` for a configuration without
+    /// nodes, where every channel is readable.
+    fn is_readable_on_node(self, node: Option<&Node>) -> bool {
+        match node {
+            None => true,
+            // SAFETY: Both pointers are valid for the call, and the C function doesn't keep them.
+            Some(node) => unsafe {
+                aos_configuration_channel_is_readable_on_node(self.as_channel(), node)
+            },
         }
     }
 
