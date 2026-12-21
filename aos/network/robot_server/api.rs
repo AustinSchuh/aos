@@ -12,7 +12,8 @@
 //! ```
 //!
 //! A POST can only send on the channels listed in `--sendable-channels`, and only from the robot's
-//! own pages (see [`same_origin()`]).
+//! own pages (see [`same_origin()`]).  A program built on this server can add more channels.  It
+//! can also act before and after each message is sent, with a [`SendHook`].
 //!
 //! axum's handlers have to be `Send`, but AOS's fetchers and senders aren't.  So a handler can't
 //! use them directly.  Instead, it sends an [`ApiRequest`] to [`serve()`], which owns them, and
@@ -20,13 +21,16 @@
 //!
 //! Channels with large messages, like images, can't be fetched.  They would be too big as JSON.
 
-use std::{collections::HashMap, ffi::CStr};
+use std::{
+    cell::RefCell, collections::HashMap, ffi::CStr, future::Future, pin::Pin, rc::Rc,
+    time::Duration,
+};
 
 use aos_configuration::{AsChannel, ChannelExt, ConfigurationExt, Node};
 use aos_configuration_fbs::aos::{Channel, Configuration, ReadMethod};
 use aos_events_event_loop_c::aos_configuration_node_name;
 use aos_events_event_loop_runtime::{
-    EventLoopRuntime, RawFetcher, RawSender, SendError as AosSendError,
+    EventLoopRuntime, RawFetcher, RawSender, SendError as AosSendError, Timer,
 };
 
 use axum::{
@@ -36,6 +40,9 @@ use axum::{
     routing::{get, post},
     Router,
 };
+
+use futures::{stream::FuturesUnordered, StreamExt};
+
 use serde_json::json;
 use tokio::sync::{mpsc, oneshot};
 
@@ -93,15 +100,45 @@ pub enum SendError {
     NotAMessage,
     /// The message is bigger than the channel's `max_size`.  Both are in bytes.
     TooBig { size: usize, max_size: usize },
+    /// The [`SendHook`] refused it.  This holds the reason.
+    Refused(String),
     /// AOS failed to send it.
     Failed(AosSendError),
 }
 
+/// A channel's name and type, after the configuration's maps are applied.
+pub type ChannelKey = (String, String);
+
+/// A future which a message waits for before it is sent.  If it returns an error, the message isn't
+/// sent.  The error is the reason.
+pub type Ready<'a> = Pin<Box<dyn Future<Output = Result<(), String>> + 'a>>;
+
+/// Lets a program built on this server act on the messages which the robot's pages send.  For
+/// example, it can start another application, and hold the message until that application is ready.
+///
+/// The methods are called on the event loop's thread.  They are only called for the channels in
+/// [`ApiOptions::sendable`].
+///
+/// `'a` is the event loop's lifetime.
+pub trait SendHook<'a> {
+    /// Called once, when the server starts.  The event loop is running by then.
+    fn started(&self) {}
+    /// Called before `json` is sent on `channel`.  Returns a future to wait for first, or None to
+    /// send it right away.  Other messages can be sent during the wait.
+    fn before_send(&self, _channel: &ChannelKey, _json: &str) -> Option<Ready<'a>> {
+        None
+    }
+    /// Called after `json` was sent on `channel`.  This is also called if sending failed, but not
+    /// if [`SendHook::before_send()`] refused the message.
+    fn after_send(&self, _channel: &ChannelKey, _json: &str) {}
+}
+
 /// What the robot's pages can send.
-#[derive(Clone, Debug, Default)]
-pub struct ApiOptions {
-    /// The name and type of each channel which `POST /api/send` can send on.
-    pub sendable: Vec<(String, String)>,
+#[derive(Default)]
+pub struct ApiOptions<'a> {
+    /// The channels which `POST /api/send` can send on.
+    pub sendable: Vec<ChannelKey>,
+    pub hook: Option<Rc<dyn SendHook<'a> + 'a>>,
 }
 
 /// A request from a handler to [`serve()`].  The answer comes back through `reply`.
@@ -326,6 +363,7 @@ async fn send(
             StatusCode::BAD_REQUEST,
             &format!("That isn't a {type_}, as JSON"),
         ),
+        Err(SendError::Refused(why)) => error(StatusCode::GATEWAY_TIMEOUT, &why),
         Err(SendError::TooBig { size, max_size }) => error(
             StatusCode::PAYLOAD_TOO_LARGE,
             &format!("That's {size} bytes as a {type_}; {name} takes at most {max_size}"),
@@ -362,9 +400,20 @@ pub fn router(requests: mpsc::UnboundedSender<ApiRequest>) -> Router {
         )
 }
 
+/// Returns the event loop's monotonic time, in nanoseconds.
+pub fn now_ns(aos: EventLoopRuntime) -> i64 {
+    aos.monotonic_now().into()
+}
+
+/// Waits for `duration` on the event loop's monotonic clock.
+pub async fn sleep(aos: EventLoopRuntime<'_>, timer: &mut Timer, duration: Duration) {
+    timer.setup(aos.monotonic_now() + duration, None);
+    timer.tick().await;
+}
+
 /// Returns `aos`'s node, looked up by name in `config`.  `config` can be a copy of the event loop's
 /// configuration, so the event loop's own node pointer can't be used with it.
-fn node_of(aos: EventLoopRuntime, config: Configuration<'static>) -> Option<&'static Node> {
+pub fn node_of(aos: EventLoopRuntime, config: Configuration<'static>) -> Option<&'static Node> {
     let node = aos.node()?;
     // SAFETY: Nodes always have names, and the event loop's node outlives this call.
     let name = unsafe { CStr::from_ptr(aos_configuration_node_name(node)) };
@@ -387,9 +436,6 @@ fn not_fetchable(channel: &Channel, node: Option<&Node>) -> Option<String> {
     }
 }
 
-/// A channel's name and type, after the configuration's maps are applied.
-type ChannelKey = (String, String);
-
 fn key(channel: &Channel) -> ChannelKey {
     (
         channel.name().unwrap_or_default().to_string(),
@@ -410,22 +456,28 @@ fn mapped_key(channel: &aos_configuration::Channel) -> ChannelKey {
 ///
 /// AOS only allows fetchers and senders to be created before the event loop runs.  So this creates
 /// one for every channel up front, instead of when it's first needed.
-pub struct Fetchers {
+pub struct Fetchers<'a> {
     config: Configuration<'static>,
     node: Option<&'static Node>,
     /// One for every channel which can be fetched.
     fetchers: HashMap<ChannelKey, RawFetcher>,
     /// One for every channel in [`ApiOptions::sendable`].
     senders: HashMap<ChannelKey, RawSender>,
+    hook: Option<Rc<dyn SendHook<'a> + 'a>>,
+    aos: EventLoopRuntime<'a>,
 }
 
-impl Fetchers {
+impl<'a> Fetchers<'a> {
     /// Creates the fetchers and senders on `aos`'s event loop, which must not be running yet.
     ///
     /// # Panics
     ///
     /// Panics if a channel in `options` isn't in the configuration.
-    pub fn new(aos: EventLoopRuntime, config: Configuration<'static>, options: ApiOptions) -> Self {
+    pub fn new(
+        aos: EventLoopRuntime<'a>,
+        config: Configuration<'static>,
+        options: ApiOptions<'a>,
+    ) -> Self {
         let node = node_of(aos, config);
         let fetchers = config
             .channels()
@@ -449,6 +501,8 @@ impl Fetchers {
             node,
             fetchers,
             senders,
+            hook: options.hook,
+            aos,
         }
     }
 
@@ -553,13 +607,73 @@ impl Fetchers {
     }
 }
 
-/// Answers `requests` using `api`, until every sender of requests is gone.  Run this on the event
-/// loop's thread.
-pub async fn serve(mut api: Fetchers, mut requests: mpsc::UnboundedReceiver<ApiRequest>) {
-    while let Some(request) = requests.recv().await {
+/// Sends `json` on channel `name` `type_`, and calls `hook` before and after.  The result goes to
+/// `reply`.
+///
+/// The hook isn't called if the channel isn't sendable.  If the hook wants the message to wait,
+/// this returns a future which waits and then sends it.
+fn send_with_hook<'a>(
+    api: &Rc<RefCell<Fetchers<'a>>>,
+    hook: &Option<Rc<dyn SendHook<'a> + 'a>>,
+    name: String,
+    type_: String,
+    json: String,
+    reply: oneshot::Sender<Result<(), SendError>>,
+) -> Option<impl Future<Output = ()> + 'a> {
+    let hooked = hook.clone().and_then(|hook| {
+        let api = api.borrow();
+        let (_, key) = api.mapped(&name, &type_)?;
+        api.senders.contains_key(&key).then_some((hook, key))
+    });
+    let Some((hook, key)) = hooked else {
+        let _ = reply.send(api.borrow_mut().send(&name, &type_, &json));
+        return None;
+    };
+    let ready = hook.before_send(&key, &json);
+    let api = api.clone();
+    let send = move || {
+        let result = api.borrow_mut().send(&name, &type_, &json);
+        hook.after_send(&key, &json);
+        result
+    };
+    match ready {
+        None => {
+            let _ = reply.send(send());
+            None
+        }
+        Some(ready) => Some(async move {
+            let result = match ready.await {
+                Ok(()) => send(),
+                Err(why) => Err(SendError::Refused(why)),
+            };
+            let _ = reply.send(result);
+        }),
+    }
+}
+
+/// Answers `requests` using `api`, until every sender of requests is gone.  This is part of the
+/// event loop's task.
+pub async fn serve(api: Fetchers<'_>, mut requests: mpsc::UnboundedReceiver<ApiRequest>) {
+    let on_run = api.aos.on_run();
+    let api = Rc::new(RefCell::new(api));
+    (&on_run).await;
+    let hook = api.borrow().hook.clone();
+    if let Some(hook) = &hook {
+        hook.started();
+    }
+    // The messages which the hook is holding.
+    let mut held = FuturesUnordered::new();
+    loop {
+        let request = tokio::select! {
+            // Without this, the order would be random, and a simulation wouldn't be repeatable.
+            biased;
+            Some(()) = held.next() => continue,
+            Some(request) = requests.recv() => request,
+            else => return,
+        };
         match request {
             ApiRequest::Channels { reply } => {
-                let _ = reply.send(api.channels());
+                let _ = reply.send(api.borrow().channels());
             }
             ApiRequest::Latest {
                 name,
@@ -567,16 +681,14 @@ pub async fn serve(mut api: Fetchers, mut requests: mpsc::UnboundedReceiver<ApiR
                 max_vector_size,
                 reply,
             } => {
-                let _ = reply.send(api.latest(&name, &type_, max_vector_size));
+                let _ = reply.send(api.borrow_mut().latest(&name, &type_, max_vector_size));
             }
             ApiRequest::Send {
                 name,
                 type_,
                 json,
                 reply,
-            } => {
-                let _ = reply.send(api.send(&name, &type_, &json));
-            }
+            } => held.extend(send_with_hook(&api, &hook, name, type_, json, reply)),
         }
     }
 }
@@ -825,5 +937,134 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    /// Logs each call.  A ping with a value of 111 has to wait 100 ms, and one with 222 is refused.
+    struct TestHook<'a> {
+        log: Rc<RefCell<Vec<String>>>,
+        timer: Rc<tokio::sync::Mutex<Timer>>,
+        aos: EventLoopRuntime<'a>,
+    }
+
+    impl<'a> SendHook<'a> for TestHook<'a> {
+        fn started(&self) {
+            self.log.borrow_mut().push("started".into());
+        }
+        fn before_send(&self, channel: &ChannelKey, json: &str) -> Option<Ready<'a>> {
+            assert_eq!(channel.1, "aos.examples.Ping");
+            self.log.borrow_mut().push(format!("before {json}"));
+            if json.contains("111") {
+                let (timer, aos) = (self.timer.clone(), self.aos);
+                Some(Box::pin(async move {
+                    sleep(aos, &mut *timer.lock().await, Duration::from_millis(100)).await;
+                    Ok(())
+                }))
+            } else if json.contains("222") {
+                Some(Box::pin(async { Err("Not today".to_string()) }))
+            } else {
+                None
+            }
+        }
+        fn after_send(&self, _channel: &ChannelKey, json: &str) {
+            self.log.borrow_mut().push(format!("after {json}"));
+        }
+    }
+
+    /// The hook is called before and after each message.  A message which has to wait is sent after
+    /// the wait, and doesn't hold up the others.  A refused message isn't sent.
+    #[test]
+    fn hook_acts_around_sends() {
+        use aos_events_simulated_event_loop::SimulatedEventLoopFactory;
+        use aos_events_tokio::Simulation;
+        use aos_flatbuffers::Flatbuffer;
+
+        aos_test_init::test_init();
+        let config: &'static _ = Box::leak(Box::new(
+            aos_configuration::read_config_from(&aos_testing_path::artifact_path(
+                std::path::Path::new(
+                    "aos/testing/ping_pong/multinode_pingpong_test_combined_config.json",
+                ),
+            ))
+            .unwrap(),
+        ));
+        let mut factory = SimulatedEventLoopFactory::new(config);
+        let ping = || ("/test".to_string(), "aos.examples.Ping".to_string());
+        let log = Rc::new(RefCell::new(Vec::new()));
+
+        let mut simulation = Simulation::new(&mut factory);
+        let exit = simulation.make_exit_handle();
+        let hook_log = log.clone();
+        let _server = simulation.make_runtime("robot_server", "pi1", |aos| {
+            let hook = TestHook {
+                log: hook_log,
+                timer: Rc::new(tokio::sync::Mutex::new(aos.add_timer())),
+                aos,
+            };
+            let options = ApiOptions {
+                sendable: vec![ping()],
+                hook: Some(Rc::new(hook)),
+            };
+            let fetchers = Fetchers::new(aos, config.message(), options);
+            let (requests, incoming) = mpsc::unbounded_channel();
+            let test = async move {
+                let send = |(name, type_): ChannelKey, json: &str| {
+                    let (reply, answer) = oneshot::channel();
+                    let json = json.to_string();
+                    requests
+                        .send(ApiRequest::Send {
+                            name,
+                            type_,
+                            json,
+                            reply,
+                        })
+                        .unwrap();
+                    async { answer.await.unwrap() }
+                };
+                let latest = || {
+                    let (reply, answer) = oneshot::channel();
+                    let (name, type_) = ping();
+                    requests
+                        .send(ApiRequest::Latest {
+                            name,
+                            type_,
+                            max_vector_size: 10,
+                            reply,
+                        })
+                        .unwrap();
+                    async { answer.await.unwrap().map(|latest| latest.json) }
+                };
+
+                let waits = send(ping(), r#"{"value": 111}"#);
+                assert_eq!(latest().await, Err(LatestError::NoMessage));
+                assert_eq!(send(ping(), r#"{"value": 333}"#).await, Ok(()));
+                assert!(latest().await.unwrap().contains("333"));
+                assert_eq!(waits.await, Ok(()));
+                assert!(latest().await.unwrap().contains("111"));
+
+                assert_eq!(
+                    send(ping(), r#"{"value": 222}"#).await,
+                    Err(SendError::Refused("Not today".into()))
+                );
+                assert!(latest().await.unwrap().contains("111"));
+
+                // The hook isn't called for a channel which isn't sendable.
+                let pong = ("/test".to_string(), "aos.examples.Pong".to_string());
+                assert_eq!(send(pong, "{}").await, Err(SendError::NotSendable));
+                exit.exit().await
+            };
+            aos.spawn(async move { futures::join!(test, serve(fetchers, incoming)).0 });
+        });
+        simulation.run();
+        assert_eq!(
+            *log.borrow(),
+            [
+                "started",
+                r#"before {"value": 111}"#,
+                r#"before {"value": 333}"#,
+                r#"after {"value": 333}"#,
+                r#"after {"value": 111}"#,
+                r#"before {"value": 222}"#,
+            ]
+        );
     }
 }
