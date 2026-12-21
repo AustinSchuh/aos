@@ -415,6 +415,10 @@
       "nodes": ["orin"]
     },
     {
+      "name": "camera_streamer",
+      "nodes": ["orin"]
+    },
+    {
       "name": "log_camera_player",
       "args": ["--cameras=0,1,2,3", "/home/pi/sim_logs/image_log-063"],
       "autostart": false,
@@ -553,7 +557,7 @@
     {
       "name": "robot_server",
       "user": "root",
-      "args": ["--user=pi"],
+      "args": ["--user=pi", "--proxy=/cameras/ws=ws://127.0.0.1:1190"],
       "nodes": ["orin"]
     },
     {
