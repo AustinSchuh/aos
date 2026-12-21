@@ -12,8 +12,12 @@ rust_library(
         "lib.rs",
     ],
     crate_name = "robot_server",
-    test_data = glob(["testdata/*"]),
+    test_data = glob(["testdata/*"]) + [
+        "//aos/testing/ping_pong:multinode_pingpong_test_combined_config",
+    ],
     test_deps = [
+        "//aos:test_init_rs",
+        "//aos/events:simulated_event_loop_rs",
         "//aos/testing:path_rs",
         "@crate_index//:tower",
     ],
@@ -23,6 +27,7 @@ rust_library(
         "//aos:flatbuffers_rs",
         "//aos/events:event_loop_c_rs",
         "//aos/events:event_loop_runtime",
+        "//aos/events:shm_event_loop_rs",
         "//aos/events:tokio_event_loop_rs",
         "@crate_index//:anyhow",
         "@crate_index//:axum",
@@ -44,15 +49,7 @@ rust_library(
 
 _BINARY_DEPS = [
     ":robot_server_lib",
-    "//aos:configuration_rs",
-    "//aos:flatbuffers_rs",
     "//aos:init_rs",
-    "//aos/events:shm_event_loop_rs",
-    "//aos/events:tokio_event_loop_rs",
-    "@crate_index//:clap",
-    "@crate_index//:libc",
-    "@crate_index//:log",
-    "@crate_index//:tokio",
 ]
 
 rust_binary(

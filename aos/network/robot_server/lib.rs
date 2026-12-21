@@ -196,14 +196,25 @@ pub struct Flags {
 
 impl Flags {
     /// Returns the options for `/api`, or an error if `--sendable-channels` can't be parsed.
-    pub fn api_options(&self) -> Result<api::ApiOptions, String> {
+    pub fn api_options<'a>(&self) -> Result<api::ApiOptions<'a>, String> {
         Ok(api::ApiOptions {
             sendable: self
                 .sendable_channels
                 .iter()
                 .map(|text| parse_channel(text, "sendable_channels"))
                 .collect::<Result<_, _>>()?,
+            hook: None,
         })
+    }
+
+    /// Returns the options for [`router()`].
+    fn options(&self) -> Options {
+        Options {
+            data_dir: self.data_dir.clone(),
+            web_proxy_ws: format!("ws://127.0.0.1:{}/ws", self.web_proxy_port),
+            foxglove_ws: format!("ws://127.0.0.1:{}", self.foxglove_port),
+            proxies: self.proxies.clone(),
+        }
     }
 }
 
@@ -716,7 +727,7 @@ pub fn start<'a>(
     aos: EventLoopRuntime<'a>,
     config: aos_configuration_fbs::aos::Configuration<'static>,
     options: Options,
-    api_options: api::ApiOptions,
+    api_options: api::ApiOptions<'a>,
     listen: Listen,
 ) -> impl std::future::Future<Output = Never> + 'a {
     let fetchers = api::Fetchers::new(aos, config, api_options);
@@ -757,6 +768,88 @@ pub fn start<'a>(
         futures::join!(api::serve(fetchers, api_incoming), serve);
         futures::future::pending().await
     }
+}
+
+/// Listens on `port` on every address, including IPv4 ones.  `what` is the protocol, for the panic
+/// message.
+fn listen(port: u16, what: &str) -> std::net::TcpListener {
+    std::net::TcpListener::bind(("::", port))
+        .unwrap_or_else(|error| panic!("Failed to listen for {what} on {port}: {error}"))
+}
+
+/// Runs the server on the robot, until the process ends.
+///
+/// `setup` lets another program build on this server.  It is called before the event loop runs,
+/// with a handle to the event loop and the configuration.  It can add sendable channels and a
+/// [`api::SendHook`] to the options, which start out with the ones from `flags`.
+///
+/// # Panics
+///
+/// Panics if the server can't start.
+pub fn run(
+    flags: &Flags,
+    setup: impl for<'a> FnOnce(
+        EventLoopRuntime<'a>,
+        aos_configuration_fbs::aos::Configuration<'static>,
+        &mut api::ApiOptions<'a>,
+    ),
+) {
+    use aos_flatbuffers::Flatbuffer;
+    // The order matters here.  Only root can listen on these ports, so do that first.  Then stop
+    // being root before reading any files or creating the event loop, so that the shared memory
+    // belongs to the user.
+    let https = listen(flags.https_port, "HTTPS");
+    let http = listen(flags.http_port, "HTTP");
+    if !flags.user.is_empty() {
+        drop_privileges(&flags.user)
+            .unwrap_or_else(|error| panic!("Failed to become {}: {error}", flags.user));
+    } else if unsafe { libc::geteuid() } == 0 {
+        panic!("robot_server won't run as root; pass --user to say who to run as");
+    }
+
+    // Leak the configuration, because the server's tasks need it to be 'static.
+    let config: &'static _ = Box::leak(Box::new(
+        aos_configuration::read_config_from(&flags.config).expect("Failed to read the config"),
+    ));
+    let tls = tls_config(&flags.tls_dir).unwrap_or_else(|error| {
+        panic!(
+            "Failed to load the TLS certificate from {}: {error}.  aos-tls.service makes it at \
+             boot (aos_make_tls_cert).",
+            flags.tls_dir.display()
+        )
+    });
+    log::info!(
+        "Serving HTTPS on {} and HTTP on {} as {}",
+        flags.https_port,
+        flags.http_port,
+        if flags.user.is_empty() {
+            "this user"
+        } else {
+            &flags.user
+        }
+    );
+    let listen = Listen::Tls {
+        https,
+        https_port: flags.https_port,
+        tls,
+        http,
+    };
+    aos_events_tokio::run_with(
+        aos_events_shm_event_loop::ShmEventLoop::new(config),
+        |aos| {
+            let mut api_options = flags
+                .api_options()
+                .unwrap_or_else(|error| panic!("{error}"));
+            setup(*aos, config.message(), &mut api_options);
+            aos.spawn(start(
+                *aos,
+                config.message(),
+                flags.options(),
+                api_options,
+                listen,
+            ));
+        },
+    );
 }
 
 /// Logs why robot_server couldn't start in a simulation.  This also prints to stderr, because a C++
