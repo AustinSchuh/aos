@@ -96,7 +96,7 @@
            which isn't there: camera 0's lens, where supernova's camera 3
            is. */
         "calibration": [
-          {% include 'frc/vision/constants/calibration_orin-1868-0_cam-26-00_2026-12-07_11-57-13.json' %},
+          {% include 'frc/vision/constants/calibration_orin-1868-0_cam-26-01_2026-12-22_09-58-39.json' %},
           {% include 'frc/vision/constants/supernova_calibration_orin-1868-1_cam-26-05_02-21-26.json' %},
           {% include 'frc/vision/constants/supernova_calibration_orin-1868-2_cam-26-16_01-31-26.json' %},
           {% include 'frc/vision/constants/calibration_orin-1868-3-fake.json' %}
