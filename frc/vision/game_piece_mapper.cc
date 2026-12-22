@@ -13,6 +13,7 @@
 #include "frc/vision/coral_detection_static.h"
 #include "frc/vision/game_piece_locations_static.h"
 #include "frc/vision/require_realtime.h"
+#include "frc/vision/setup/wait_for_calibrations.h"
 
 ABSL_FLAG(std::string, config, "aos_config.json",
           "File path of aos configuration");
@@ -174,7 +175,10 @@ void Main() {
   aos::FlatbufferDetachedBuffer<aos::Configuration> config =
       aos::configuration::ReadConfig(absl::GetFlag(FLAGS_config));
 
-  frc::constants::WaitForConstants<CameraConstants>(&config.message());
+  if (!WaitForCalibrations(&config.message(), {1},
+                           CalibrationNeeds::kPosition)) {
+    return;
+  }
 
   aos::ShmEventLoop event_loop(&config.message());
   // The config sets the realtime priority.

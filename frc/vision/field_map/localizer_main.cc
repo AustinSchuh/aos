@@ -5,6 +5,7 @@
 #include "frc/constants/constants_sender_lib.h"
 #include "frc/vision/field_map/localizer.h"
 #include "frc/vision/require_realtime.h"
+#include "frc/vision/setup/wait_for_calibrations.h"
 
 ABSL_FLAG(std::string, config, "aos_config.json",
           "Path to the config file to use.");
@@ -15,8 +16,11 @@ int main(int argc, char *argv[]) {
   aos::FlatbufferDetachedBuffer<aos::Configuration> config =
       aos::configuration::ReadConfig(absl::GetFlag(FLAGS_config));
 
-  frc::constants::WaitForConstants<frc::vision::CameraConstants>(
-      &config.message());
+  if (!frc::vision::WaitForCalibrations(
+          &config.message(), {0, 1, 2, 3},
+          frc::vision::CalibrationNeeds::kPosition)) {
+    return 0;
+  }
   frc::constants::WaitForConstants<frc::vision::TargetMap>(&config.message());
 
   aos::ShmEventLoop event_loop(&config.message());

@@ -20,6 +20,7 @@
 #include "frc/vision/camera_constants_generated.h"
 #include "frc/vision/field_map/status_generated.h"
 #include "frc/vision/field_map_generated.h"
+#include "frc/vision/setup/wait_for_calibrations.h"
 #include "frc/vision/target_map_generated.h"
 
 ABSL_FLAG(std::string, config, "aos_config.json",
@@ -266,7 +267,10 @@ int Main() {
   aos::FlatbufferDetachedBuffer<FieldMap> field_map =
       aos::JsonFileToFlatbuffer<FieldMap>(absl::GetFlag(FLAGS_field_map));
 
-  frc::constants::WaitForConstants<CameraConstants>(&config.message());
+  if (!WaitForCalibrations(&config.message(), {0, 1, 2, 3},
+                           CalibrationNeeds::kPosition)) {
+    return 0;
+  }
 
   aos::ShmEventLoop event_loop(&config.message());
 
