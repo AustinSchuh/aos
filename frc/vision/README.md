@@ -88,21 +88,22 @@ root[2] orin-1868-1 /home/pi
 # reboot
 ```
 
-5. Set the robot name. The hostname gives the team number, and
-   `/home/pi/bin/robotname` names which robot of that team this is. Together
-   they pick the matching entry (`team` and `robot_name`) in
-   [`constants.jinja2.json`](constants.jinja2.json), which holds that robot's
-   camera calibrations. `vision_constants_sender` won't start if the file is
-   missing, and nothing will find its constants if there's no matching entry.
-   The file isn't overwritten by deploys, so this only needs to be done once:
-
-```
-$ echo bot1 > /home/pi/bin/robotname   # team 1868's "bot1" entry
-```
-
-6. To deploy code, run:
+5. To deploy code, run:
    `bazel run -c opt --config=arm64 //frc/vision:download_stripped -- 10.TE.AM.101`
    for a team number `TEAM`.
+6. Name the robot. Open `https://10.TE.AM.101/vision/`, which starts on its
+   Settings tab until the robot has a name. The hostname gives the team number;
+   together they pick the matching entry (`team` and `robot_name`) in
+   [`constants.jinja2.json`](templates/constants.jinja2.json), which holds that
+   robot's camera calibrations. The name is saved in
+   `/home/pi/robot_setup.json`, which deploys don't overwrite, and wins over
+   `/home/pi/bin/robotname`, if there is one.
+
+   A robot with no entry yet still streams its cameras, with the usual settings
+   for their model, so they can be focused and calibrated. Whatever needs a
+   calibration, or to know where a camera is on the robot, waits until the
+   entry is deployed.
+
 7. Once code is running, view the cameras in Foxglove. See [Viewing live
    camera feeds](#viewing-live-camera-feeds) below.
 8. Depending on your cameras, you may need to alter the `/etc/modprobe.d/uvc.conf`.
@@ -360,8 +361,8 @@ $ journalctl -u aos -b --no-pager | grep -B2 -A14 'Check failed'
 
 All the camera constants for every robot live in
 [`constants.jinja2.json`](constants.jinja2.json). Each entry is selected by
-the team number (from the hostname) and the robot name (from
-`/home/pi/bin/robotname`, see the bring-up steps above), and holds a
+the team number (from the hostname) and the robot name (from the page's Setup
+tab, see the bring-up steps above), and holds a
 calibration for each camera plus the stream settings for all of them. A new
 robot needs an entry before anything that uses calibrations will run, so set
 one up with a base calibration first, and replace it with real intrinsics and
@@ -377,8 +378,8 @@ extrinsics as you calibrate (see below).
      started, and intrinsics calibration will replace them.
    - `fixed_extrinsics`, the camera's position on the robot.
      `localizer_main`, `game_piece_mapper`, and `network_tables_publisher`
-     all `CHECK` that this exists and will crash-loop without it, so even a
-     placeholder is better than nothing.
+     wait, and the robot has no pose, until every camera they use has one.
+     Don't make one up: a wrong position gives a wrong pose.
 
    Start by copying an existing calibration file for each camera, and set
    `team_number` and `camera_number`. Keep the `camera_id` of the camera the
@@ -401,7 +402,7 @@ extrinsics as you calibrate (see below).
      FeatureScript console. Paste that in as `fixed_extrinsics.data`.
 
 2. Add an entry for the robot to `constants.jinja2.json`. `robot_name` must
-   match what is in `/home/pi/bin/robotname` on that robot, and the image size
+   match the name on that robot's Settings tab, and the image size
    in `default_camera_stream_settings` must match the resolution the base
    intrinsics were calibrated at. Every file you `include` must exist in
    `frc/vision/constants/`, even if it is just a placeholder copy for a camera
