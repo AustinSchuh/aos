@@ -21,6 +21,7 @@
 #include "frc/vision/detection/camera_own_calibration.h"
 #include "frc/vision/detector_calibration_generated.h"
 #include "frc/vision/require_realtime.h"
+#include "frc/vision/setup/wait_for_calibrations.h"
 #include "frc/vision/stream_settings.h"
 
 ABSL_FLAG(std::string, channel, "/camera", "Channel name");
@@ -198,16 +199,20 @@ void GpuApriltagDetector() {
   aos::FlatbufferDetachedBuffer<aos::Configuration> config =
       aos::configuration::ReadConfig(absl::GetFlag(FLAGS_config));
 
-  frc::constants::WaitForConstants<CameraConstants>(&config.message());
+  ABSL_CHECK_GE(absl::GetFlag(FLAGS_channel).length(), 8u)
+      << ": Channel name must be of the form /cameraX*";
+  const int camera_id = std::stoi(absl::GetFlag(FLAGS_channel).substr(7, 1));
+
+  if (!WaitForCalibrations(&config.message(), {camera_id},
+                           CalibrationNeeds::kIntrinsics)) {
+    return;
+  }
 
   aos::ShmEventLoop event_loop(&config.message());
 
   const frc::constants::ConstantsFetcher<CameraConstants> calibration_data(
       &event_loop);
 
-  ABSL_CHECK_GE(absl::GetFlag(FLAGS_channel).length(), 8u)
-      << ": Channel name must be of the form /cameraX*";
-  int camera_id = std::stoi(absl::GetFlag(FLAGS_channel).substr(7, 1));
   const CalibrationInUse in_use = CalibrationToUse(
       &event_loop, camera_id,
       *FindCameraCalibration(calibration_data.constants(),

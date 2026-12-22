@@ -9,14 +9,15 @@ cc_binary(
     deps = [
         "//aos:configuration",
         "//aos:init",
+        "//aos:json_to_flatbuffer",
         "//aos/events:shm_event_loop",
+        "//aos/network:team_number",
         "//aos/util:file",
-        "//frc/constants:constants_sender_lib",
         "//frc/vision:camera_constants_fbs",
         "//frc/vision:camera_constants_list_fbs",
+        "//frc/vision/setup:robot_constants",
         "@com_google_absl//absl/flags:flag",
         "@com_google_absl//absl/log:absl_log",
-        "@com_google_absl//absl/strings",
     ],
 )
 
@@ -34,6 +35,7 @@ cc_binary(
         "//frc/vision:field_map_fbs",
         "//frc/vision:target_map_fbs",
         "//frc/vision/field_map:status_fbs",
+        "//frc/vision/setup:wait_for_calibrations",
         "@com_github_wpilibsuite_allwpilib//ntcore:ntcore.static",
         "@com_github_wpilibsuite_allwpilib//wpimath:wpimath.static",
         "@com_google_absl//absl/flags:flag",

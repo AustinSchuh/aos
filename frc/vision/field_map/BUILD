@@ -137,6 +137,7 @@ cc_binary(
         "//aos/events:shm_event_loop",
         "//frc/constants:constants_sender_lib",
         "//frc/vision:require_realtime",
+        "//frc/vision/setup:wait_for_calibrations",
     ],
 )
 

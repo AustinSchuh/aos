@@ -304,6 +304,8 @@ static_flatbuffer(
     deps = [
         ":calibration_fbs",
         ":camera_constants_fbs",
+        ":camera_settings_fbs",
+        ":camera_status_fbs",
     ],
 )
 
@@ -434,6 +436,7 @@ cc_binary(
         "//aos/events:shm_event_loop",
         "//frc/constants:constants_sender_lib",
         "//frc/control_loops/drivetrain/localization:localizer_output_fbs",
+        "//frc/vision/setup:wait_for_calibrations",
         "@com_google_absl//absl/flags:flag",
         "@com_google_absl//absl/log:absl_check",
         "@com_google_absl//absl/log:absl_log",

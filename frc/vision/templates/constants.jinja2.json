@@ -104,5 +104,12 @@
         "default_camera_stream_settings": {% include 'frc/vision/constants/camera_settings_1868-kayeton.json' %}
       }
     }
+  ],
+  /* What a robot with no entry above runs its cameras with, by model, so a new
+     robot has video before it's set up. */
+  "camera_model_settings": [
+    {"model": "UNKNOWN", "settings": {% include 'frc/vision/constants/camera_settings_model-ov9281.json' %}},
+    {"model": "ARDUCAM_OV2311", "settings": {% include 'frc/vision/constants/camera_settings_model-ov2311.json' %}},
+    {"model": "KAYETON_AR0234", "settings": {% include 'frc/vision/constants/camera_settings_1868-kayeton.json' %}}
   ]
 }

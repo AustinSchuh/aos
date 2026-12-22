@@ -92,6 +92,7 @@ cuda_library(
         "//frc/vision:require_realtime",
         "//frc/vision:stream_settings",
         "//frc/vision/calibration:calibration_validator",
+        "//frc/vision/setup:wait_for_calibrations",
         "//third_party:cudart",
         "//third_party/apriltag",
         "@com_google_absl//absl/flags:flag",

@@ -1,4 +1,6 @@
 include "frc/vision/camera_constants.fbs";
+include "frc/vision/camera_settings.fbs";
+include "frc/vision/camera_status.fbs";
 
 namespace frc.vision;
 
@@ -8,8 +10,19 @@ table TeamAndCameraConstants {
   data:CameraConstants (id: 1);
 }
 
+// The settings to use for a camera model on a robot which isn't in
+// CameraConstantsList.constants.
+table CameraModelSettings {
+  model:CameraModel (id: 0);
+  settings:CameraStreamSettings (id: 1);
+}
+
 table CameraConstantsList {
   constants:[TeamAndCameraConstants] (id: 0);
+  // The settings for each camera model, for robots which aren't in `constants`.
+  // These let a new robot stream video before it has an entry.  UNKNOWN's
+  // settings are used for any model which isn't listed.
+  camera_model_settings:[CameraModelSettings] (id: 1);
 }
 
 root_type CameraConstantsList;
