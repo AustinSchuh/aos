@@ -7,7 +7,6 @@
 #include "opencv2/core/eigen.hpp"
 #include "opencv2/imgproc.hpp"
 #include "third_party/apriltag/apriltag.h"
-#include "third_party/apriltag/apriltag_pose.h"
 #include "third_party/apriltag/tag16h5.h"
 #include "third_party/apriltag/tag36h11.h"
 
@@ -18,10 +17,12 @@
 #include "frc/constants/constants_sender_lib.h"
 #include "frc/orin/apriltag.h"
 #include "frc/orin/apriltag_types.h"
+#include "frc/orin/tag_pose.h"
 #include "frc/vision/calibration_generated.h"
 #include "frc/vision/camera/cuda_camera_image_callback.h"
 #include "frc/vision/target_map_generated.h"
 #include "frc/vision/util/charuco_lib.h"
+#include "frc/vision/util/vision_util_lib.h"
 #include "frc/vision/vision_generated.h"
 
 namespace frc {
@@ -32,8 +33,7 @@ class ApriltagDetector {
   // Aprilrobotics representation of a tag detection
   struct Detection {
     apriltag_detection_t det;
-    apriltag_pose_t pose;
-    double pose_error;
+    TagPose pose;
     double distortion_factor;
     double pose_error_ratio;
   };
@@ -71,10 +71,6 @@ class ApriltagDetector {
   // Helper function to store detection points in vector of Point2f's.
   std::vector<cv::Point2f> MakeCornerVector(const apriltag_detection_t *det);
 
-  // Deletes the heap-allocated rotation and translation pointers in the given
-  // pose.
-  void DestroyPose(apriltag_pose_t *pose) const;
-
   void HandleImage(const frc::vision::CameraImage &color_image,
                    aos::monotonic_clock::time_point eof);
 
@@ -89,10 +85,8 @@ class ApriltagDetector {
   std::optional<cv::Mat> extrinsics_;
   cv::Mat dist_coeffs_;
 
-  // The distortion constants passed into gpu_detector_ and used later on to do
-  // undistort before passing corners into apriltags pose estimation.
-  CameraMatrix distortion_camera_matrix_;
-  DistCoeffs distortion_coefficients_;
+  // Undistorts the corners that gpu_detector_ finds, and finds the tags' poses.
+  vision::CameraLens lens_;
 
   vision::ImageFormat image_format_;
   frc::apriltag::GpuDetector gpu_detector_;

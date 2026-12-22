@@ -67,6 +67,34 @@ cc_library(
     ],
 )
 
+cc_library(
+    name = "tag_pose",
+    srcs = ["tag_pose.cc"],
+    hdrs = ["tag_pose.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//frc/vision/util:vision_util_lib",
+        "@eigen",
+    ],
+)
+
+cc_test(
+    name = "tag_pose_test",
+    srcs = ["tag_pose_test.cc"],
+    data = ["testdata/tag_corners.txt"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":tag_pose",
+        "//aos:realtime",
+        "//aos/testing:googletest",
+        "//aos/testing:path",
+        "//frc/vision/util:vision_util_lib",
+        "//third_party:opencv",
+        "@com_google_absl//absl/log:absl_log",
+        "@eigen",
+    ],
+)
+
 cuda_library(
     name = "threshold",
     srcs = [
@@ -402,6 +430,7 @@ cuda_library(
     visibility = ["//visibility:public"],
     deps = [
         ":apriltag",
+        ":tag_pose",
         "//aos:init",
         "//aos/events:shm_event_loop",
         "//frc/constants:constants_sender_lib",

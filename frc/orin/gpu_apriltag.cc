@@ -1,6 +1,7 @@
 #include "frc/orin/gpu_apriltag.h"
 
 #include <chrono>
+#include <optional>
 
 #include "absl/flags/flag.h"
 #include "absl/log/absl_check.h"
@@ -32,8 +33,6 @@ ABSL_FLAG(double, min_decision_margin, 50.0,
           "decision threshold.");
 ABSL_FLAG(int32_t, pixel_border, 50,
           "Size of image border within which to reject detected corners");
-ABSL_FLAG(uint64_t, pose_estimation_iterations, 50,
-          "Number of iterations for apriltag pose estimation.");
 ABSL_FLAG(std::string, image_format, "YUYV422", "Image format to use.");
 
 ABSL_FLAG(uint32_t, min_white_black_diff, 5,
@@ -54,6 +53,9 @@ ABSL_FLAG(uint32_t, max_image_age_ms, 50,
 namespace frc::apriltag {
 
 namespace chrono = std::chrono;
+
+// The width of an FRC tag across its black border, in meters.
+constexpr double kTagSize = 6.5 * 0.0254;
 
 vision::ImageFormat ImageFormatFromString(std::string_view format) {
   size_t i = 0;
@@ -80,11 +82,10 @@ ApriltagDetector::ApriltagDetector(
       intrinsics_(frc::vision::CameraIntrinsics(calibration_)),
       extrinsics_(frc::vision::CameraExtrinsics(calibration_)),
       dist_coeffs_(frc::vision::CameraDistCoeffs(calibration_)),
-      distortion_camera_matrix_(GetCameraMatrix(calibration_)),
-      distortion_coefficients_(GetDistCoeffs(calibration_)),
+      lens_(vision::CameraLens::FromCalibration(calibration_)),
       image_format_(ImageFormatFromString(absl::GetFlag(FLAGS_image_format))),
-      gpu_detector_(width, height, tag_detector_, distortion_camera_matrix_,
-                    distortion_coefficients_, image_format_),
+      gpu_detector_(width, height, tag_detector_, GetCameraMatrix(calibration_),
+                    GetDistCoeffs(calibration_), image_format_),
       image_callback_(
           event_loop, channel_name,
           [this](const vision::CameraImage &image,
@@ -126,21 +127,17 @@ apriltag_detector_t *ApriltagDetector::MakeTagDetector(
 flatbuffers::Offset<frc::vision::TargetPoseFbs>
 ApriltagDetector::BuildTargetPose(const Detection &detection,
                                   flatbuffers::FlatBufferBuilder *fbb) {
-  const auto T =
-      Eigen::Translation3d(detection.pose.t->data[0], detection.pose.t->data[1],
-                           detection.pose.t->data[2]);
+  const Eigen::Vector3d &t = detection.pose.t;
   const auto position_offset =
-      frc::vision::CreatePosition(*fbb, T.x(), T.y(), T.z());
+      frc::vision::CreatePosition(*fbb, t.x(), t.y(), t.z());
 
-  // Aprilrobotics stores the rotation matrix in row-major order
-  const auto orientation = Eigen::Quaterniond(
-      Eigen::Matrix<double, 3, 3, Eigen::RowMajor>(detection.pose.R->data));
+  const Eigen::Quaterniond orientation(detection.pose.R);
   const auto orientation_offset = frc::vision::CreateQuaternion(
       *fbb, orientation.w(), orientation.x(), orientation.y(), orientation.z());
 
   return frc::vision::CreateTargetPoseFbs(
       *fbb, detection.det.id, position_offset, orientation_offset,
-      detection.det.decision_margin, detection.pose_error,
+      detection.det.decision_margin, detection.pose.object_error,
       detection.distortion_factor, detection.pose_error_ratio);
 }
 
@@ -148,13 +145,15 @@ bool ApriltagDetector::UndistortDetection(apriltag_detection_t *det) const {
   // Copy the undistorted points into det
   bool converged = true;
   for (size_t i = 0; i < 4; i++) {
-    double u = det->p[i][0];
-    double v = det->p[i][1];
-
-    converged &= GpuDetector::UnDistort(&u, &v, &distortion_camera_matrix_,
-                                        &distortion_coefficients_);
-    det->p[i][0] = u;
-    det->p[i][1] = v;
+    const std::optional<Eigen::Vector2d> undistorted =
+        lens_.UndistortPixel({det->p[i][0], det->p[i][1]});
+    if (!undistorted.has_value()) {
+      // Leave this corner where it was detected.
+      converged = false;
+      continue;
+    }
+    det->p[i][0] = undistorted->x();
+    det->p[i][1] = undistorted->y();
   }
   return converged;
 }
@@ -189,11 +188,6 @@ std::vector<cv::Point2f> ApriltagDetector::MakeCornerVector(
   corner_points.emplace_back(det->p[3][0], det->p[3][1]);
 
   return corner_points;
-}
-
-void ApriltagDetector::DestroyPose(apriltag_pose_t *pose) const {
-  matd_destroy(pose->R);
-  matd_destroy(pose->t);
 }
 
 void ApriltagDetector::HandleImage(const vision::CameraImage &image,
@@ -278,16 +272,6 @@ void ApriltagDetector::HandleImage(const vision::CameraImage &image,
                    << " hamming: " << gpu_detection->hamming
                    << " margin: " << gpu_detection->decision_margin;
 
-      // First create an apriltag_detection_info_t struct using your known
-      // parameters.
-      apriltag_detection_info_t info;
-      info.tagsize = 6.5 * 0.0254;
-
-      info.fx = intrinsics_.at<float>(0, 0);
-      info.fy = intrinsics_.at<float>(1, 1);
-      info.cx = intrinsics_.at<float>(0, 2);
-      info.cy = intrinsics_.at<float>(1, 2);
-
       // Send original corner points in green
       std::vector<cv::Point2f> orig_corner_points =
           MakeCornerVector(gpu_detection);
@@ -311,34 +295,30 @@ void ApriltagDetector::HandleImage(const vision::CameraImage &image,
         continue;
       }
 
-      // We're setting this here to use the undistorted corner points in pose
-      // estimation.
-      info.det = gpu_detection;
-
+      Eigen::Matrix<double, 2, 4> undistorted;
+      for (int c = 0; c < 4; ++c) {
+        undistorted.col(c) << gpu_detection->p[c][0], gpu_detection->p[c][1];
+      }
       const aos::monotonic_clock::time_point before_pose_estimation =
           aos::monotonic_clock::now();
-
-      apriltag_pose_t pose_1;
-      apriltag_pose_t pose_2;
-      double pose_error_1;
-      double pose_error_2;
-      estimate_tag_pose_orthogonal_iteration(
-          &info, &pose_error_1, &pose_1, &pose_error_2, &pose_2,
-          absl::GetFlag(FLAGS_pose_estimation_iterations));
-
+      const std::optional<TagPoseEstimate> estimate =
+          EstimateTagPose(undistorted, kTagSize, lens_);
       const aos::monotonic_clock::time_point after_pose_estimation =
           aos::monotonic_clock::now();
+      if (!estimate.has_value()) {
+        ABSL_VLOG(1) << "Rejecting detection because no pose fits it";
+        rejections_++;
+        continue;
+      }
       ABSL_VLOG(1) << "Took "
                    << chrono::duration<double>(after_pose_estimation -
                                                before_pose_estimation)
                           .count()
-                   << " seconds for pose estimation";
-      ABSL_VLOG(1) << "Pose err 1: " << std::setprecision(20) << std::fixed
-                   << pose_error_1 << " "
-                   << (pose_error_1 < 1e-6 ? "Good" : "Bad");
-      ABSL_VLOG(1) << "Pose err 2: " << std::setprecision(20) << std::fixed
-                   << pose_error_2 << " "
-                   << (pose_error_2 < 1e-6 ? "Good" : "Bad");
+                   << " seconds for pose estimation, off by "
+                   << estimate->best.error_px << " px, and "
+                   << (estimate->other.has_value() ? estimate->other->error_px
+                                                   : 0.0)
+                   << " px for the other";
 
       // Send undistorted corner points in pink
       std::vector<cv::Point2f> corner_points = MakeCornerVector(gpu_detection);
@@ -349,28 +329,11 @@ void ApriltagDetector::HandleImage(const vision::CameraImage &image,
       double distortion_factor =
           ComputeDistortionFactor(orig_corner_points, corner_points);
 
-      // We get two estimates for poses.
-      // Choose the one with the lower pose estimation error
-      bool use_pose_1 = (pose_error_1 < pose_error_2);
-      auto best_pose = (use_pose_1 ? pose_1 : pose_2);
-      auto secondary_pose = (use_pose_1 ? pose_2 : pose_1);
-      double best_pose_error = (use_pose_1 ? pose_error_1 : pose_error_2);
-      double secondary_pose_error = (use_pose_1 ? pose_error_2 : pose_error_1);
-
-      ABSL_CHECK_NE(best_pose_error, std::numeric_limits<double>::infinity())
-          << "Got no valid pose estimations, this should not be possible.";
-      double pose_error_ratio = best_pose_error / secondary_pose_error;
-
-      // Destroy the secondary pose if we got one
-      if (secondary_pose_error != std::numeric_limits<double>::infinity()) {
-        DestroyPose(&secondary_pose);
-      }
-
-      results.emplace_back(Detection{.det = *gpu_detection,
-                                     .pose = best_pose,
-                                     .pose_error = best_pose_error,
-                                     .distortion_factor = distortion_factor,
-                                     .pose_error_ratio = pose_error_ratio});
+      results.emplace_back(
+          Detection{.det = *gpu_detection,
+                    .pose = estimate->best,
+                    .distortion_factor = distortion_factor,
+                    .pose_error_ratio = estimate->error_ratio()});
 
       ABSL_VLOG(1) << "Found tag number " << gpu_detection->id
                    << " hamming: " << gpu_detection->hamming
@@ -397,7 +360,6 @@ void ApriltagDetector::HandleImage(const vision::CameraImage &image,
   for (auto &detection : results) {
     auto *fbb = map_builder.fbb();
     auto pose = BuildTargetPose(detection, fbb);
-    DestroyPose(&detection.pose);
     target_poses.emplace_back(pose);
   }
   const auto target_poses_offset =
