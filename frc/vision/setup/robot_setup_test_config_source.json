@@ -1,0 +1,30 @@
+{
+  "channels": [
+    {
+      "name": "/constants",
+      "type": "frc.vision.CameraConstants",
+      "max_size": 4096,
+      "frequency": 1
+    },
+    {
+      "name": "/robot_setup",
+      "type": "frc.vision.RobotSetup",
+      "max_size": 128
+    },
+    {
+      "name": "/robot_setup",
+      "type": "frc.vision.RobotSetupStatus",
+      "max_size": 1024
+    },
+    {
+      "name": "/aos",
+      "type": "aos.starter.Status",
+      "max_size": 4096
+    },
+    {
+      "name": "/aos",
+      "type": "aos.starter.StarterRpc"
+    }
+  ],
+  "imports": ["../../../aos/events/aos.json"]
+}

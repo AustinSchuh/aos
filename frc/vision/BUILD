@@ -118,6 +118,8 @@ aos_config(
         ":camera_status_fbs",
         ":store_camera_info_fbs",
         ":detector_calibration_fbs",
+        "//frc/vision/setup:robot_setup_fbs",
+        "//frc/vision/setup:robot_setup_status_fbs",
         "//aos/events:event_loop_fbs",
         "//aos/logging:log_message_fbs",
         "//aos/starter:starter_fbs",
@@ -176,6 +178,7 @@ robot_downloader(
         "//frc/vision/networking:network_tables_swerve_client",
         "//frc/vision/camera:camera_reader",
         "//frc/vision/camera:log_camera_player",
+        "//frc/vision/setup:robot_setup",
         "//frc/vision/streamer:camera_streamer",
     ],
     data = [
