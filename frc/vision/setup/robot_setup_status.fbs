@@ -1,0 +1,45 @@
+include "frc/vision/camera_status.fbs";
+
+namespace frc.vision;
+
+// Where the robot's name came from.
+enum RobotNameSource : ubyte {
+  NONE = 0,
+  // From robot_setup.json, which the web page's Settings tab saves.
+  SAVED = 1,
+  // From /home/pi/bin/robotname.
+  ROBOTNAME_FILE = 2,
+}
+
+// How much of one camera's setup is done.
+table CameraSetup {
+  camera_number:int (id: 0);
+  // Whether the camera is plugged in, and its model.
+  connected:bool (id: 1);
+  model:CameraModel (id: 2);
+  // Whether the robot's checked in constants have this camera's calibration,
+  // and its position on the robot, which is fixed_extrinsics.
+  has_calibration:bool (id: 3);
+  has_position:bool (id: 4);
+}
+
+// What the robot is set up as.  Sent once a second on /robot_setup.
+table RobotSetupStatus {
+  // The team number, from the hostname.
+  team:uint32 (id: 0);
+  robot_name:string (id: 1);
+  name_source:RobotNameSource (id: 2);
+  // Whether constants.json has an entry for this team and robot name.  Without
+  // one, the cameras use the settings for their model, and have no
+  // calibrations.
+  committed:bool (id: 3);
+  // The camera model whose settings are used if there is no entry.
+  camera_model:CameraModel (id: 4);
+  cameras:[CameraSetup] (id: 5);
+  // True while programs are being restarted to use a new RobotSetup.
+  restarting:bool (id: 6);
+  // Why the last RobotSetup couldn't be saved or used.  Empty if it worked.
+  error:string (id: 7);
+}
+
+root_type RobotSetupStatus;

@@ -11,6 +11,7 @@
 #include "frc/vision/camera_constants_generated.h"
 #include "frc/vision/camera_constants_list_generated.h"
 #include "frc/vision/setup/robot_setup_generated.h"
+#include "frc/vision/setup/robot_setup_status_generated.h"
 
 namespace frc::vision {
 

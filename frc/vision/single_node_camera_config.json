@@ -115,6 +115,20 @@
       "frequency": 10
     },
     {
+      "name": "/robot_setup",
+      "type": "frc.vision.RobotSetup",
+      "source_node": "orin",
+      "max_size": 128,
+      "frequency": 10
+    },
+    {
+      "name": "/robot_setup",
+      "type": "frc.vision.RobotSetupStatus",
+      "source_node": "orin",
+      "max_size": 1024,
+      "frequency": 10
+    },
+    {
       "name": "/camera0",
       "type": "frc.vision.CameraStreamSettings",
       "source_node": "orin",
@@ -680,13 +694,24 @@
     {
       "name": "robot_server",
       "user": "root",
-      "args": ["--user=pi", "--proxy=/cameras/ws=ws://127.0.0.1:1190"],
+      "args": [
+        "--user=pi",
+        "--proxy=/cameras/ws=ws://127.0.0.1:1190",
+        "--sendable-channels=/camera_settings:frc.vision.CameraStreamSettings,/robot_setup:frc.vision.RobotSetup"
+      ],
       "nodes": ["orin"]
     },
     {
       "name": "vision_constants_sender",
       "nodes": ["orin"],
       "autorestart": false
+    },
+    {
+      "name": "robot_setup",
+      "args": [
+        "--constants_users=camera_reader0,camera_reader1,camera_reader2,camera_reader3,apriltag_detector0,apriltag_detector1,apriltag_detector2,apriltag_detector3,localizer_main,game_piece_mapper,network_tables_publisher"
+      ],
+      "nodes": ["orin"]
     },
     {
       "name": "field_map_constants_sender",
