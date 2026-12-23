@@ -89,6 +89,5 @@ cc_library(
         "-Wno-format-nonliteral",
     ],
     includes = ["."],
-    target_compatible_with = ["@platforms//os:linux"],
     visibility = ["//visibility:public"],
 )
