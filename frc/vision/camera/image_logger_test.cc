@@ -1,10 +1,12 @@
 #include <filesystem>
+#include <fstream>
 #include <set>
 #include <string>
 #include <vector>
 
 #include "absl/strings/str_cat.h"
 #include "gtest/gtest.h"
+#include "nlohmann/json.hpp"
 
 #include "aos/configuration.h"
 #include "aos/events/simulated_event_loop.h"
@@ -54,6 +56,7 @@ class ImageLoggerTest : public ::testing::Test {
                                     : frc::MatchType::kNone);
     state.add_match_number(match_);
     state.add_replay_number(match_ > 0 ? 1 : 0);
+    if (match_ > 0) state.add_alliance(frc::Alliance::kRed);
     if (match_ > 0) state.add_event_name(event_name);
     builder.CheckOk(builder.Send(state.Finish()));
   }
@@ -147,6 +150,21 @@ TEST_F(ImageLoggerTest, NamesTheLogForItsMatch) {
   // Starter stops it partway.
   logger_.reset();
   EXPECT_EQ(List("finished"), Names{name + ".json"});
+
+  // It says what it has: 12 s of JoystickState 50 times a second, and nothing
+  // for channels nothing was sent on.
+  std::ifstream file(dir_ / "finished" / (name + ".json"));
+  const nlohmann::json finished = nlohmann::json::parse(file);
+  EXPECT_NEAR(finished["seconds"].get<double>(), 12.0, 0.1);
+  EXPECT_EQ(finished["alliance"], "red");
+  uint64_t joystick_states = 0;
+  for (const nlohmann::json &channel : finished["channels"]) {
+    EXPECT_NE(channel["type"], "frc.vision.CameraImage");
+    if (channel["type"] == "frc.JoystickState") {
+      joystick_states = channel["count"].get<uint64_t>();
+    }
+  }
+  EXPECT_NEAR(joystick_states, 600, 5);
 }
 
 TEST_F(ImageLoggerTest, NeedsSpaceAndSomewhereToLog) {

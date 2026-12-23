@@ -19,10 +19,30 @@
         <span id="status-text">Loading&hellip;</span>
       </span>
       <span id="free" class="muted"></span>
+      <a id="missing" class="tag bad" href="#expected-section" hidden></a>
       <a id="live" class="button" hidden>Live in Foxglove</a>
     </header>
 
     <p id="error" class="error" hidden></p>
+
+    <section id="ready-section" class="ready" hidden>
+      <h2 id="ready-heading"></h2>
+      <div id="ready-checks"></div>
+    </section>
+
+    <section id="expected-section" hidden>
+      <div class="section-head">
+        <h2 id="expected-heading">Expected logs</h2>
+        <span>
+          <button type="button" id="show-dismissed" hidden></button>
+          <span id="expected-count" class="muted"></span>
+        </span>
+      </div>
+      <p class="muted">
+        The robot should have a whole log for each time it was enabled.
+      </p>
+      <div id="expected"></div>
+    </section>
 
     <section id="problems-section" hidden>
       <div class="section-head">
@@ -31,17 +51,15 @@
       <div id="problems"></div>
     </section>
 
-    <section id="expected-section" hidden>
-      <div class="section-head">
-        <h2>Expected logs</h2>
-        <span id="expected-count"></span>
-      </div>
-      <p class="muted">
-        The robot should have a log for each time it was enabled. These aren't
-        all there.
-      </p>
-      <div id="expected"></div>
-    </section>
+    <div id="filters" hidden>
+      <input
+        type="search"
+        id="search"
+        aria-label="Search the logs"
+        placeholder="Search: a match, a tag, a date…"
+      />
+      <select id="event-filter" aria-label="Event"></select>
+    </div>
 
     <section id="robot-section" hidden>
       <div class="section-head">
@@ -58,8 +76,8 @@
         <thead>
           <tr>
             <th></th>
-            <th>Log</th>
-            <th>Matches</th>
+            <th>Match</th>
+            <th>Battery</th>
             <th>Size</th>
             <th></th>
           </tr>
@@ -73,29 +91,78 @@
         <h2 id="local-heading">Logs</h2>
       </div>
       <p id="no-logs" class="muted" hidden>No logs yet.</p>
+      <p id="no-matches" class="muted" hidden>None of these logs match.</p>
       <div id="logs"></div>
     </section>
 
-    <dialog id="channels-dialog">
-      <form method="dialog">
-        <h2>Pick channels</h2>
-        <p class="muted">
-          The battery, the match and the robot's text errors are always
-          included.
-        </p>
-        <input
-          type="search"
-          id="channel-filter"
-          placeholder="Filter channels"
-        />
-        <div id="channel-list"></div>
+    <section id="compare-section" hidden>
+      <div class="section-head">
+        <h2>Compare matches</h2>
+        <span id="compare-unread" class="muted"></span>
+      </div>
+      <p class="muted">
+        Oldest first, to see what's getting worse. The battery scale runs from 5
+        V to 13 V.
+      </p>
+      <div class="wide">
+        <table id="compare">
+          <thead>
+            <tr id="compare-head"></tr>
+          </thead>
+          <tbody id="compare-rows"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <aside id="comments" aria-labelledby="comments-title" hidden>
+      <div class="section-head">
+        <h2 id="comments-title"></h2>
+        <button type="button" id="comments-close" aria-label="Close comments">
+          ✕
+        </button>
+      </div>
+      <p id="comments-file" class="log-file muted"></p>
+      <label>
+        Your name
+        <input type="text" id="comment-author" maxlength="60" />
+      </label>
+      <p id="comments-error" class="error" role="alert"></p>
+      <div id="comment-new" class="thread"></div>
+      <div id="comment-threads"></div>
+    </aside>
+
+    <div id="tip" role="tooltip" hidden></div>
+
+    <div id="activity" hidden>
+      <div id="ready-cards" role="status"></div>
+      <div id="active-jobs"></div>
+    </div>
+
+    <dialog id="tags-dialog" aria-labelledby="tags-title">
+      <form method="dialog" id="tags-form">
+        <h2 id="tags-title"></h2>
+        <div id="tag-choices"></div>
+        <label for="tag-new">New tag</label>
+        <div class="tag-row">
+          <input
+            type="text"
+            id="tag-new"
+            maxlength="30"
+            placeholder="intake, driver error…"
+          />
+          <button type="button" id="tag-add">Add</button>
+        </div>
+        <p id="tags-error" class="error"></p>
         <menu>
           <button value="cancel" formnovalidate>Cancel</button>
-          <button id="channels-convert" value="convert">Convert</button>
+          <button class="primary" value="save">Save</button>
         </menu>
       </form>
     </dialog>
 
+    <script src="activity.js"></script>
+    <script src="comments.js"></script>
+    <script src="matches.js"></script>
     <script src="logs.js"></script>
   </body>
 </html>

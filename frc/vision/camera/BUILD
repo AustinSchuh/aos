@@ -52,6 +52,7 @@ cc_test(
         "//aos/events:simulated_event_loop",
         "//aos/testing:googletest",
         "//aos/testing:tmpdir",
+        "@com_github_nlohmann_json//:json",
         "@com_google_absl//absl/strings",
     ],
 )

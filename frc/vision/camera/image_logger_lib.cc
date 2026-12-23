@@ -122,10 +122,26 @@ ImageLogger::~ImageLogger() {
 
 void ImageLogger::StopLogging() {
   const std::string log_path(current_log_namer_->base_name());
-  aos::CheckExpected(logger_.StopLogging(event_loop_->monotonic_now()));
+  const aos::monotonic_clock::time_point now = event_loop_->monotonic_now();
+  aos::CheckExpected(logger_.StopLogging(now));
   logging_ = false;
   current_log_namer_ = nullptr;
-  frc::logs::WriteFinishedLog(log_path);
+
+  frc::logs::LogContents contents;
+  contents.seconds = std::chrono::duration<double>(now - start_time_).count();
+  if (alliance_ != frc::Alliance::kInvalid) {
+    contents.alliance = alliance_ == frc::Alliance::kRed ? "red" : "blue";
+  }
+  logger_.VisitLoggedMessageCounts(
+      [&contents](const aos::Channel *channel, uint64_t count) {
+        // The rest had none.
+        if (count > 0) {
+          contents.channels.push_back({.name = channel->name()->str(),
+                                       .type = channel->type()->str(),
+                                       .count = count});
+        }
+      });
+  frc::logs::WriteFinishedLog(log_path, contents);
 }
 
 void ImageLogger::HandleJoystickState(
@@ -177,6 +193,8 @@ void ImageLogger::HandleJoystickState(
     logger_.StartLogging(std::move(log_namer));
     logging_ = true;
     last_rotation_time_ = event_loop_->monotonic_now();
+    start_time_ = last_rotation_time_;
+    alliance_ = frc::Alliance::kInvalid;
     log_name_accumulator_.Reset(log_name.value());
   } else if (logging_ && !should_be_logging) {
     // Stop logging if we've been disabled for a non-negligible amount of
@@ -188,6 +206,9 @@ void ImageLogger::HandleJoystickState(
   // It is pretty cheap to rename, rename if the name gets "better" than
   // before.
   if (logging_) {
+    if (joystick_state.alliance() != frc::Alliance::kInvalid) {
+      alliance_ = joystick_state.alliance();
+    }
     if (log_name_accumulator_.Update(joystick_state)) {
       std::string new_base_name = log_name_accumulator_.MakeName();
       const std::string old_base_name(current_log_namer_->base_name());

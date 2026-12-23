@@ -119,7 +119,7 @@ bool RenameExpectedLog(std::string_view old_log_path,
   return true;
 }
 
-bool WriteFinishedLog(std::string_view log_path) {
+bool WriteFinishedLog(std::string_view log_path, const LogContents &contents) {
   const fs::path log = LogFolder(log_path);
   std::vector<std::pair<std::string, uint64_t>> files;
   std::error_code ec;
@@ -141,9 +141,18 @@ bool WriteFinishedLog(std::string_view log_path) {
   for (const auto &[path, size] : files) {
     list.push_back({{"path", path}, {"size", size}});
   }
+  nlohmann::json channels = nlohmann::json::array();
+  for (const LogContents::Channel &channel : contents.channels) {
+    channels.push_back({{"name", channel.name},
+                        {"type", channel.type},
+                        {"count", channel.count}});
+  }
   return WriteEntry(EntryPath(log, "finished"),
                     {{"log", log.filename().string()},
                      {"finished", Now()},
+                     {"seconds", contents.seconds},
+                     {"alliance", contents.alliance},
+                     {"channels", std::move(channels)},
                      {"files", std::move(list)}});
 }
 

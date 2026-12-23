@@ -19,6 +19,8 @@ rust_library(
         "api.rs",
         "condition.rs",
         "lib.rs",
+        "log_comments.rs",
+        "log_report.rs",
         "logs.rs",
         "mcp.rs",
     ],

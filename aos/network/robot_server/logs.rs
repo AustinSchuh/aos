@@ -17,9 +17,14 @@
 //! GET    /logs/{log}/files/{*path}   one of the log's files, as stored, with Range
 //! GET    /logs/{log}/download        the whole log, as stored, as one tar file
 //! POST   /logs/{log}/convert         {"preset": "all"} or {"channels": ["<name> <type>"]}
-//! DELETE /logs/{log}                 deletes the log, its summary and its MCAPs
+//! PUT    /logs/{log}/comments        {"comments": [...]}: merges these into the log's comments,
+//!                                    returning them all: see log_comments.rs
+//! DELETE /logs/{log}                 deletes the log, its summary, its MCAPs and comments
+//! GET    /logs/ready                 whether the robot is ready to log, and why not
 //! GET    /logs/jobs, /logs/jobs/{id} conversions and downloads, and how far along they are
 //! DELETE /logs/jobs/{id}             cancels one, or forgets it if it's finished
+//! POST   /logs/unused                {"log", "source": "/camera1"}: that camera isn't used from
+//!                                    that log on, so isn't missing
 //! DELETE /logs/expected/{name}       forgets an expected log that isn't here
 //! GET    /logs/mcap/{file}           an MCAP, with Range and CORS, for Foxglove
 //! GET    /logs/robot                 laptop: the robot's logs, marked with which are here
@@ -41,17 +46,19 @@ use std::{
     fs,
     io::{self, Read},
     path::{Component, Path, PathBuf},
+    pin::Pin,
     process::{Command, Stdio},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
     },
+    task::{Context, Poll},
     time::{Duration, Instant, SystemTime},
 };
 
 use axum::{
-    body::{Body, Bytes},
-    extract::{Path as UrlPath, State},
+    body::{Body, BodyDataStream, Bytes},
+    extract::{Path as UrlPath, RawQuery, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -68,6 +75,7 @@ use tokio::{
 use tokio_rustls::TlsConnector;
 
 use crate::api::{self, ApiRequest, LatestError};
+use crate::{log_comments, log_report};
 
 /// What loggers name their logs: logger_main, and the vision robot's image_logger.  Each keeps
 /// a `<kind>-current` symlink to the log it last wrote.
@@ -78,6 +86,13 @@ const WRITING_AGE: Duration = Duration::from_secs(60);
 /// The folders, beside the logs, of the logs there should be and those closed properly.
 const EXPECTED_DIR: &str = "expected";
 const FINISHED_DIR: &str = "finished";
+/// Where people's comments on logs are, beside the logs.
+const COMMENTS_DIR: &str = "comments";
+/// What's remembered of deleted logs, and which cameras aren't used any more, beside the logs:
+/// see [`log_report::Past`].
+const PAST_FILE: &str = "past.json";
+/// The jobs that failed and haven't been retried or dismissed, in the output folder.
+const FAILURES_FILE: &str = "failures.json";
 /// What an expected log that never started is called, before its date.
 const MISSING_PREFIX: &str = "missing-";
 /// How long the robot is enabled with nothing logging before that's a missing log.
@@ -91,6 +106,14 @@ const DELETING_PREFIX: &str = ".deleting-";
 const JOYSTICK_STATE: (&str, &str) = ("/frc", "frc.JoystickState");
 /// A JoystickState older than this means robot code isn't running, so the robot is disabled.
 const JOYSTICK_STATE_MAX_AGE: Duration = Duration::from_secs(2);
+/// Starter and filesystem_monitor send these every second or so.
+const STARTER_STATUS: (&str, &str) = ("/aos", "aos.starter.Status");
+const FILESYSTEM_STATUS: (&str, &str) = ("/aos", "aos.util.FilesystemStatus");
+const STATUS_MAX_AGE: Duration = Duration::from_secs(10);
+/// Fewer matches' space than this is worth a warning.
+const FEW_MATCHES: u64 = 5;
+/// 2026-01-01.  A robot that says it's earlier has lost track of time.
+const EARLIEST_NOW: u64 = 1_767_225_600;
 /// How often a conversion on the robot checks that the robot is still disabled.
 const ENABLED_POLL: Duration = Duration::from_millis(500);
 /// How many finished jobs are remembered for the page.
@@ -131,6 +154,10 @@ pub struct LogsOptions {
     /// Conversions only run with at least this many bytes free; 0 for any.  On the robot, this
     /// keeps them from using the space the logger needs.
     pub min_free_bytes: u64,
+    /// The application that writes the logs.
+    pub logger: String,
+    /// The logger doesn't log with this many bytes free, or fewer.
+    pub logger_min_free_bytes: u64,
     pub mode: Mode,
 }
 
@@ -144,6 +171,8 @@ impl LogsOptions {
             presets: None,
             max_download_rate: 0,
             min_free_bytes: 0,
+            logger: "image_logger".to_string(),
+            logger_min_free_bytes: 0,
             mode,
         }
     }
@@ -211,6 +240,8 @@ pub enum JobKind {
     },
     /// Downloads the log from the robot, then converts it with the "all" preset.
     Pull,
+    /// Someone's browser is saving `file`.  Not run like the others: `track_save` follows it.
+    Save { file: String },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -262,6 +293,11 @@ impl Job {
         let (kind, preset, channels) = match &self.kind {
             JobKind::Convert { preset, channels } => ("convert", json!(preset), json!(channels)),
             JobKind::Pull => ("pull", Value::Null, Value::Null),
+            JobKind::Save { .. } => ("save", Value::Null, Value::Null),
+        };
+        let file = match &self.kind {
+            JobKind::Save { file } => json!(file),
+            _ => Value::Null,
         };
         json!({
             "id": self.id,
@@ -269,6 +305,7 @@ impl Job {
             "kind": kind,
             "preset": preset,
             "channels": channels,
+            "file": file,
             "state": self.state.name(),
             "phase": self.phase,
             "error": self.error,
@@ -305,13 +342,18 @@ impl Jobs {
                 || job.state != JobState::Failed
                 || std::mem::discriminant(&job.kind) != std::mem::discriminant(&kind)
         });
+        self.push(log, kind, JobState::Queued)
+    }
+
+    /// Adds a job whatever else there is, returning its ID.
+    fn push(&mut self, log: &str, kind: JobKind, state: JobState) -> u64 {
         self.next_id += 1;
         let id = self.next_id;
         self.jobs.push_back(Job {
             id,
             log: log.to_string(),
             kind,
-            state: JobState::Queued,
+            state,
             phase: String::new(),
             error: None,
             mcap: None,
@@ -319,9 +361,11 @@ impl Jobs {
             total_bytes: 0,
             cancel: Arc::new(AtomicBool::new(false)),
         });
-        // Forget the oldest finished jobs.
+        // Forget the oldest finished jobs, but not failures, of which there's at most one of each
+        // kind for a log.
         while self.jobs.len() > KEPT_JOBS {
-            match self.jobs.iter().position(|job| job.state.finished()) {
+            let forget = |job: &Job| job.state.finished() && job.state != JobState::Failed;
+            match self.jobs.iter().position(forget) {
                 Some(index) => {
                     self.jobs.remove(index);
                 }
@@ -329,6 +373,42 @@ impl Jobs {
             }
         }
         id
+    }
+
+    /// The failures, to keep in a file.
+    fn failures(&self) -> Value {
+        self.jobs
+            .iter()
+            .filter(|job| job.state == JobState::Failed)
+            .map(Job::to_json)
+            .collect()
+    }
+
+    /// Adds the failures in `saved`, from [`Jobs::failures`].
+    fn restore(&mut self, saved: &Value) {
+        for job in saved.as_array().into_iter().flatten() {
+            let Some(log) = job["log"].as_str().filter(|log| is_log_name(log)) else {
+                continue;
+            };
+            let kind = if job["kind"] == "pull" {
+                JobKind::Pull
+            } else {
+                JobKind::Convert {
+                    preset: job["preset"].as_str().unwrap_or("all").to_string(),
+                    channels: job["channels"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|channel| Some(channel.as_str()?.to_string()))
+                        .collect(),
+                }
+            };
+            let id = self.add(log, kind);
+            if let Some(added) = self.get_mut(id) {
+                added.state = JobState::Failed;
+                added.error = Some(job["error"].as_str().unwrap_or("It failed").to_string());
+            }
+        }
     }
 
     /// Starts the oldest queued job, returning it.
@@ -346,14 +426,21 @@ impl Jobs {
 pub struct Logs {
     options: LogsOptions,
     jobs: Mutex<Jobs>,
+    /// Held while writing [`FAILURES_FILE`], so the latest is written last.
+    saving: Mutex<()>,
     wake: Notify,
 }
 
 impl Logs {
     pub fn new(options: LogsOptions) -> Arc<Self> {
+        let mut jobs = Jobs::default();
+        if let Ok(saved) = fs::read(options.output_dir.join(FAILURES_FILE)) {
+            jobs.restore(&serde_json::from_slice(&saved).unwrap_or_default());
+        }
         Arc::new(Self {
             options,
-            jobs: Mutex::new(Jobs::default()),
+            jobs: Mutex::new(jobs),
+            saving: Mutex::new(()),
             wake: Notify::new(),
         })
     }
@@ -366,6 +453,23 @@ impl Logs {
         let id = self.jobs.lock().unwrap().add(log, kind);
         self.wake.notify_one();
         id
+    }
+
+    /// Writes the failures to a file, so restarting doesn't forget them.  A retry isn't written
+    /// until it's finished, so one that's interrupted is still a failure.
+    fn save_failures(&self) {
+        let _saving = self
+            .saving
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let failures = self.jobs.lock().unwrap().failures();
+        let path = self.options.output_dir.join(FAILURES_FILE);
+        if failures == json!([]) && !path.exists() {
+            return;
+        }
+        if let Err(error) = write_json(&path, &failures) {
+            log::warn!("Can't save which /logs jobs failed: {error}");
+        }
     }
 
     fn update(&self, id: u64, f: impl FnOnce(&mut Job)) {
@@ -417,21 +521,31 @@ impl Logs {
 /// The robot's JoystickState, as JSON.  `Ok(None)` if its code isn't running (none, or an old
 /// one), or this is a laptop; `Err` if it can't be told.
 async fn joystick_state(mode: &Mode) -> Result<Option<Value>, ()> {
+    latest(mode, JOYSTICK_STATE, JOYSTICK_STATE_MAX_AGE).await
+}
+
+/// The latest message on `channel`, a name and type, as JSON.  `Ok(None)` if there's none in the
+/// last `max_age`, or this is a laptop; `Err` if it can't be told.
+async fn latest(
+    mode: &Mode,
+    channel: (&str, &str),
+    max_age: Duration,
+) -> Result<Option<Value>, ()> {
     let Mode::Robot { api: Some(api) } = mode else {
         return Ok(None);
     };
     let (reply, answer) = oneshot::channel();
     let request = ApiRequest::Latest {
-        name: JOYSTICK_STATE.0.to_string(),
-        type_: JOYSTICK_STATE.1.to_string(),
-        max_vector_size: 0,
+        name: channel.0.to_string(),
+        type_: channel.1.to_string(),
+        max_vector_size: 1000,
         reply,
     };
     if api.send(request).is_err() {
         return Ok(None);
     }
     match answer.await {
-        Ok(Ok(latest)) if latest.age_ns <= JOYSTICK_STATE_MAX_AGE.as_nanos() as i64 => {
+        Ok(Ok(latest)) if latest.age_ns <= max_age.as_nanos() as i64 => {
             Ok(serde_json::from_str(&latest.json).ok())
         }
         Ok(Ok(_)) | Ok(Err(LatestError::NoChannel | LatestError::NoMessage)) | Err(_) => Ok(None),
@@ -525,6 +639,7 @@ pub async fn run_jobs(logs: Arc<Logs>) {
         let result = match &job.kind {
             JobKind::Convert { preset, channels } => convert(&logs, &job, preset, channels).await,
             JobKind::Pull => pull(&logs, &job).await,
+            JobKind::Save { .. } => Ok(()),
         };
         let cancelled = job.cancel.load(Ordering::Relaxed);
         if let (Err(error), false) = (&result, cancelled) {
@@ -541,6 +656,8 @@ pub async fn run_jobs(logs: Arc<Logs>) {
                 }
             }
         });
+        let logs = logs.clone();
+        let _ = blocking(move || logs.save_failures()).await;
     }
 }
 
@@ -649,7 +766,20 @@ async fn convert(logs: &Logs, job: &Job, preset: &str, channels: &[String]) -> R
             }
             logs.update(job.id, |job| job.phase = phase.to_string());
             let _ = fs::remove_file(source_path(&output));
-            let result = run_log_manager(&options.log_manager, args, stop, robot).await;
+            job.done_bytes.store(0, Ordering::Relaxed);
+            // How much it's written so far.  How much it will isn't known.
+            let written = async {
+                loop {
+                    tokio::time::sleep(ENABLED_POLL).await;
+                    if let Ok(metadata) = tokio::fs::metadata(with_suffix(&output, ".tmp")).await {
+                        job.done_bytes.store(metadata.len(), Ordering::Relaxed);
+                    }
+                }
+            };
+            let result = tokio::select! {
+                result = run_log_manager(&options.log_manager, args, stop, robot) => result,
+                () = written => unreachable!("It never ends"),
+            };
             if result.is_err() {
                 // log_manager writes here, then renames; killed, it can't tidy up.
                 let _ = fs::remove_file(with_suffix(&output, ".tmp"));
@@ -661,6 +791,12 @@ async fn convert(logs: &Logs, job: &Job, preset: &str, channels: &[String]) -> R
     };
     let result = async {
         let summary = options.summary_path(&job.log);
+        // One from before the battery was in them is made again.
+        let read = fs::read(&summary).ok();
+        let read = read.and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+        if read.is_some_and(|summary| !log_report::has_battery(&summary)) {
+            let _ = fs::remove_file(source_path(&summary));
+        }
         make(
             "analyzing",
             vec![
@@ -944,9 +1080,9 @@ fn expected_logs(
     log_dir: &Path,
     logs: &BTreeMap<String, Vec<LogFile>>,
     writing: &BTreeSet<String>,
+    finished: &BTreeMap<String, Value>,
 ) -> Vec<Value> {
     let expected = read_ledger(log_dir, EXPECTED_DIR);
-    let finished = read_ledger(log_dir, FINISHED_DIR);
     let names: BTreeSet<&String> = expected.keys().chain(finished.keys()).collect();
     let mut entries: Vec<Value> = names
         .into_iter()
@@ -1057,16 +1193,27 @@ fn format_local_for_name(seconds: u64) -> String {
     )
 }
 
+/// Writes `json` to `path`, making its folder, so that it's all there or not there even if the
+/// power goes.
+fn write_json(path: &Path, json: &Value) -> io::Result<()> {
+    use std::io::Write;
+    let dir = path.parent().unwrap_or(Path::new("."));
+    fs::create_dir_all(dir)?;
+    let tmp = with_suffix(path, ".tmp");
+    let mut file = fs::File::create(&tmp)?;
+    writeln!(file, "{json:#}")?;
+    file.sync_all()?;
+    fs::rename(&tmp, path)?;
+    fs::File::open(dir)?.sync_all()
+}
+
 /// Adds a log that never started to `expected/`, for a robot whose JoystickState is `state`.
 fn write_missing_log(log_dir: &Path, state: &Value) -> io::Result<String> {
-    use std::io::Write;
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
     let started = format_utc(now);
-    let dir = log_dir.join(EXPECTED_DIR);
-    fs::create_dir_all(&dir)?;
     let base = format!("{MISSING_PREFIX}{}", format_local_for_name(now));
     // A robot without a clock can be at the same time twice.
     let name = (1..)
@@ -1086,14 +1233,7 @@ fn write_missing_log(log_dir: &Path, state: &Value) -> io::Result<String> {
         },
         "free_bytes": free_bytes(log_dir),
     });
-    // All there or not there, even if the power goes.
-    let path = entry_path(log_dir, EXPECTED_DIR, &name);
-    let tmp = with_suffix(&path, ".tmp");
-    let mut file = fs::File::create(&tmp)?;
-    writeln!(file, "{entry:#}")?;
-    file.sync_all()?;
-    fs::rename(&tmp, &path)?;
-    fs::File::open(&dir)?.sync_all()?;
+    write_json(&entry_path(log_dir, EXPECTED_DIR, &name), &entry)?;
     Ok(name)
 }
 
@@ -1179,40 +1319,6 @@ async fn watch_expected(logs: Arc<Logs>) {
 // ------------------------------------------------------------------------------------------
 // The list.
 
-/// What the list says about a log's summary: its matches, and how much went wrong.
-fn summary_brief(summary: &Value) -> Value {
-    let matches: Vec<Value> = summary["matches"]
-        .as_array()
-        .map(|matches| {
-            matches
-                .iter()
-                .map(|m| {
-                    json!({
-                        "label": m["label"],
-                        "match_type": m["match_type"],
-                        "match_number": m["match_number"],
-                        "alliance": m["alliance"],
-                        "event_name": m["event_name"],
-                        "start": m["start"],
-                        "auto_start": m["auto_start"],
-                        "teleop_start": m["teleop_start"],
-                        "end": m["end"],
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let count = |key: &str| summary[key].as_array().map_or(0, Vec::len);
-    json!({
-        "start": summary["start"],
-        "end": summary["end"],
-        "matches": matches,
-        "fault_count": count("faults"),
-        "error_count": count("log_messages"),
-        "min_battery_voltage": summary["min_battery_voltage"],
-    })
-}
-
 /// Every log in `options.log_dir`, newest first, with its files, summary and MCAPs; and
 /// what [`expected_logs`] says.
 fn list_logs(options: &LogsOptions) -> io::Result<(Vec<Value>, Vec<Value>)> {
@@ -1253,20 +1359,57 @@ fn list_logs(options: &LogsOptions) -> io::Result<(Vec<Value>, Vec<Value>)> {
             Err(error) => return Err(error),
         }
     }
-    let expected = expected_logs(&options.log_dir, &logs_files, &writing);
+    let finished = read_ledger(&options.log_dir, FINISHED_DIR);
+    let expected = expected_logs(&options.log_dir, &logs_files, &writing, &finished);
+    let summaries: BTreeMap<&String, Value> = logs_files
+        .keys()
+        .filter_map(|name| {
+            let bytes = fs::read(options.summary_path(name)).ok()?;
+            Some((name, serde_json::from_slice(&bytes).ok()?))
+        })
+        .collect();
+    // What each log lacks that those before it, by the same logger, have.
+    let mut quiet = BTreeMap::new();
+    for kind in LOG_KINDS {
+        let contents: BTreeMap<u64, log_report::Contents> = logs_files
+            .keys()
+            .chain(finished.keys())
+            .filter(|name| log_kind(name) == kind)
+            .filter_map(|name| {
+                let contents = log_report::Contents::of(
+                    finished.get(name).unwrap_or(&Value::Null),
+                    summaries.get(name).unwrap_or(&Value::Null),
+                )?;
+                Some((log_index(name), contents))
+            })
+            .collect();
+        let past = read_past(&options.log_dir, kind);
+        for (index, lacks) in log_report::quiet_channels(&contents, &past) {
+            quiet.insert((kind, index), lacks);
+        }
+    }
 
     let mut logs = Vec::new();
-    for name in names {
-        let Some(files) = logs_files.get(&name) else {
+    for name in &names {
+        let Some(files) = logs_files.get(name) else {
             continue;
         };
         let source = fingerprint(files);
-        let summary_path = options.summary_path(&name);
+        let summary_path = options.summary_path(name);
         let size: u64 = files.iter().map(|file| file.size).sum();
-        let summary = fs::read(&summary_path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-            .map(|summary| summary_brief(&summary));
+        let summary = summaries.get(name).map(log_report::summary_brief);
+        let entry = expected.iter().find(|entry| entry["name"] == json!(name));
+        // Until it's summarized, what its name and the logger say.
+        let mut match_ = log_report::match_in_name(name);
+        if let (Some(match_), Some(alliance)) = (
+            &mut match_,
+            finished
+                .get(name)
+                .and_then(|entry| entry["alliance"].as_str())
+                .filter(|alliance| !alliance.is_empty()),
+        ) {
+            match_["alliance"] = json!(alliance);
+        }
         let prefix = format!("{name}.");
         let log_mcaps: Vec<Value> = mcaps
             .iter()
@@ -1279,12 +1422,14 @@ fn list_logs(options: &LogsOptions) -> io::Result<(Vec<Value>, Vec<Value>)> {
         logs.push(json!({
             "name": name,
             "size": size,
-            "current": writing.contains(&name),
+            "current": writing.contains(name),
             // What became of it, if the logger says which logs it finishes.
-            "recording": expected
-                .iter()
-                .find(|entry| entry["name"] == json!(name))
-                .map(|entry| entry["state"].clone()),
+            "recording": entry.map(|entry| entry["state"].clone()),
+            "started": entry.map(|entry| entry["started"].clone()),
+            "match": match_,
+            // Cameras and others that recorded nothing, though they usually do.
+            "quiet": quiet.get(&(log_kind(name), log_index(name))).cloned().unwrap_or_default(),
+            "comments": read_comments(&options.log_dir, name),
             "files": files
                 .iter()
                 .map(|file| json!({"path": file.path, "size": file.size}))
@@ -1296,6 +1441,248 @@ fn list_logs(options: &LogsOptions) -> io::Result<(Vec<Value>, Vec<Value>)> {
         }));
     }
     Ok((logs, expected))
+}
+
+/// The kind of log `name` is, such as `image_log`.
+fn log_kind(name: &str) -> &str {
+    name.split('-').next().unwrap_or_default()
+}
+
+/// What's remembered of `kind`'s deleted logs.
+fn read_past(log_dir: &Path, kind: &str) -> log_report::Past {
+    let all: Value = fs::read(log_dir.join(PAST_FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    log_report::Past::from_json(&all[kind])
+}
+
+/// Changes what's remembered of `kind`'s deleted logs.
+fn change_past(
+    log_dir: &Path,
+    kind: &str,
+    change: impl FnOnce(&mut log_report::Past),
+) -> io::Result<()> {
+    static CHANGING: Mutex<()> = Mutex::new(());
+    let _changing = CHANGING.lock().unwrap_or_else(|error| error.into_inner());
+    let mut all = json!({});
+    for kind in LOG_KINDS {
+        all[kind] = read_past(log_dir, kind).to_json();
+    }
+    let mut past = read_past(log_dir, kind);
+    change(&mut past);
+    all[kind] = past.to_json();
+    write_json(&log_dir.join(PAST_FILE), &all)
+}
+
+/// Remembers what `log` had, before its entries and summary are deleted, so a camera it had is
+/// still known to be missing from later logs.
+fn remember(options: &LogsOptions, log: &str) {
+    let read = |path: PathBuf| -> Value {
+        fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    };
+    let contents = log_report::Contents::of(
+        &read(entry_path(&options.log_dir, FINISHED_DIR, log)),
+        &read(options.summary_path(log)),
+    );
+    let newest_left = fs::read_dir(&options.log_dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|name| name != log && is_log_name(name) && log_kind(name) == log_kind(log))
+        .map(|name| log_index(&name))
+        .max();
+    let result = change_past(&options.log_dir, log_kind(log), |past| {
+        past.delete(log_index(log), contents.as_ref(), newest_left)
+    });
+    if let Err(error) = result {
+        log::warn!("Can't remember what {log} had: {error}");
+    }
+}
+
+/// The comments on the log `name`: see [`log_comments`].
+fn read_comments(log_dir: &Path, name: &str) -> Value {
+    fs::read(entry_path(log_dir, COMMENTS_DIR, name))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_else(|| json!([]))
+}
+
+/// Merges `comments` into those on the log `name`, returning them all.
+fn merge_comments(log_dir: &Path, name: &str, comments: &Value) -> Result<Value, String> {
+    static MERGING: Mutex<()> = Mutex::new(());
+    let _merging = MERGING.lock().unwrap_or_else(|error| error.into_inner());
+    let ours = read_comments(log_dir, name);
+    let merged = log_comments::merge(&ours, comments)?;
+    if merged != ours {
+        write_json(&entry_path(log_dir, COMMENTS_DIR, name), &merged)
+            .map_err(|error| format!("Can't keep the comments: {error}"))?;
+    }
+    Ok(merged)
+}
+
+/// Makes a laptop's comments on `name` and `robot`'s, `theirs`, the same, returning them.
+async fn sync_comments(
+    options: &LogsOptions,
+    robot: &RobotClient,
+    name: &str,
+    theirs: Value,
+) -> Value {
+    let (log_dir, log) = (options.log_dir.clone(), name.to_string());
+    let (merged, theirs) = match blocking(move || {
+        merge_comments(&log_dir, &log, &theirs).map(|merged| (merged, theirs))
+    })
+    .await
+    {
+        Ok(Ok(both)) => both,
+        Ok(Err(why)) | Err(why) => {
+            log::warn!("Can't merge the robot's comments on {name}: {why}");
+            return Value::Null;
+        }
+    };
+    let news = log_comments::news(&merged, &theirs);
+    if !news.is_empty() {
+        let path = format!("/logs/{}/comments", encode(name));
+        // It's tried again the next time the robot's logs are listed.
+        if let Err(why) = robot.put_json(&path, &json!({"comments": news})).await {
+            log::debug!("Can't send comments on {name} to the robot: {why}");
+        }
+    }
+    merged
+}
+
+/// Whether the robot will log the next match: `state` is the worst of the `checks`', each
+/// `ok`, `warn` or `bad` with a `text` saying why.
+async fn readiness(options: &LogsOptions) -> Value {
+    let check =
+        |name: &str, state: &str, text: String| json!({"name": name, "state": state, "text": text});
+
+    let starter = latest(&options.mode, STARTER_STATUS, STATUS_MAX_AGE).await;
+    let app = starter
+        .as_ref()
+        .ok()
+        .and_then(Option::as_ref)
+        .map(|status| {
+            status["statuses"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|app| app["name"] == json!(options.logger))
+                .map(|app| app["state"].as_str().unwrap_or("RUNNING").to_string())
+        });
+    let logger = &options.logger;
+    let logger_check = match app {
+        Some(Some(state)) if state == "RUNNING" => {
+            check("logger", "ok", "Logger running".to_string())
+        }
+        Some(Some(state)) => check(
+            "logger",
+            "bad",
+            format!(
+                "The logger isn't running: {logger} is {}",
+                state.to_lowercase()
+            ),
+        ),
+        Some(None) => check("logger", "bad", format!("The robot has no {logger}")),
+        None => check(
+            "logger",
+            "warn",
+            "Can't tell whether the logger is running: starter isn't saying".to_string(),
+        ),
+    };
+
+    // The logger goes by the free space it's told is on /.
+    let told = latest(&options.mode, FILESYSTEM_STATUS, STATUS_MAX_AGE)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|status| {
+            status["filesystems"]
+                .as_array()?
+                .iter()
+                .find(|filesystem| filesystem["path"] == "/")?["free_space"]
+                .as_u64()
+        });
+    let log_dir = options.log_dir.clone();
+    let (free, finished) = blocking(move || {
+        (
+            told.or_else(|| free_bytes(&log_dir)),
+            read_ledger(&log_dir, FINISHED_DIR),
+        )
+    })
+    .await
+    .unwrap_or_default();
+    let needed = options.logger_min_free_bytes;
+    let mut latest_logs: Vec<(&String, &Value)> = finished.iter().collect();
+    latest_logs.sort_by_key(|(name, _)| std::cmp::Reverse(log_index(name)));
+    let room = free.map(|free| free.saturating_sub(needed));
+    let matches_left = room.and_then(|room| {
+        log_report::matches_that_fit(room, latest_logs.into_iter().map(|(_, entry)| entry))
+    });
+    let gb = |bytes: u64| bytes / 1_000_000_000;
+    let disk_check = match (free, matches_left) {
+        (None, _) => check(
+            "disk",
+            "warn",
+            "Can't tell how much space is free".to_string(),
+        ),
+        (Some(free), _) if free <= needed => check(
+            "disk",
+            "bad",
+            format!(
+                "Too full to log: {} GB is free, and the logger needs more than {} GB. Delete \
+                 some logs",
+                gb(free),
+                gb(needed)
+            ),
+        ),
+        (Some(free), Some(matches)) => check(
+            "disk",
+            if matches < FEW_MATCHES { "warn" } else { "ok" },
+            match matches {
+                0 => format!("Less than a match of space left ({} GB free)", gb(free)),
+                1 => format!("Room for about 1 more match ({} GB free)", gb(free)),
+                _ => format!(
+                    "Room for about {matches} more matches ({} GB free)",
+                    gb(free)
+                ),
+            },
+        ),
+        (Some(free), None) => check("disk", "ok", format!("{} GB free", gb(free))),
+    };
+
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    // It logs with the wrong time, but the logs are hard to find.
+    let clock_check = if now < EARLIEST_NOW {
+        let date = format_utc(now);
+        check(
+            "clock",
+            "warn",
+            format!("The robot's clock is wrong: it says {}", &date[..10]),
+        )
+    } else {
+        check("clock", "ok", "Clock set".to_string())
+    };
+
+    let checks = [logger_check, disk_check, clock_check];
+    let state = ["bad", "warn"]
+        .into_iter()
+        .find(|state| checks.iter().any(|check| check["state"] == *state))
+        .unwrap_or("ok");
+    json!({
+        "state": state,
+        "checks": checks,
+        "free_bytes": free,
+        "matches_left": matches_left,
+        // For the page to compare with its own.
+        "time": now,
+    })
 }
 
 /// Bytes free where the logs are.
@@ -1674,12 +2061,29 @@ impl RobotClient {
         })
     }
 
-    /// GETs `path` from the robot, from byte `from` on.  Returns the status, the body's length
-    /// if it said, and the body.  HTTP/1.0, so the body is plain bytes up to the close.
+    /// GETs `path` from the robot, from byte `from` on.  Returns what [`Self::send`] does.
     async fn get(
         &self,
         path: &str,
         from: u64,
+    ) -> Result<(u16, Option<u64>, Box<dyn AsyncRead + Unpin + Send>), String> {
+        let range = if from > 0 {
+            format!("Range: bytes={from}-\r\n")
+        } else {
+            String::new()
+        };
+        self.send("GET", path, &range, "").await
+    }
+
+    /// Asks the robot for `path`, with these header lines and body.  Returns the status, the
+    /// body's length if it said, and the body.  HTTP/1.0, so the body is plain bytes up to the
+    /// close.
+    async fn send(
+        &self,
+        method: &str,
+        path: &str,
+        headers: &str,
+        body: &str,
     ) -> Result<(u16, Option<u64>, Box<dyn AsyncRead + Unpin + Send>), String> {
         let tcp = tokio::time::timeout(
             ROBOT_TIMEOUT,
@@ -1704,13 +2108,8 @@ impl RobotClient {
             None => Box::new(tcp),
         };
         let mut stream = BufReader::new(stream);
-        let range = if from > 0 {
-            format!("Range: bytes={from}-\r\n")
-        } else {
-            String::new()
-        };
         let request = format!(
-            "GET {path} HTTP/1.0\r\nHost: {}\r\nUser-Agent: logs_server\r\n{range}\r\n",
+            "{method} {path} HTTP/1.0\r\nHost: {}\r\nUser-Agent: logs_server\r\n{headers}\r\n{body}",
             self.host
         );
         stream
@@ -1741,7 +2140,22 @@ impl RobotClient {
 
     /// GETs `path` as JSON.
     async fn get_json(&self, path: &str) -> Result<Value, String> {
-        let (status, _, mut body) = self.get(path, 0).await?;
+        Self::read_json(self.get(path, 0).await?).await
+    }
+
+    /// PUTs `json` at `path`, returning the answer.
+    async fn put_json(&self, path: &str, json: &Value) -> Result<Value, String> {
+        let body = json.to_string();
+        let headers = format!(
+            "Content-Type: application/json\r\nContent-Length: {}\r\n",
+            body.len()
+        );
+        Self::read_json(self.send("PUT", path, &headers, &body).await?).await
+    }
+
+    async fn read_json(
+        (status, _, mut body): (u16, Option<u64>, Box<dyn AsyncRead + Unpin + Send>),
+    ) -> Result<Value, String> {
         let mut text = Vec::new();
         tokio::time::timeout(ROBOT_TIMEOUT, body.read_to_end(&mut text))
             .await
@@ -1932,6 +2346,9 @@ async fn pull(logs: &Logs, job: &Job) -> Result<(), String> {
         fs::rename(&incoming, &destination)
             .map_err(|error| format!("Can't move the download into place: {error}"))?;
     }
+    if entry["comments"].is_array() {
+        sync_comments(&logs.options, robot, &job.log, entry["comments"].clone()).await;
+    }
     logs.add_job(
         &job.log,
         JobKind::Convert {
@@ -1975,6 +2392,8 @@ pub fn router(logs: Arc<Logs>) -> Router {
     let mut router = Router::new()
         .route("/logs", get(list))
         .route("/logs/info", get(info))
+        .route("/logs/ready", get(ready))
+        .route("/logs/unused", post(stop_using))
         .route("/logs/presets", get(presets))
         .route("/logs/jobs", get(jobs))
         .route("/logs/jobs/{id}", get(job).delete(cancel_job))
@@ -1985,6 +2404,7 @@ pub fn router(logs: Arc<Logs>) -> Router {
         )
         .route("/logs/{log}", axum::routing::delete(delete_log))
         .route("/logs/{log}/summary", get(summary))
+        .route("/logs/{log}/comments", axum::routing::put(put_comments))
         .route("/logs/{log}/files/{*path}", get(file))
         .route("/logs/{log}/download", get(download))
         .route("/logs/{log}/convert", post(convert_log));
@@ -2030,6 +2450,72 @@ async fn info(State(logs): Shared) -> Response {
             "enabled": logs.robot_enabled().await,
         }),
     )
+}
+
+async fn ready(State(logs): Shared) -> Response {
+    if !matches!(logs.options.mode, Mode::Robot { .. }) {
+        return error(StatusCode::NOT_FOUND, "Only a robot is ready to log");
+    }
+    json_response(StatusCode::OK, readiness(&logs.options).await)
+}
+
+/// Someone says a camera, or another source, isn't used any more, so logs don't lack it.
+async fn stop_using(State(logs): Shared, body: String) -> Response {
+    let request: Value = serde_json::from_str(&body).unwrap_or_default();
+    let (Some(log), Some(source)) = (request["log"].as_str(), request["source"].as_str()) else {
+        return error(StatusCode::BAD_REQUEST, "Say which log and source");
+    };
+    if !is_log_name(log) {
+        return bad_log(log);
+    }
+    let (log, source) = (log.to_string(), source.to_string());
+    let result = blocking(move || {
+        change_past(&logs.options.log_dir, log_kind(&log), |past| {
+            past.stop_using(log_index(&log), &source)
+        })
+    })
+    .await;
+    match result {
+        Ok(Ok(())) => json_response(StatusCode::OK, json!({})),
+        Ok(Err(why)) => error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("Can't remember that: {why}"),
+        ),
+        Err(why) => error(StatusCode::INTERNAL_SERVER_ERROR, &why),
+    }
+}
+
+async fn put_comments(
+    State(logs): Shared,
+    UrlPath(log): UrlPath<String>,
+    body: String,
+) -> Response {
+    if !is_log_name(&log) {
+        return bad_log(&log);
+    }
+    let request: Value = match serde_json::from_str(&body) {
+        Ok(request) => request,
+        Err(why) => return error(StatusCode::BAD_REQUEST, &format!("That isn't JSON: {why}")),
+    };
+    let result = blocking(move || {
+        let log_dir = &logs.options.log_dir;
+        if !log_dir.join(&log).is_dir() {
+            return bad_log(&log);
+        }
+        // It's renamed for its match, which would leave the comments behind.
+        if logs_being_written(log_dir).contains(&log) {
+            return error(
+                StatusCode::CONFLICT,
+                "The logger is still writing that log; comment once it's done",
+            );
+        }
+        match merge_comments(log_dir, &log, &request["comments"]) {
+            Ok(comments) => json_response(StatusCode::OK, json!({"comments": comments})),
+            Err(why) => error(StatusCode::BAD_REQUEST, &why),
+        }
+    })
+    .await;
+    result.unwrap_or_else(|why| error(StatusCode::INTERNAL_SERVER_ERROR, &why))
 }
 
 async fn presets(State(logs): Shared) -> Response {
@@ -2137,7 +2623,7 @@ async fn download(State(logs): Shared, UrlPath(log): UrlPath<String>) -> Respons
     if let Ok(value) = HeaderValue::from_str(&format!("attachment; filename=\"{log}.tar\"")) {
         headers.insert(header::CONTENT_DISPOSITION, value);
     }
-    response
+    track_save(&logs, &log, format!("{log}.tar"), response)
 }
 
 async fn convert_log(State(logs): Shared, UrlPath(log): UrlPath<String>, body: String) -> Response {
@@ -2239,10 +2725,12 @@ fn delete_log_files(logs: &Logs, log: &str) -> Response {
         }
         jobs.jobs.retain(|job| job.log != log);
     }
+    logs.save_failures();
+    remember(options, log);
     let summary = options.summary_path(log);
     let _ = fs::remove_file(source_path(&summary));
     let _ = fs::remove_file(summary);
-    for ledger in [EXPECTED_DIR, FINISHED_DIR] {
+    for ledger in [EXPECTED_DIR, FINISHED_DIR, COMMENTS_DIR] {
         let _ = fs::remove_file(entry_path(&options.log_dir, ledger, log));
     }
     if let Ok(entries) = fs::read_dir(options.mcap_dir()) {
@@ -2282,6 +2770,10 @@ async fn forget_expected(State(logs): Shared, UrlPath(name): UrlPath<String>) ->
             "That log is here; delete the log instead",
         );
     }
+    if is_log_name(&name) {
+        let (options, name) = (logs.options.clone(), name.clone());
+        let _ = blocking(move || remember(&options, &name)).await;
+    }
     let mut forgotten = false;
     for ledger in [EXPECTED_DIR, FINISHED_DIR] {
         forgotten |= fs::remove_file(entry_path(log_dir, ledger, &name)).is_ok();
@@ -2305,27 +2797,109 @@ async fn job(State(logs): Shared, UrlPath(id): UrlPath<u64>) -> Response {
 }
 
 async fn cancel_job(State(logs): Shared, UrlPath(id): UrlPath<u64>) -> Response {
-    let mut jobs = logs.jobs.lock().unwrap();
-    let Some(job) = jobs.get_mut(id) else {
-        return error(StatusCode::NOT_FOUND, &format!("There's no job {id}"));
-    };
-    match job.state {
-        JobState::Queued => job.state = JobState::Cancelled,
-        JobState::Running => job.cancel.store(true, Ordering::Relaxed),
-        _ => {
-            let job = job.to_json();
-            jobs.jobs.retain(|job| job.id != id);
-            return json_response(StatusCode::OK, job);
+    let (job, dismissed) = {
+        let mut jobs = logs.jobs.lock().unwrap();
+        let Some(job) = jobs.get_mut(id) else {
+            return error(StatusCode::NOT_FOUND, &format!("There's no job {id}"));
+        };
+        let dismissed = job.state.finished();
+        match job.state {
+            JobState::Queued => job.state = JobState::Cancelled,
+            JobState::Running => job.cancel.store(true, Ordering::Relaxed),
+            _ => {}
         }
+        let json = job.to_json();
+        if dismissed {
+            jobs.jobs.retain(|job| job.id != id);
+        }
+        (json, dismissed)
+    };
+    if dismissed {
+        let _ = blocking(move || logs.save_failures()).await;
     }
-    json_response(StatusCode::OK, job.to_json())
+    json_response(StatusCode::OK, job)
 }
 
-async fn mcap(State(logs): Shared, UrlPath(name): UrlPath<String>, headers: HeaderMap) -> Response {
+/// A download to someone's browser, which says how far it's got as a [`JobKind::Save`].
+struct Save {
+    body: BodyDataStream,
+    logs: Arc<Logs>,
+    id: u64,
+    done: Arc<AtomicU64>,
+    total: u64,
+    cancel: Arc<AtomicBool>,
+}
+
+impl futures::Stream for Save {
+    type Item = Result<Bytes, axum::Error>;
+
+    fn poll_next(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        if self.cancel.load(Ordering::Relaxed) {
+            let cancelled = io::Error::new(io::ErrorKind::ConnectionAborted, "Cancelled");
+            return Poll::Ready(Some(Err(axum::Error::new(cancelled))));
+        }
+        let next = Pin::new(&mut self.body).poll_next(context);
+        if let Poll::Ready(Some(Ok(bytes))) = &next {
+            self.done.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+        }
+        next
+    }
+}
+
+impl Drop for Save {
+    fn drop(&mut self) {
+        // The browser says so itself if it lost the connection.
+        let state = if self.done.load(Ordering::Relaxed) >= self.total {
+            JobState::Done
+        } else {
+            JobState::Cancelled
+        };
+        self.logs.update(self.id, |job| job.state = state);
+    }
+}
+
+/// `response`, a download of `file`, from `log`, listed as a job until it's done.
+fn track_save(logs: &Arc<Logs>, log: &str, file: String, response: Response) -> Response {
+    if !response.status().is_success() {
+        return response;
+    }
+    let total = response
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|length| length.to_str().ok()?.parse().ok())
+        .unwrap_or(0);
+    let (id, done, cancel) = {
+        let mut jobs = logs.jobs.lock().unwrap();
+        let id = jobs.push(log, JobKind::Save { file }, JobState::Running);
+        let Some(job) = jobs.get_mut(id) else {
+            return response;
+        };
+        job.total_bytes = total;
+        (id, job.done_bytes.clone(), job.cancel.clone())
+    };
+    let (parts, body) = response.into_parts();
+    let save = Save {
+        body: body.into_data_stream(),
+        logs: logs.clone(),
+        id,
+        done,
+        total,
+        cancel,
+    };
+    Response::from_parts(parts, Body::from_stream(save))
+}
+
+/// An MCAP.  With `?save=1` it's someone saving it, rather than Foxglove reading parts of it.
+async fn mcap(
+    State(logs): Shared,
+    UrlPath(name): UrlPath<String>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+) -> Response {
     if !name.ends_with(".mcap") || !safe_relative(&name) || name.contains('/') {
         return error(StatusCode::NOT_FOUND, "No such MCAP");
     }
-    serve_file(
+    let response = serve_file(
         &logs.options.mcap_dir().join(&name),
         &headers,
         "application/octet-stream",
@@ -2333,7 +2907,12 @@ async fn mcap(State(logs): Shared, UrlPath(name): UrlPath<String>, headers: Head
         true,
         Some(name.clone()),
     )
-    .await
+    .await;
+    if query.as_deref() == Some("save=1") {
+        let log = name.split('.').next().unwrap_or_default().to_string();
+        return track_save(&logs, &log, name, response);
+    }
+    response
 }
 
 async fn mcap_options() -> Response {
@@ -2346,8 +2925,11 @@ async fn robot_logs(State(logs): Shared) -> Response {
     let Mode::Laptop { robot } = &logs.options.mode else {
         return error(StatusCode::NOT_FOUND, "Only a laptop lists a robot's logs");
     };
-    match robot.get_json("/logs").await {
+    // One from before it could say isn't an error.
+    let (list, ready) = tokio::join!(robot.get_json("/logs"), robot.get_json("/logs/ready"));
+    match list {
         Ok(mut list) => {
+            list["ready"] = ready.unwrap_or(Value::Null);
             // What's here of each of the robot's logs.
             let names: Vec<String> = list["logs"]
                 .as_array()
@@ -2372,6 +2954,10 @@ async fn robot_logs(State(logs): Shared) -> Response {
             if let Some(entries) = list["logs"].as_array_mut() {
                 for log in entries {
                     let name = log["name"].as_str().unwrap_or_default().to_string();
+                    if here.contains_key(&name) && log["comments"].is_array() {
+                        let theirs = log["comments"].take();
+                        log["comments"] = sync_comments(&logs.options, robot, &name, theirs).await;
+                    }
                     let missing = here
                         .get(&name)
                         .map(|files| files_to_pull(&listed_files(log), files).len());
@@ -2467,7 +3053,7 @@ case "$1" in
   presets) echo '{"presets": [{"name": "all", "regexes": [".*"]}]}' ;;
   analyze)
     out="${2#--output=}"
-    echo '{"matches": [{"label": "test_qm7_blue", "match_number": 7}], "faults": [1, 2], "log_messages": [], "min_battery_voltage": null}' > "$out" ;;
+    echo '{"matches": [{"label": "test_qm7_blue", "match_number": 7}], "faults": [1, 2], "log_messages": [], "min_battery_voltage": null, "battery": []}' > "$out" ;;
   convert) printf 'MCAP' > "$last" ;;
   *) exit 2 ;;
 esac
@@ -2920,6 +3506,256 @@ esac
         requests
     }
 
+    /// A robot whose latest messages are in `messages`, by type.
+    fn robot_saying(
+        messages: Arc<Mutex<BTreeMap<&'static str, Value>>>,
+    ) -> mpsc::UnboundedSender<ApiRequest> {
+        let (requests, mut incoming) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Some(request) = incoming.recv().await {
+                if let ApiRequest::Latest { type_, reply, .. } = request {
+                    let message = messages.lock().unwrap().get(type_.as_str()).cloned();
+                    let _ = reply.send(message.ok_or(LatestError::NoMessage).map(|message| {
+                        crate::api::Latest {
+                            monotonic_event_time_ns: 0,
+                            realtime_event_time_ns: 0,
+                            age_ns: 0,
+                            json: message.to_string(),
+                        }
+                    }));
+                }
+            }
+        });
+        requests
+    }
+
+    #[tokio::test]
+    async fn says_whether_its_ready_to_log() {
+        let (logs, _dir) = robot_fixture("ready");
+        let messages = Arc::new(Mutex::new(BTreeMap::new()));
+        let mut options = logs.options.clone();
+        options.mode = Mode::Robot {
+            api: Some(robot_saying(messages.clone())),
+        };
+        options.logger_min_free_bytes = 50_000_000_000;
+        let log_dir = options.log_dir.clone();
+        let router = router(Logs::new(options));
+        let logger = |state: &str| json!({"statuses": [{"name": "other", "state": "RUNNING"}, {"name": "image_logger", "state": state}]});
+        let disk =
+            |gb: u64| json!({"filesystems": [{"path": "/", "free_space": gb * 1_000_000_000}]});
+        let say = |type_, message| messages.lock().unwrap().insert(type_, message);
+        let states = |ready: &Value| {
+            ready["checks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|check| check["state"].as_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+        };
+
+        // Nothing says the logger is running.
+        say(FILESYSTEM_STATUS.1, disk(400));
+        let ready = get_json(&router, "/logs/ready").await;
+        assert_eq!(states(&ready), ["warn", "ok", "ok"]);
+        assert_eq!(ready["matches_left"], Value::Null);
+
+        say(STARTER_STATUS.1, logger("RUNNING"));
+        let ready = get_json(&router, "/logs/ready").await;
+        assert_eq!(
+            (states(&ready).concat(), &ready["state"]),
+            ("okokok".to_string(), &json!("ok"))
+        );
+
+        // Logs of 18 GB a match.
+        write_entry(
+            &log_dir,
+            FINISHED_DIR,
+            IMAGE_LOG,
+            json!({"seconds": 90.0, "files": [{"path": "a", "size": 9_000_000_000u64}]}),
+        );
+        let ready = get_json(&router, "/logs/ready").await;
+        assert_eq!(ready["matches_left"], 19);
+        assert_eq!(
+            ready["checks"][1]["text"],
+            "Room for about 19 more matches (400 GB free)"
+        );
+        say(FILESYSTEM_STATUS.1, disk(100));
+        let ready = get_json(&router, "/logs/ready").await;
+        assert_eq!(
+            (&ready["state"], &ready["matches_left"]),
+            (&json!("warn"), &json!(2))
+        );
+        say(FILESYSTEM_STATUS.1, disk(50));
+        say(STARTER_STATUS.1, logger("STOPPED"));
+        let ready = get_json(&router, "/logs/ready").await;
+        assert_eq!(states(&ready), ["bad", "bad", "ok"]);
+        assert_eq!(ready["state"], "bad");
+    }
+
+    async fn put(router: &Router, uri: &str, body: Value) -> StatusCode {
+        let request = Request::put(uri)
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        send(router, request).await.0
+    }
+
+    /// Saving a file is listed, with how far it's got, until it's done or given up.
+    #[tokio::test]
+    async fn says_how_far_a_save_is() {
+        use futures::StreamExt;
+        let (logs, _dir) = robot_fixture("saves");
+        let mcap_dir = logs.options.mcap_dir();
+        fs::create_dir_all(&mcap_dir).unwrap();
+        fs::write(mcap_dir.join(format!("{OLDER}.mcap")), vec![7; 3 * CHUNK]).unwrap();
+        let router = router(logs.clone());
+        let get = |uri: String| {
+            let request = Request::get(uri).body(Body::empty()).unwrap();
+            router.clone().oneshot(request)
+        };
+        let jobs = || logs.jobs_json().as_array().unwrap().clone();
+
+        // Foxglove reading it isn't saving it.
+        let uri = format!("/logs/mcap/{OLDER}.mcap");
+        drop(get(uri.clone()).await.unwrap());
+        assert!(jobs().is_empty());
+
+        let mut body = get(format!("{uri}?save=1"))
+            .await
+            .unwrap()
+            .into_body()
+            .into_data_stream();
+        body.next().await.unwrap().unwrap();
+        let job = jobs()[0].clone();
+        assert_eq!(
+            (&job["kind"], &job["state"]),
+            (&json!("save"), &json!("running"))
+        );
+        assert_eq!(job["log"], OLDER);
+        assert_eq!(job["file"], format!("{OLDER}.mcap"));
+        assert_eq!(job["total_bytes"], 3 * CHUNK);
+        let done = job["done_bytes"].as_u64().unwrap();
+        assert!(done > 0 && done < 3 * CHUNK as u64, "{done}");
+        while let Some(frame) = body.next().await {
+            frame.unwrap();
+        }
+        drop(body);
+        assert_eq!(jobs()[0]["state"], "done");
+
+        // Given up, or cancelled here.
+        let uri = format!("/logs/{OLDER}/download");
+        drop(get(uri.clone()).await.unwrap());
+        assert_eq!(jobs()[1]["state"], "cancelled");
+        let mut body = get(uri).await.unwrap().into_body().into_data_stream();
+        let id = jobs()[2]["id"].clone();
+        assert_eq!(
+            delete(&router, &format!("/logs/jobs/{id}")).await,
+            StatusCode::OK
+        );
+        assert!(body.next().await.unwrap().is_err());
+        drop(body);
+        assert_eq!(jobs()[2]["state"], "cancelled");
+    }
+
+    #[tokio::test]
+    async fn keeps_comments() {
+        let (logs, _dir) = robot_fixture("comments");
+        let log_dir = logs.options.log_dir.clone();
+        let router = router(logs);
+        let uri = format!("/logs/{OLDER}/comments");
+        let comment = json!({"id": "a", "version": 1, "author": "Sam", "text": "<b>Why?</b>",
+                             "created_ms": 1, "at_ms": 12500});
+        let body = json!({"comments": [comment]});
+        assert_eq!(put(&router, &uri, body.clone()).await, StatusCode::OK);
+        let list = get_json(&router, "/logs").await;
+        assert_eq!(list["logs"][0]["comments"], json!([]));
+        assert_eq!(list["logs"][1]["comments"][0]["text"], "<b>Why?</b>");
+        assert_eq!(list["logs"][1]["comments"][0]["at_ms"], 12500);
+
+        for bad in [json!({}), json!({"comments": [{"id": "a"}]})] {
+            assert_eq!(put(&router, &uri, bad).await, StatusCode::BAD_REQUEST);
+        }
+        for log in ["comments", "fbs_log-999"] {
+            let uri = format!("/logs/{log}/comments");
+            assert_eq!(
+                put(&router, &uri, body.clone()).await,
+                StatusCode::NOT_FOUND
+            );
+        }
+
+        // Nor on one that's being written, which will be renamed.
+        let uri = format!("/logs/{LOG}/comments");
+        assert_eq!(put(&router, &uri, body).await, StatusCode::CONFLICT);
+
+        // They go with the log.
+        let entry = entry_path(&log_dir, COMMENTS_DIR, OLDER);
+        assert!(entry.exists());
+        assert_eq!(
+            delete(&router, &format!("/logs/{OLDER}")).await,
+            StatusCode::OK
+        );
+        assert!(!entry.exists());
+    }
+
+    /// The list says which match a log is of, and that a camera is missing from it, before
+    /// anything has read it.
+    #[tokio::test]
+    async fn says_what_match_and_whats_missing() {
+        let (logs, _dir) = robot_fixture("quiet");
+        let log_dir = logs.options.log_dir.clone();
+        let channel =
+            |name: &str| json!({"name": name, "type": "frc.vision.CameraImage", "count": 900});
+        let name = |index: u32| format!("image_log-06{index}_2026-03-14_10-00-00-MOSE-q{index}");
+        for (index, cameras) in [(1, vec!["/camera0", "/camera1"]), (2, vec!["/camera0"])] {
+            make_log(&log_dir, &name(index), &[("a", b"1")]);
+            let channels: Vec<Value> = cameras.into_iter().map(channel).collect();
+            let entry = json!({"seconds": 9.0, "alliance": "red", "channels": channels,
+                               "files": [{"path": "a", "size": 1}]});
+            write_entry(&log_dir, FINISHED_DIR, &name(index), entry);
+        }
+        let router = router(logs);
+        let list = get_json(&router, "/logs").await;
+        let log = |name: &str| {
+            let logs = list["logs"].as_array().unwrap();
+            logs.iter().find(|log| log["name"] == json!(name)).unwrap()
+        };
+        assert_eq!(log(&name(1))["quiet"], json!([]));
+        let quiet = &log(&name(2))["quiet"];
+        assert_eq!(quiet.as_array().unwrap().len(), 1);
+        assert_eq!(
+            (&quiet[0]["source"], &quiet[0]["camera"]),
+            (&json!("/camera1"), &json!(true))
+        );
+        assert_eq!(log(&name(2))["match"]["match_number"], 2);
+        assert_eq!(log(&name(2))["match"]["alliance"], "red");
+        assert_eq!(log(LOG)["match"], Value::Null);
+
+        // It's still missing once the log that had it is deleted.
+        let quiet = || async {
+            let list = get_json(&router, "/logs").await;
+            let logs = list["logs"].as_array().unwrap().clone();
+            let log = logs.iter().find(|log| log["name"] == json!(name(2)));
+            log.unwrap()["quiet"].as_array().unwrap().len()
+        };
+        assert_eq!(
+            delete(&router, &format!("/logs/{}", name(1))).await,
+            StatusCode::OK
+        );
+        assert_eq!(quiet().await, 1);
+        // Until someone says it isn't used.
+        let unused = |body: Value| {
+            let body = Body::from(body.to_string());
+            send(&router, Request::post("/logs/unused").body(body).unwrap())
+        };
+        assert_eq!(
+            unused(json!({"log": name(2)})).await.0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(quiet().await, 1);
+        let body = json!({"log": name(2), "source": "/camera1"});
+        assert_eq!(unused(body).await.0, StatusCode::OK);
+        assert_eq!(quiet().await, 0);
+    }
+
     #[tokio::test]
     async fn refuses_to_convert_while_enabled() {
         let (logs, dir) = robot_fixture("enabled");
@@ -2963,7 +3799,15 @@ esac
         let (robot, _robot_dir) = robot_fixture("pull_robot");
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        tokio::spawn(crate::serve_http(listener, router(robot)));
+        // The logger is done with it, so it can have comments.
+        fs::remove_file(robot.options.log_dir.join("fbs_log-current")).unwrap();
+        let robot_router = router(robot);
+        let commented = json!({"comments": [
+            {"id": "robots", "version": 1, "author": "Alex", "text": "Jammed", "created_ms": 2}
+        ]});
+        let uri = format!("/logs/{LOG}/comments");
+        assert_eq!(put(&robot_router, &uri, commented).await, StatusCode::OK);
+        tokio::spawn(crate::serve_http(listener, robot_router.clone()));
 
         let laptop_dir = temp_dir("pull_laptop");
         let log_dir = laptop_dir.join("frc_logs");
@@ -2979,6 +3823,7 @@ esac
 
         let listed = get_json(&router, "/logs/robot").await;
         assert_eq!(listed["connected"], true);
+        assert_eq!(listed["ready"]["checks"][2]["state"], "ok");
         assert_eq!(listed["logs"].as_array().unwrap().len(), 2);
         assert_eq!(listed["logs"][0]["on_laptop"], false);
 
@@ -3032,6 +3877,24 @@ esac
             get_json(&router, "/logs/robot").await["logs"][0]["on_laptop"],
             true
         );
+        // Comments come with it, and go both ways from then on.
+        let comment = |id: &str| json!({"id": id, "version": 1, "author": "Sam", "text": "Why?", "created_ms": 1});
+        let uri = format!("/logs/{LOG}/comments");
+        let on = |list: Value| {
+            let comments = list["logs"][0]["comments"].as_array().unwrap().clone();
+            let ids = comments
+                .iter()
+                .map(|c| c["id"].as_str().unwrap().to_string());
+            ids.collect::<Vec<_>>()
+        };
+        assert_eq!(on(get_json(&router, "/logs").await), ["robots"]);
+        let body = json!({"comments": [comment("laptops")]});
+        assert_eq!(put(&router, &uri, body).await, StatusCode::OK);
+        assert_eq!(on(get_json(&robot_router, "/logs").await), ["robots"]);
+        let both = ["laptops", "robots"];
+        assert_eq!(on(get_json(&router, "/logs/robot").await), both);
+        assert_eq!(on(get_json(&robot_router, "/logs").await), both);
+
         // The other log stayed on the robot.
         assert!(!log_dir.join(OLDER).exists());
         assert_eq!(get_json(&router, "/logs/info").await["mode"], "laptop");
@@ -3194,7 +4057,9 @@ esac
     async fn failures_stay_until_dismissed_or_retried() {
         let (logs, dir) = robot_fixture("failures");
         tokio::spawn(run_jobs(logs.clone()));
-        let router = router(logs);
+        let router = router(logs.clone());
+        // As after restarting.
+        let restarted = || Logs::new(logs.options().clone()).jobs_json();
         fs::write(dir.join("fail"), "").unwrap();
         let uri = format!("/logs/{OLDER}/convert");
         let (_, job) = post(&router, &uri).await;
@@ -3211,10 +4076,28 @@ esac
         assert_eq!(jobs["jobs"].as_array().unwrap().len(), 1);
         assert_eq!(jobs["jobs"][0]["id"], second);
 
+        // However many other jobs there are, and after restarting.
+        {
+            let mut jobs = logs.jobs.lock().unwrap();
+            for index in 0..2 * KEPT_JOBS {
+                let id = jobs.add(&format!("fbs_log-{index}"), JobKind::Pull);
+                jobs.get_mut(id).unwrap().state = JobState::Done;
+            }
+            assert_eq!(jobs.failures()[0]["id"], second);
+            assert!(jobs.jobs.len() <= KEPT_JOBS);
+            jobs.jobs.retain(|job| job.id == second);
+        }
+        let again = restarted();
+        assert_eq!(again.as_array().unwrap().len(), 1);
+        for field in ["log", "kind", "preset", "channels", "state", "error"] {
+            assert_eq!(again[0][field], jobs["jobs"][0][field], "{field}");
+        }
+
         // Dismissing forgets it.
         let dismiss = format!("/logs/jobs/{second}");
         assert_eq!(delete(&router, &dismiss).await, StatusCode::OK);
         assert_eq!(get_json(&router, "/logs/jobs").await["jobs"], json!([]));
+        assert_eq!(restarted(), json!([]));
     }
 
     /// Enabling the robot stops a conversion, says so, and leaves nothing half done.

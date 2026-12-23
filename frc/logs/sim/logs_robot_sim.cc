@@ -12,7 +12,8 @@
 //   - image_logger (frc/vision/camera/image_logger_lib.h), writing real logs;
 // and in place of the hardware:
 //   - the driver station: JoystickState, as the commands say;
-//   - a camera, sending frames that don't compress, so logs have some size;
+//   - two cameras, sending frames that don't compress, so logs have some size;
+//   - starter, saying whether image_logger is running, and the battery;
 //   - the disk's free space, as image_logger is told it.
 //
 // It keeps its logs in --dir, so stopping it and starting it again is the robot
@@ -20,7 +21,9 @@
 
 #include <unistd.h>
 
+#include <array>
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -50,8 +53,11 @@
 #include "aos/events/tokio_simulation.h"
 #include "aos/flatbuffer_merge.h"
 #include "aos/init.h"
+#include "aos/logging/log_message_generated.h"
+#include "aos/starter/starter_generated.h"
 #include "aos/util/filesystem_generated.h"
 #include "frc/input/joystick_state_generated.h"
+#include "frc/input/robot_state_generated.h"
 #include "frc/logs/log_manager.h"
 #include "frc/vision/camera/image_logger_lib.h"
 #include "frc/vision/vision_generated.h"
@@ -86,13 +92,19 @@ namespace {
 namespace fs = std::filesystem;
 
 constexpr char kHelp[] = R"(Commands:
-  enable            the robot is enabled
+  enable            the robot is enabled, in teleop
+  auto              it's enabled, in auto
   disable
   match <number>    it's on the field for this qualification match; 0 for none
   logger stop       stops image_logger, as starter does
   logger start
   disk full         image_logger is told there's too little space to log
   disk ok
+  camera stop       camera 1 stops sending
+  camera start
+  brownout          the robot browns out for half a second
+  error             a program logs an error
+  crash             a program logs a fatal error
   power off         stops at once, as losing power does; run it again to reboot
   status
   quit)";
@@ -172,8 +184,13 @@ class SimulatedRobot {
         joystick_sender_(event_loop->MakeSender<frc::JoystickState>("/frc")),
         filesystem_sender_(
             event_loop->MakeSender<aos::util::FilesystemStatus>("/aos")),
-        camera_sender_(
-            event_loop->MakeSender<frc::vision::CameraImage>("/camera0")) {
+        starter_sender_(event_loop->MakeSender<aos::starter::Status>("/aos")),
+        robot_state_sender_(event_loop->MakeSender<frc::RobotState>("/frc")),
+        log_sender_(
+            event_loop->MakeSender<aos::logging::LogMessageFbs>("/aos")),
+        camera_senders_{
+            event_loop->MakeSender<frc::vision::CameraImage>("/camera0"),
+            event_loop->MakeSender<frc::vision::CameraImage>("/camera1")} {
     std::mt19937 random(971);
     noise_.resize(kRows * kCols);
     for (uint8_t &pixel : noise_) pixel = random();
@@ -182,13 +199,21 @@ class SimulatedRobot {
         [this](int) {
           for (const std::string &line : commands_.Take()) Handle(line);
           SendJoystickState();
+          SendRobotState();
         },
         std::chrono::milliseconds(20));
-    event_loop->AddPhasedLoop([this](int) { SendFilesystemStatus(); },
-                              std::chrono::seconds(1));
+    event_loop->AddPhasedLoop(
+        [this](int) {
+          SendFilesystemStatus();
+          SendStarterStatus();
+        },
+        std::chrono::seconds(1));
     if (const double rate = absl::GetFlag(FLAGS_camera_rate); rate > 0) {
       event_loop->AddPhasedLoop(
-          [this](int) { SendImage(); },
+          [this](int) {
+            SendImage(&camera_senders_[0]);
+            if (camera_1_) SendImage(&camera_senders_[1]);
+          },
           std::chrono::nanoseconds(static_cast<int64_t>(1e9 / rate)));
     }
   }
@@ -210,8 +235,10 @@ class SimulatedRobot {
     int match;
     if (command.empty()) {
       return;
-    } else if (command == "enable" || command == "disable") {
-      enabled_ = command == "enable";
+    } else if (command == "enable" || command == "auto" ||
+               command == "disable") {
+      enabled_ = command != "disable";
+      autonomous_ = command == "auto";
     } else if (words.size() == 2 && words[0] == "match" &&
                absl::SimpleAtoi(words[1], &match) && match >= 0) {
       match_ = match;
@@ -228,6 +255,15 @@ class SimulatedRobot {
     } else if (command == "disk full" || command == "disk ok") {
       // image_logger hears within a second; the channel allows one a second.
       disk_full_ = command == "disk full";
+    } else if (command == "camera stop" || command == "camera start") {
+      camera_1_ = command == "camera start";
+    } else if (command == "brownout") {
+      brownout_until_ =
+          event_loop_->monotonic_now() + std::chrono::milliseconds(500);
+    } else if (command == "error") {
+      SendLogMessage(aos::logging::Level::kERROR, "Lost the CAN bus");
+    } else if (command == "crash") {
+      SendLogMessage(aos::logging::Level::kFATAL, "Check failed: x == y");
     } else if (command == "power off") {
       std::cout << "Power off" << std::endl;
       _exit(0);
@@ -238,10 +274,14 @@ class SimulatedRobot {
       std::cout << kHelp << std::endl;
       return;
     }
-    std::cout << (enabled_ ? "Enabled" : "Disabled") << ", "
+    std::cout << (!enabled_     ? "Disabled"
+                  : autonomous_ ? "Enabled in auto"
+                                : "Enabled")
+              << ", "
               << (match_ > 0 ? absl::StrCat("match ", match_) : "no match")
               << ", logger " << (logger_ != nullptr ? "running" : "stopped")
-              << ", disk " << (disk_full_ ? "full" : "ok") << std::endl;
+              << ", disk " << (disk_full_ ? "full" : "ok") << ", camera 1 "
+              << (camera_1_ ? "on" : "off") << std::endl;
   }
 
   void SendJoystickState() {
@@ -249,6 +289,7 @@ class SimulatedRobot {
     const auto event_name = builder.fbb()->CreateString("sim");
     frc::JoystickState::Builder state(*builder.fbb());
     state.add_enabled(enabled_);
+    state.add_autonomous(autonomous_);
     state.add_alliance(frc::Alliance::kBlue);
     if (match_ > 0) {
       state.add_match_type(frc::MatchType::kQualification);
@@ -258,6 +299,46 @@ class SimulatedRobot {
       state.add_fms_attached(true);
     }
     builder.CheckOk(builder.Send(state.Finish()));
+  }
+
+  // Working the robot pulls the battery down.
+  void SendRobotState() {
+    const bool browned_out = event_loop_->monotonic_now() < brownout_until_;
+    auto builder = robot_state_sender_.MakeBuilder();
+    frc::RobotState::Builder state(*builder.fbb());
+    state.add_browned_out(browned_out);
+    const double seconds = aos::time::DurationInSeconds(
+        event_loop_->monotonic_now().time_since_epoch());
+    state.add_voltage_battery(browned_out ? 6.2
+                              : enabled_  ? 11.2 + 0.8 * std::sin(3.0 * seconds)
+                                          : 12.6);
+    builder.CheckOk(builder.Send(state.Finish()));
+  }
+
+  void SendLogMessage(aos::logging::Level level, std::string_view text) {
+    auto builder = log_sender_.MakeBuilder();
+    const auto message = builder.fbb()->CreateString(text);
+    const auto name = builder.fbb()->CreateString("superstructure");
+    aos::logging::LogMessageFbs::Builder log(*builder.fbb());
+    log.add_message(message);
+    log.add_name(name);
+    log.add_level(level);
+    builder.CheckOk(builder.Send(log.Finish()));
+  }
+
+  void SendStarterStatus() {
+    auto builder = starter_sender_.MakeBuilder();
+    const auto name = builder.fbb()->CreateString("image_logger");
+    aos::starter::ApplicationStatus::Builder app(*builder.fbb());
+    app.add_name(name);
+    app.add_state(logger_ != nullptr ? aos::starter::State::RUNNING
+                                     : aos::starter::State::STOPPED);
+    const auto apps = builder.fbb()->CreateVector(
+        std::vector<flatbuffers::Offset<aos::starter::ApplicationStatus>>{
+            app.Finish()});
+    aos::starter::Status::Builder status(*builder.fbb());
+    status.add_statuses(apps);
+    builder.CheckOk(builder.Send(status.Finish()));
   }
 
   void SendFilesystemStatus() {
@@ -274,8 +355,8 @@ class SimulatedRobot {
     builder.CheckOk(builder.Send(status.Finish()));
   }
 
-  void SendImage() {
-    auto builder = camera_sender_.MakeBuilder();
+  void SendImage(aos::Sender<frc::vision::CameraImage> *sender) {
+    auto builder = sender->MakeBuilder();
     const auto data = builder.fbb()->CreateVector(noise_.data(), noise_.size());
     frc::vision::CameraImage::Builder image(*builder.fbb());
     image.add_rows(kRows);
@@ -293,13 +374,20 @@ class SimulatedRobot {
   const fs::path log_dir_;
   aos::Sender<frc::JoystickState> joystick_sender_;
   aos::Sender<aos::util::FilesystemStatus> filesystem_sender_;
-  aos::Sender<frc::vision::CameraImage> camera_sender_;
+  aos::Sender<aos::starter::Status> starter_sender_;
+  aos::Sender<frc::RobotState> robot_state_sender_;
+  aos::Sender<aos::logging::LogMessageFbs> log_sender_;
+  std::array<aos::Sender<frc::vision::CameraImage>, 2> camera_senders_;
   std::vector<uint8_t> noise_;
   Commands commands_;
 
   // Running unless it's been stopped, owned by the simulation.
   LoggerApplication *logger_ = nullptr;
   bool enabled_ = false;
+  bool autonomous_ = false;
+  bool camera_1_ = true;
+  aos::monotonic_clock::time_point brownout_until_ =
+      aos::monotonic_clock::min_time;
   int match_ = 0;
   bool disk_full_ = false;
 };

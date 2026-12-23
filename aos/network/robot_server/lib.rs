@@ -6,6 +6,8 @@
 
 pub mod api;
 pub mod condition;
+pub mod log_comments;
+pub mod log_report;
 pub mod logs;
 pub mod mcp;
 
@@ -214,6 +216,12 @@ pub struct Flags {
     /// needs to log, so converting can't stop it.  0 for no limit.
     #[arg(long, default_value_t = 55 << 30)]
     pub logs_min_free_bytes: u64,
+    /// The application that writes the logs, which `/logs/ready` checks is running.
+    #[arg(long, default_value = "image_logger")]
+    pub logs_logger: String,
+    /// The logger doesn't log with this many bytes free, or fewer.  image_logger's 50 GiB.
+    #[arg(long, default_value_t = 50 << 30)]
+    pub logs_logger_min_free_bytes: u64,
 }
 
 impl Flags {
@@ -248,6 +256,8 @@ impl Flags {
         options.presets = self.logs_presets.clone();
         options.max_download_rate = self.logs_max_download_rate;
         options.min_free_bytes = self.logs_min_free_bytes;
+        options.logger = self.logs_logger.clone();
+        options.logger_min_free_bytes = self.logs_logger_min_free_bytes;
         Some(options)
     }
 
@@ -1564,7 +1574,8 @@ mod tests {
         assert_eq!(options.presets, Some(PathBuf::from("p.json")));
         assert_eq!(options.max_download_rate, 20_000_000);
         // More than image_logger's 50 GiB.
-        assert!(options.min_free_bytes > 50 << 30);
+        assert_eq!(options.logger_min_free_bytes, 50 << 30);
+        assert!(options.min_free_bytes > options.logger_min_free_bytes);
         let exe_dir = std::env::current_exe()
             .unwrap()
             .parent()

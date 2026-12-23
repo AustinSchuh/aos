@@ -52,12 +52,21 @@ TEST_F(LogLedgerTest, FollowsALogFromStartToFinish) {
 
   WriteFile(dir_ / name / "b.bfbs", "12345");
   WriteFile(dir_ / name / "orin" / "a.bfbs", "123");
-  ASSERT_TRUE(WriteFinishedLog(dir_.string() + "/" + name + "/"));
+  ASSERT_TRUE(WriteFinishedLog(
+      dir_.string() + "/" + name + "/",
+      {.seconds = 12.5,
+       .alliance = "red",
+       .channels = {{"/camera0", "frc.vision.CameraImage", 60}}}));
   const nlohmann::json finished = Read(dir_ / "finished" / (name + ".json"));
   EXPECT_EQ(finished["log"], name);
   EXPECT_EQ(finished["files"],
             nlohmann::json::parse(R"([{"path": "b.bfbs", "size": 5},
                                       {"path": "orin/a.bfbs", "size": 3}])"));
+
+  EXPECT_EQ(finished["seconds"], 12.5);
+  EXPECT_EQ(finished["alliance"], "red");
+  EXPECT_EQ(finished["channels"], nlohmann::json::parse(R"([
+      {"name": "/camera0", "type": "frc.vision.CameraImage", "count": 60}])"));
 
   // Nothing half-written is left.
   for (const fs::directory_entry &entry :

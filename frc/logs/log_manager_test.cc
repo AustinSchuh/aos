@@ -134,6 +134,35 @@ TEST(MatchTrackerTest, SplitsBackToBackMatches) {
   EXPECT_EQ(tracker.matches()[1].Label(), "pm2");
 }
 
+// A dip shorter than the period is kept, and a voltage that wasn't filled in
+// isn't.
+TEST(FaultCollectorTest, KeepsBatteryDips) {
+  FaultCollector faults;
+  faults.AddRobotState(AtSeconds(1.0), false, 12.0);
+  faults.AddRobotState(AtSeconds(1.1), false, 7.0);
+  faults.AddRobotState(AtSeconds(1.2), false, 12.0);
+  faults.AddRobotState(AtSeconds(1.6), false, 0.0);
+  faults.AddRobotState(AtSeconds(2.1), false, 11.5);
+  ASSERT_EQ(faults.battery().size(), 2u);
+  EXPECT_EQ(faults.battery()[0].first, 7.0);
+  EXPECT_EQ(faults.battery()[0].second.monotonic, AtSeconds(1.1).monotonic);
+  EXPECT_EQ(faults.battery()[1].first, 11.5);
+}
+
+TEST(FaultCollectorTest, SeparatesBrownouts) {
+  FaultCollector faults;
+  faults.AddRobotState(AtSeconds(1.0), false, 12.0);
+  faults.AddRobotState(AtSeconds(2.0), true, 6.5);
+  faults.AddRobotState(AtSeconds(3.0), true, 6.1);
+  faults.AddRobotState(AtSeconds(4.0), false, 11.0);
+  faults.AddRobotState(AtSeconds(5.0), true, 0.0);
+  ASSERT_EQ(faults.brownouts().size(), 2u);
+  EXPECT_EQ(faults.brownouts()[0].start.monotonic, AtSeconds(2.0).monotonic);
+  EXPECT_EQ(faults.brownouts()[0].end.monotonic, AtSeconds(3.0).monotonic);
+  EXPECT_EQ(faults.brownouts()[0].min_volts, 6.1);
+  EXPECT_TRUE(ToJson(faults.brownouts()[1])["min_volts"].is_null());
+}
+
 TEST(LogTimeTest, FoxgloveTimeUsesMonotonicClock) {
   const nlohmann::json json = ToJson(AtSeconds(123.5));
   EXPECT_EQ(json["foxglove_time"], "1970-01-01T00:02:03.5Z");
@@ -317,6 +346,17 @@ TEST_F(LogManagerLogTest, AnalyzeFindsMatchFaultsAndErrors) {
 
   ASSERT_FALSE(summary["min_battery_voltage"].is_null());
   EXPECT_DOUBLE_EQ(summary["min_battery_voltage"]["volts"].get<double>(), 7.5);
+
+  EXPECT_DOUBLE_EQ(match["min_battery_voltage"]["volts"].get<double>(), 7.5);
+  ASSERT_FALSE(summary["battery"].empty());
+  double lowest = 100.0;
+  for (const auto &sample : summary["battery"]) {
+    lowest = std::min(lowest, sample[1].get<double>());
+  }
+  EXPECT_DOUBLE_EQ(lowest, 7.5);
+  ASSERT_EQ(summary["brownouts"].size(), 1u);
+  EXPECT_DOUBLE_EQ(summary["brownouts"][0]["min_volts"].get<double>(), 7.5);
+  EXPECT_EQ(summary["brownouts"][0]["start"], summary["brownouts"][0]["end"]);
 
   bool saw_brownout = false;
   bool saw_read_failed = false;

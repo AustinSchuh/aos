@@ -7,12 +7,14 @@
 // so servers run these through the log_manager binary in a child process
 // rather than calling them in-process.
 
+#include <chrono>
 #include <cstdint>
 #include <map>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include "nlohmann/json.hpp"
@@ -127,6 +129,8 @@ class MatchTracker {
     std::optional<LogTime> auto_end;
     std::optional<LogTime> teleop_start;
     std::optional<LogTime> teleop_end;
+    // The lowest battery voltage during it, and when.
+    std::optional<std::pair<double, LogTime>> min_battery_voltage;
 
     // A short label like "2026cabl_qm12_red".
     std::string Label() const;
@@ -139,6 +143,7 @@ class MatchTracker {
   };
 
   void Add(const LogTime &time, const frc::JoystickState &state);
+  void AddBatteryVoltage(const LogTime &time, double volts);
   void Finish();
 
   const std::vector<Match> &matches() const { return matches_; }
@@ -180,6 +185,15 @@ class FaultCollector {
     std::string message;
   };
 
+  // A time the robot was browned out, from the first RobotState which said so
+  // to the last.
+  struct Brownout {
+    LogTime start;
+    LogTime end;
+    // The lowest battery voltage during it, or 0 if it isn't known.
+    double min_volts = 0.0;
+  };
+
   explicit FaultCollector(size_t max_log_messages = 500)
       : max_log_messages_(max_log_messages) {}
 
@@ -195,10 +209,17 @@ class FaultCollector {
                      double voltage_battery);
 
   std::vector<Fault> faults() const;
+  const std::vector<Brownout> &brownouts() const { return brownouts_; }
   const std::vector<LogMessage> &log_messages() const { return log_messages_; }
   uint64_t dropped_log_messages() const { return dropped_log_messages_; }
   const std::optional<std::pair<double, LogTime>> &min_battery_voltage() const {
     return min_battery_voltage_;
+  }
+  // The battery's voltage through the log, to graph: the lowest reading in each
+  // kBatteryPeriod which has any, so short dips are still there.
+  static constexpr std::chrono::milliseconds kBatteryPeriod{500};
+  const std::vector<std::pair<double, LogTime>> &battery() const {
+    return battery_;
   }
 
  private:
@@ -211,14 +232,19 @@ class FaultCollector {
   std::vector<LogMessage> log_messages_;
   uint64_t dropped_log_messages_ = 0;
   std::optional<std::pair<double, LogTime>> min_battery_voltage_;
+  std::vector<std::pair<double, LogTime>> battery_;
+  std::vector<Brownout> brownouts_;
+  bool browned_out_ = false;
 };
 
 nlohmann::json ToJson(const FaultCollector::Fault &fault);
 nlohmann::json ToJson(const FaultCollector::LogMessage &message);
+nlohmann::json ToJson(const FaultCollector::Brownout &brownout);
 
 // Replays a log once and returns its summary: time range, channels with
-// message counts, matches, enabled periods, faults, error log messages, and
-// the minimum battery voltage.  `node` may be empty for single-node logs.
+// message counts, matches, enabled periods, faults, brownouts, error log
+// messages, and the minimum battery voltage.  `node` may be empty for
+// single-node logs.
 nlohmann::json AnalyzeLog(const std::vector<std::string> &log_paths,
                           const std::string &node);
 

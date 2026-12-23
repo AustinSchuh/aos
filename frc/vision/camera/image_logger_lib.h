@@ -71,6 +71,9 @@ class ImageLogger {
   aos::monotonic_clock::time_point last_disable_time_ =
       aos::monotonic_clock::min_time;
   aos::monotonic_clock::time_point last_rotation_time_;
+  aos::monotonic_clock::time_point start_time_;
+  // The last known in this log.
+  frc::Alliance alliance_ = frc::Alliance::kInvalid;
   aos::logger::Logger logger_;
 
   LogName log_name_accumulator_;

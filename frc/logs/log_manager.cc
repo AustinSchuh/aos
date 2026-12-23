@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -454,6 +455,15 @@ void MatchTracker::Add(const LogTime &time, const frc::JoystickState &state) {
   }
 }
 
+void MatchTracker::AddBatteryVoltage(const LogTime &time, double volts) {
+  // 0 means the voltage wasn't filled in.
+  if (volts > 0.0 && current_match_ &&
+      (!current_match_->min_battery_voltage ||
+       volts < current_match_->min_battery_voltage->first)) {
+    current_match_->min_battery_voltage = std::make_pair(volts, time);
+  }
+}
+
 void MatchTracker::Finish() {
   if (current_match_) {
     matches_.push_back(*current_match_);
@@ -468,6 +478,12 @@ void MatchTracker::Finish() {
 namespace {
 nlohmann::json OptionalTime(const std::optional<LogTime> &time) {
   return time ? ToJson(*time) : nlohmann::json(nullptr);
+}
+
+nlohmann::json VoltageJson(
+    const std::optional<std::pair<double, LogTime>> &voltage) {
+  if (!voltage) return nullptr;
+  return {{"volts", voltage->first}, {"time", ToJson(voltage->second)}};
 }
 }  // namespace
 
@@ -486,6 +502,7 @@ nlohmann::json ToJson(const MatchTracker::Match &match) {
       {"auto_end", OptionalTime(match.auto_end)},
       {"teleop_start", OptionalTime(match.teleop_start)},
       {"teleop_end", OptionalTime(match.teleop_end)},
+      {"min_battery_voltage", VoltageJson(match.min_battery_voltage)},
   };
 }
 
@@ -672,12 +689,32 @@ void FaultCollector::AddRobotState(const LogTime &time, bool browned_out,
   if (browned_out) {
     AddFault("/frc frc.RobotState", "browned_out", "browned_out", std::nullopt,
              time);
+    if (!browned_out_) {
+      brownouts_.push_back({.start = time, .end = time});
+    }
+    Brownout &brownout = brownouts_.back();
+    brownout.end = time;
+    if (voltage_battery > 0.0 &&
+        (brownout.min_volts == 0.0 || voltage_battery < brownout.min_volts)) {
+      brownout.min_volts = voltage_battery;
+    }
   }
+  browned_out_ = browned_out;
   // 0 means the voltage wasn't filled in.
   if (voltage_battery > 0.0 &&
       (!min_battery_voltage_ ||
        voltage_battery < min_battery_voltage_->first)) {
     min_battery_voltage_ = std::make_pair(voltage_battery, time);
+  }
+  if (voltage_battery > 0.0) {
+    const auto period = [](const LogTime &t) {
+      return t.monotonic.time_since_epoch() / kBatteryPeriod;
+    };
+    if (battery_.empty() || period(battery_.back().second) != period(time)) {
+      battery_.emplace_back(voltage_battery, time);
+    } else if (voltage_battery < battery_.back().first) {
+      battery_.back() = std::make_pair(voltage_battery, time);
+    }
   }
 }
 
@@ -710,6 +747,16 @@ nlohmann::json ToJson(const FaultCollector::LogMessage &message) {
       {"level", message.level},
       {"name", message.name},
       {"message", message.message},
+  };
+}
+
+nlohmann::json ToJson(const FaultCollector::Brownout &brownout) {
+  return {
+      {"start", ToJson(brownout.start)},
+      {"end", ToJson(brownout.end)},
+      {"min_volts", brownout.min_volts > 0.0
+                        ? nlohmann::json(brownout.min_volts)
+                        : nlohmann::json(nullptr)},
   };
 }
 
@@ -780,6 +827,7 @@ nlohmann::json AnalyzeLog(const std::vector<std::string> &log_paths,
             const auto *state = flatbuffers::GetRoot<frc::RobotState>(data);
             faults.AddRobotState(time, state->browned_out(),
                                  state->voltage_battery());
+            matches.AddBatteryVoltage(time, state->voltage_battery());
           } else if (is_log_message) {
             const auto *message =
                 flatbuffers::GetRoot<aos::logging::LogMessageFbs>(data);
@@ -827,17 +875,22 @@ nlohmann::json AnalyzeLog(const std::vector<std::string> &log_paths,
   for (const FaultCollector::Fault &fault : faults.faults()) {
     summary["faults"].push_back(ToJson(fault));
   }
+  summary["brownouts"] = nlohmann::json::array();
+  for (const FaultCollector::Brownout &brownout : faults.brownouts()) {
+    summary["brownouts"].push_back(ToJson(brownout));
+  }
   summary["log_messages"] = nlohmann::json::array();
   for (const FaultCollector::LogMessage &message : faults.log_messages()) {
     summary["log_messages"].push_back(ToJson(message));
   }
   summary["dropped_log_messages"] = faults.dropped_log_messages();
-  if (faults.min_battery_voltage()) {
-    summary["min_battery_voltage"] = {
-        {"volts", faults.min_battery_voltage()->first},
-        {"time", ToJson(faults.min_battery_voltage()->second)}};
-  } else {
-    summary["min_battery_voltage"] = nullptr;
+  summary["min_battery_voltage"] = VoltageJson(faults.min_battery_voltage());
+  // Each [seconds on the monotonic clock, volts], rounded to keep it small.
+  summary["battery"] = nlohmann::json::array();
+  for (const auto &[volts, time] : faults.battery()) {
+    summary["battery"].push_back(nlohmann::json::array(
+        {std::round(MonotonicSeconds(time.monotonic) * 1000.0) / 1000.0,
+         std::round(volts * 100.0) / 100.0}));
   }
 
   reader.Deregister();

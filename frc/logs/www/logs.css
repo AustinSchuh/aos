@@ -9,6 +9,13 @@
   --ok: #3fb950;
   --warn: #d29922;
   --bad: #f85149;
+  /* Behind white and black text. */
+  --bad-fill: #c4302b;
+  --warn-fill: #e3b341;
+  --brownout-fill: #f18a59;
+  /* Auto and teleop on a match's timeline. */
+  --auto: #338ced;
+  --teleop: #00a888;
 }
 
 * {
@@ -34,6 +41,10 @@ header {
   gap: 12px 20px;
   padding: 14px 0;
   border-bottom: 1px solid var(--line);
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--bg);
 }
 
 h1 {
@@ -87,6 +98,8 @@ h2 {
 
 section {
   margin-top: 20px;
+  /* Below the header, which stays put. */
+  scroll-margin-top: 70px;
 }
 
 .section-head {
@@ -128,7 +141,9 @@ button.danger {
 }
 
 select,
-input[type="search"] {
+input[type="search"],
+input[type="text"],
+textarea {
   font: inherit;
   color: var(--text);
   background: var(--bg);
@@ -167,6 +182,15 @@ th {
   align-items: baseline;
   gap: 4px 12px;
 }
+.log-title {
+  font-size: 16px;
+  font-weight: 700;
+}
+.log-file {
+  flex-basis: 100%;
+  font-size: 12px;
+  word-break: break-all;
+}
 .log-name {
   font-weight: 600;
   word-break: break-all;
@@ -186,6 +210,51 @@ th {
 .badge.bad {
   color: var(--bad);
   border-color: var(--bad);
+}
+
+/* What's wrong with a log the robot should have: red if it's missing, amber if it's cut
+   off. */
+.tag {
+  font-size: 12px;
+  font-weight: 700;
+  border-radius: 4px;
+  padding: 1px 8px;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.tag.bad {
+  background: var(--bad-fill);
+  color: #fff;
+}
+.tag.warn {
+  background: var(--warn-fill);
+  color: #000;
+}
+.alert {
+  border: 1px solid var(--bad);
+  border-left-width: 6px;
+  border-radius: 8px;
+  padding: 12px;
+  background: rgba(248, 81, 73, 0.14);
+}
+.alert.warn {
+  border-color: var(--warn);
+  background: rgba(210, 153, 34, 0.12);
+}
+.alert h2 {
+  font-size: 18px;
+}
+.log.bad {
+  border-color: var(--bad);
+}
+.log.warn {
+  border-color: var(--warn);
+}
+tr.bad td {
+  background: rgba(248, 81, 73, 0.14);
+}
+tr.warn td {
+  background: rgba(210, 153, 34, 0.12);
 }
 
 .facts {
@@ -224,8 +293,13 @@ th {
 }
 
 .job {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
   margin-top: 8px;
   color: var(--muted);
+  font-variant-numeric: tabular-nums;
 }
 progress {
   width: 160px;
@@ -243,23 +317,529 @@ dialog {
 dialog::backdrop {
   background: rgba(0, 0, 0, 0.6);
 }
-#channel-filter {
-  width: 100%;
-  margin: 8px 0;
-}
-#channel-list {
-  max-height: 50vh;
-  overflow-y: auto;
-}
-#channel-list label {
-  display: block;
-  padding: 2px 0;
-  word-break: break-all;
-}
 menu {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
   padding: 0;
   margin: 12px 0 0;
+}
+
+/* Hidden wins over the display set here. */
+[hidden] {
+  display: none !important;
+}
+
+/* Whether the robot will log the next match. */
+.ready {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 20px;
+  border: 1px solid var(--line);
+  border-left: 6px solid var(--ok);
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+.ready.warn {
+  border-color: var(--warn);
+}
+.ready.bad {
+  border-color: var(--bad);
+  background: rgba(248, 81, 73, 0.14);
+}
+#ready-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+}
+.check-mark {
+  display: inline-block;
+  width: 1.3em;
+  font-weight: 700;
+  color: var(--ok);
+}
+.check.warn .check-mark {
+  color: var(--warn);
+}
+.check.bad .check-mark {
+  color: var(--bad);
+}
+
+#filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 20px;
+}
+#search {
+  flex: 0 1 320px;
+}
+
+.alliance {
+  font-size: 12px;
+  font-weight: 600;
+  border-radius: 4px;
+  padding: 1px 8px;
+  color: #fff;
+}
+.alliance.red {
+  background: #a3283a;
+}
+.alliance.blue {
+  background: #1f5fae;
+}
+.tag.brownout {
+  background: var(--brownout-fill);
+  color: #000;
+}
+
+/* When the robot was enabled in a match, and what went wrong. */
+.timeline {
+  flex: 1 0 100%;
+  margin: 4px 0;
+}
+.track {
+  position: relative;
+  height: 46px;
+  /* Room for half a mark at each end, and the battery's scale. */
+  margin: 0 12px 0 36px;
+  border-bottom: 1px solid var(--line);
+}
+.phase {
+  position: absolute;
+  bottom: 0;
+  height: 8px;
+  border-radius: 3px 3px 0 0;
+  /* Between phases that touch. */
+  border-right: 2px solid var(--panel);
+}
+.phase.auto {
+  background: var(--auto);
+}
+.phase.teleop {
+  background: var(--teleop);
+}
+.phase-name {
+  position: absolute;
+  bottom: 9px;
+  left: 2px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.mark,
+.key {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  color: #000;
+  text-decoration: none;
+}
+.mark {
+  position: absolute;
+  top: 0;
+  margin-left: -9px;
+  box-shadow: 0 0 0 2px var(--panel);
+}
+/* Easier to hit than it looks. */
+.mark::before {
+  content: '';
+  position: absolute;
+  inset: -4px;
+}
+/* Down to when it was. */
+.mark::after {
+  content: '';
+  position: absolute;
+  top: 19px;
+  height: 26px;
+  border-left: 1px solid var(--muted);
+}
+.mark:hover,
+.mark:focus-visible {
+  outline: 2px solid var(--text);
+  z-index: 1;
+}
+.key {
+  margin-right: 6px;
+}
+.critical {
+  background: var(--bad-fill);
+  color: #fff;
+}
+.mark.brownout,
+.key.brownout {
+  background: var(--brownout-fill);
+}
+.mark.error,
+.key.error {
+  background: var(--warn-fill);
+}
+.fault {
+  background: #9aa1a9;
+}
+.ends {
+  display: flex;
+  justify-content: space-between;
+  margin: 2px 12px 0 36px;
+  font-size: 11px;
+}
+.timeline summary {
+  cursor: pointer;
+}
+.events {
+  width: auto;
+}
+.events td {
+  padding: 3px 12px 3px 0;
+  overflow-wrap: anywhere;
+}
+.events a {
+  color: var(--accent);
+}
+.event-kind {
+  white-space: nowrap;
+}
+#tip {
+  position: fixed;
+  z-index: 2;
+  max-width: min(460px, calc(100vw - 16px));
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #0d0f11;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+
+.note-tag {
+  color: var(--text);
+}
+/* The matches side by side. */
+.wide {
+  overflow-x: auto;
+}
+#compare th,
+#compare td {
+  white-space: nowrap;
+  vertical-align: middle;
+}
+.sort {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+}
+.volts {
+  display: inline-block;
+  min-width: 4.2em;
+  font-variant-numeric: tabular-nums;
+}
+.scale {
+  display: inline-block;
+  position: relative;
+  width: 140px;
+  height: 10px;
+  margin: 0 10px 0 0;
+  border-bottom: 1px solid var(--line);
+}
+.dot-value {
+  position: absolute;
+  bottom: -5px;
+  width: 9px;
+  height: 9px;
+  margin-left: -4px;
+  border-radius: 50%;
+  background: var(--auto);
+}
+/* How many things one mark is for. */
+.mark-count {
+  position: absolute;
+  left: 13px;
+  top: -5px;
+  min-width: 13px;
+  border-radius: 7px;
+  background: var(--text);
+  color: #000;
+  font-size: 10px;
+  line-height: 13px;
+  text-align: center;
+}
+.short {
+  white-space: nowrap;
+}
+.problem .log-file {
+  margin-top: 2px;
+}
+#compare .alliance,
+#compare .tag,
+#compare .badge {
+  margin-left: 4px;
+}
+
+/* Comments, beside the page. */
+#comments {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 2;
+  width: min(360px, 100vw);
+  padding: 14px 16px;
+  overflow-y: auto;
+  border-left: 1px solid var(--line);
+  background: var(--bg);
+}
+@media (min-width: 1000px) {
+  body.commenting {
+    padding-right: 376px;
+  }
+}
+#comments p {
+  margin: 6px 0;
+}
+#comments textarea,
+#comment-author {
+  display: block;
+  width: 100%;
+  resize: vertical;
+}
+.thread {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+}
+.thread.shown {
+  border-color: var(--accent);
+}
+.thread.resolved {
+  opacity: 0.75;
+}
+.thread-head,
+.comment-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+}
+.thread-head {
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+.thread-head a {
+  color: var(--accent);
+}
+.comment {
+  margin-bottom: 10px;
+}
+.comment-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.comment-own {
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
+}
+.draft-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 6px;
+}
+button.link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+}
+button.link:hover:not(:disabled) {
+  text-decoration: underline;
+}
+#comment-threads > .link {
+  margin-top: 12px;
+}
+.track.commentable {
+  cursor: copy;
+}
+/* How many comments are in the thread on this moment. */
+.pin {
+  position: absolute;
+  bottom: -5px;
+  z-index: 1;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border: 0;
+  /* Its corner is on the moment. */
+  border-radius: 9px 9px 9px 0;
+  box-shadow: 0 0 0 2px var(--panel);
+  background: var(--text);
+  color: #000;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 18px;
+}
+
+/* The battery's voltage, beside what's said about a log. */
+.battery-preview {
+  display: flex;
+  gap: 6px;
+  height: 34px;
+  margin: 2px 0;
+}
+.battery-scale {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  font-size: 11px;
+  line-height: 1;
+  text-align: right;
+  white-space: nowrap;
+}
+.battery-plot {
+  position: relative;
+  width: 150px;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+.battery-plot svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.battery-plot path {
+  fill: none;
+  stroke: var(--auto);
+  stroke-width: 2px;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+.battery-low,
+.battery-cursor {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  margin: -4px 0 0 -4px;
+  border-radius: 50%;
+  background: var(--auto);
+  box-shadow: 0 0 0 2px var(--panel);
+  pointer-events: none;
+}
+.battery-cursor {
+  background: var(--text);
+}
+/* Above a timeline, moment for moment. */
+.battery-preview.aligned {
+  height: 64px;
+  margin: 8px 12px 10px 0;
+}
+.aligned .battery-scale {
+  width: 30px;
+}
+.aligned .battery-plot {
+  flex: 1;
+}
+/* Down to what was happening then. */
+.aligned .battery-cursor::after {
+  content: '';
+  position: absolute;
+  left: 4px;
+  top: 8px;
+  height: 100px;
+  border-left: 1px solid var(--muted);
+}
+
+.group-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  margin: 14px 0 6px;
+  color: var(--text);
+}
+.group-head > button,
+.group-head > span:last-child:not(:nth-child(2)) {
+  margin-left: auto;
+}
+
+.said {
+  margin: 6px 0;
+}
+.said-line {
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  overflow: hidden;
+  text-align: left;
+  text-overflow: ellipsis;
+}
+.add-tag {
+  background: none;
+  color: var(--accent);
+}
+#tags-form label {
+  display: block;
+  margin: 12px 0 4px;
+}
+.tag-row {
+  display: flex;
+  gap: 6px;
+}
+.tag-row input {
+  flex: 1;
+}
+#tag-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+#tag-choices [aria-pressed='true'] {
+  border-color: var(--accent);
+}
+
+/* What's going on, however far down the page is. */
+#activity {
+  position: fixed;
+  left: 16px;
+  bottom: 16px;
+  z-index: 3;
+  width: min(400px, calc(100vw - 32px));
+  max-height: 60vh;
+  overflow-y: auto;
+}
+.active-job,
+.ready-card {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+}
+.ready-card {
+  border-color: var(--ok);
+  overflow-wrap: anywhere;
+}
+.active-job progress {
+  flex: 1;
+}
+.active-job .job-text {
+  flex-basis: 100%;
+}
+.active-job .job {
+  margin-top: 2px;
 }

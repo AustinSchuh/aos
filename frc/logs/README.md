@@ -34,7 +34,9 @@ Open <http://localhost:8080/>. Tick the robot's logs to bring over and press **D
 selected**. Each is downloaded (resuming where a dropped download stopped), moved into
 `~/frc_logs` once complete, then converted. A log downloaded while the robot was still writing it
 says **incomplete on laptop**: download it again for the rest, and it's converted again.
-Downloads and conversions that fail are listed under **Problems** until retried or dismissed. Each match gets an **Open in Foxglove** button,
+Downloads and conversions that fail are listed under **Problems** until retried or dismissed, even
+if the server restarts. With the robot off, the page still shows what was missing when it was last
+connected. Each match gets an **Open in Foxglove** button,
 which opens the MCAP in the desktop app just before the match starts. Everything stays on the
 laptop with the robot off.
 
@@ -52,9 +54,13 @@ GET    /logs/{log}/summary         log_manager's summary: matches, faults, error
 GET    /logs/{log}/files/{*path}   one of the log's files, as stored, with Range
 GET    /logs/{log}/download        the whole log, as stored, as one tar file
 POST   /logs/{log}/convert         {"preset": "all"} or {"channels": ["<name> <type>"]}
-DELETE /logs/{log}                 deletes the log, its summary and its MCAPs
+PUT    /logs/{log}/comments        {"comments": [...]}: merges these into the log's comments
+DELETE /logs/{log}                 deletes the log, its summary, its MCAPs and comments
+GET    /logs/ready                 robot: whether it's ready to log, and why not
 GET    /logs/jobs, /logs/jobs/{id} conversions and downloads, and how far along they are
 DELETE /logs/jobs/{id}             cancels one, or forgets it if it's finished
+POST   /logs/unused                {"log", "source": "/camera1"}: that camera isn't used from
+                                   that log on, so isn't missing
 DELETE /logs/expected/{name}       forgets an expected log that isn't here
 GET    /logs/mcap/{file}           an MCAP, with Range and CORS, for Foxglove
 GET    /logs/robot                 laptop: the robot's logs, marked with which are here
@@ -94,7 +100,8 @@ logs/expected/missing-<date>.json             robot_server, when the robot was e
                                               with nothing logging, or briefly and nothing did
 ```
 
-The page counts them, and lists the ones that aren't `finished`:
+The page counts them. Any that aren't `finished` are in an alert at the top, red if a log or its
+files are missing and amber if it was only cut off, and marked in the lists of logs:
 
 | State | Meaning |
 | --- | --- |
@@ -110,10 +117,65 @@ counted. Nothing is noted if robot_server isn't running either.
 
 MCAPs and summaries go in `logs_server/` in the log folder (`--logs-output-dir` to move them).
 
+A finished log can still lack something. image_logger puts how many messages each channel had in
+`finished/`, and each log is compared with those before it: a camera that recorded nothing, or
+less than half its usual rate, is in the alert too, as is any other channel that several logs in a
+row had. Every log without it is marked, however many there are, until it records again or someone
+presses **Not used any more** on the robot's page. Dismissing it hides it only until the next log,
+and **Ready to log** says so regardless. Deleting old logs doesn't make it forget: what they had is
+kept in `past.json`. It can't tell about a camera that has never been in a log.
+
+### Will it log the next match?
+
+The top of the page says whether the robot is **Ready to log**:
+
+| Check | Not ready | Worth a look |
+| --- | --- | --- |
+| Logger | Starter says image_logger isn't running (`--logs-logger`). | Starter isn't saying. |
+| Space | 50 GiB free or less, when image_logger stops (`--logs-logger-min-free-bytes`). | Room for fewer than 5 matches. |
+| Cameras | One recorded nothing in the last log. | One was slow in it. |
+| Clock | | It's before 2026, or over 2 minutes from this computer's. |
+
+How many matches fit goes by how fast the last five logs grew, at 3 minutes a match.
+
+### What happened in each match
+
+Logs are listed by match, from image_logger's name for them until they're converted, then from
+their summary. The search box finds matches, events, dates, tags and comments.
+
+Once converted, each match has a timeline of auto and teleop, with a mark for each thing that went
+wrong. Clicking one opens Foxglove just before it. **Critical errors** (a FATAL message, or an
+e-stop) and **brownouts** are also tags on the log, beside its missing cameras and people's own
+tags, wherever it's listed. **Compare matches** has them side by side,
+with each one's lowest battery voltage.
+
+Logs are grouped by event and day. On a laptop, **Download all** on a group brings every log of
+that day that isn't here yet. Testing between matches goes with that day's event.
+
+### Progress
+
+Whatever is downloading, converting or being saved from the page shows in the corner, with how far
+it is and how long it has left. How big an MCAP will be isn't known, so converting only says how
+much is written. When a log is ready, a popup there has **Open in Foxglove**.
+
+### Comments
+
+**Comment** on a log opens its comments beside the page, as in a shared document. Click a match's
+timeline, or **Comment** next to something that went wrong, to comment on that moment, which then
+has a mark on the timeline and a link that opens Foxglove there. Threads have replies, and can be
+resolved and reopened. The search box finds what's in them.
+
+They're in `comments/<log>.json` beside the logs, with the log's tags, which work the same way
+but need no name. A laptop with the page open keeps its copy and
+the robot's the same, both ways, for the logs it has, so everyone who downloads a log sees
+everyone's comments; those made with the robot off are sent when it's back. When two people change
+the same comment at once, one change is kept. There are no accounts: people type their name, and
+anyone can use any name. Only the comments with your name offer **Edit** and **Delete**.
+
 ## Channels
 
-Converting with the `all` preset writes every channel. Other presets, and picking channels by
-hand on the page, write fewer, always with `/aos aos.logging.LogMessageFbs`, `/frc
+The page converts with the `all` preset, which writes every channel. Asking the convert route for
+another preset, or for some channels, writes fewer, always with `/aos aos.logging.LogMessageFbs`, `/frc
 frc.RobotState` and `/frc frc.JoystickState`, which the layout needs. The generic presets are
 `all`, `power` (RobotState and every Position) and `errors` (starter status and every Status).
 A robot replaces them with its own through `--logs-presets` (robot_server) or `--presets`
@@ -134,14 +196,16 @@ A robot replaces them with its own through `--logs-presets` (robot_server) or `-
 - **Enabled periods**, with or without a field.
 - **Faults**: every `errors` vector of enums (CAN device and zeroing errors), every `estopped`
   that's true, in any Position or Status, with its CAN ID when the table has one; and brownouts.
+- **Each brownout**, with when it started and ended and the lowest voltage in it.
 - **Text errors**: `/aos` log messages at ERROR and FATAL.
-- **The lowest battery voltage**, and when.
+- **The lowest battery voltage**, and when, in the log and in each match; and the voltage through
+  the log, the lowest reading in each half second.
 
 ## Trying it without a robot
 
 `//frc/logs/sim:logs_robot_sim` is a robot that logs, simulated, on a Mac or
 Linux: the real robot_server and `image_logger`'s own code, with a fake driver
-station, camera and disk space.
+station, cameras, battery and disk space.
 
 ```sh
 bazel run -c opt //frc/logs/sim:logs_robot_sim
@@ -149,7 +213,7 @@ bazel run -c opt //frc/logs/sim:logs_robot_sim
 
 It prints the robot page's address, and the `logs_server` command for the
 laptop's side. Then type commands, such as `enable`, `match 12`, `disable`,
-`logger stop`, `disk full` or `power off`. It keeps its logs, so running it
+`logger stop`, `camera stop`, `brownout`, `crash`, `disk full` or `power off`. It keeps its logs, so running it
 again after `power off` is the robot rebooting.
 
 It doesn't cover the Orin's disk speed, real camera rates, or a real power cut:
