@@ -227,10 +227,6 @@
     {
       "name": "gk20a_stall",
       "affinity": [2, 3]
-    },
-    {
-      "name": "eth0",
-      "affinity": [1]
     }
   ],
   "kthreads": [
