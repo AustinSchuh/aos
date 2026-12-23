@@ -122,7 +122,7 @@
       "source_node": "orin",
       "logger": "NOT_LOGGED",
       "channel_storage_duration": 100000000,
-      "max_size": 4172800,
+      "max_size": 3461120,
       "frequency": 125
     },
     {
@@ -196,7 +196,7 @@
       "source_node": "orin",
       "logger": "NOT_LOGGED",
       "channel_storage_duration": 100000000,
-      "max_size": 4172800,
+      "max_size": 3461120,
       "frequency": 125
     },
     {
@@ -249,7 +249,7 @@
       "source_node": "orin",
       "logger": "NOT_LOGGED",
       "channel_storage_duration": 100000000,
-      "max_size": 4172800,
+      "max_size": 3461120,
       "frequency": 125
     },
     {
@@ -302,7 +302,7 @@
       "source_node": "orin",
       "logger": "NOT_LOGGED",
       "channel_storage_duration": 100000000,
-      "max_size": 4172800,
+      "max_size": 3461120,
       "frequency": 125
     },
     {
