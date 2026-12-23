@@ -104,7 +104,7 @@
       "read_method": "PIN",
       "num_readers": 5,
       "source_node": "orin",
-      "max_size": 4172800,
+      "max_size": 4612096,
       "frequency": 125
     },
     {
@@ -178,7 +178,7 @@
       "read_method": "PIN",
       "num_readers": 5,
       "source_node": "orin",
-      "max_size": 4172800,
+      "max_size": 4612096,
       "frequency": 125
     },
     {
@@ -231,7 +231,7 @@
       "read_method": "PIN",
       "num_readers": 5,
       "source_node": "orin",
-      "max_size": 4172800,
+      "max_size": 4612096,
       "frequency": 125
     },
     {
@@ -284,7 +284,7 @@
       "read_method": "PIN",
       "num_readers": 5,
       "source_node": "orin",
-      "max_size": 4172800,
+      "max_size": 4612096,
       "frequency": 125
     },
     {
