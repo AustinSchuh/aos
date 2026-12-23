@@ -4,6 +4,13 @@ load("//tools/rust:defs.bzl", "flatbuffer_rust_library", "rust_binary", "rust_li
 
 package(default_visibility = ["//visibility:public"])
 
+# A certificate for localhost, for //frc/logs/sim.
+exports_files([
+    "testdata/ca.crt",
+    "testdata/server-a-chain.crt",
+    "testdata/server-a.key",
+])
+
 # The robot's HTTPS server.  See lib.rs and
 # documentation/adr/0007-robot-web-server-tls-mcp-logs.md.
 rust_library(

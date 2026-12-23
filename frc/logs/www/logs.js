@@ -12,6 +12,9 @@ const state = {
   info: null,
   logs: [],
   robot: null,
+  jobs: [],
+  // What became of each log the robot should have.
+  expected: [],
   presets: [],
   selected: new Set(),
   // Which log's card is open, so a refresh keeps it.
@@ -148,6 +151,116 @@ function jobLine(job) {
 }
 
 // ---------------------------------------------------------------------------------------
+// What went wrong.
+
+/** Conversions and downloads that failed, until they're retried or dismissed. */
+function renderProblems() {
+  const failed = state.jobs.filter((job) => job.state === 'failed');
+  $('problems-section').hidden = failed.length === 0;
+  $('problems').replaceChildren(
+    ...failed.map((job) =>
+      el(
+        'div',
+        {class: 'problem'},
+        el('span', {class: 'log-name'}, job.log),
+        el(
+          'span',
+          {class: 'problem-text error'},
+          `${job.kind === 'pull' ? 'Download' : 'Conversion'} failed: ${job.error}`,
+        ),
+        el('button', {type: 'button', onclick: () => retry(job)}, 'Retry'),
+        el(
+          'button',
+          {type: 'button', onclick: () => cancelJob(job.id)},
+          'Dismiss',
+        ),
+      ),
+    ),
+  );
+}
+
+function retry(job) {
+  if (job.kind === 'pull') return pull([job.log]);
+  return convert(
+    job.log,
+    job.channels.length > 0 ? {channels: job.channels} : {preset: job.preset},
+  );
+}
+
+/** What's wrong with an expected log, or null if nothing is. */
+function expectedProblem(entry) {
+  if (entry.state === 'never_started') {
+    const free =
+      entry.free_bytes === null || entry.free_bytes === undefined
+        ? ''
+        : ` ${bytes(entry.free_bytes)} was free.`;
+    return `Never started: the robot was enabled, but nothing was logging.${free}`;
+  }
+  if (entry.state === 'cut_off') {
+    return 'Cut off: the logger crashed or the robot lost power, so the end may be missing.';
+  }
+  if (entry.state === 'files_missing') {
+    if (!entry.here) return 'It was finished, but is no longer on the robot.';
+    const count = entry.missing.length;
+    return `${count} of its files ${count === 1 ? 'is' : 'are'} missing or cut short: ${entry.missing.slice(0, 5).join(', ')}${count > 5 ? '…' : ''}`;
+  }
+  return null;
+}
+
+/** "Qual 12 · test", for a log that never started. */
+function expectedMatch(match) {
+  const kinds = {
+    kPractice: 'Practice',
+    kQualification: 'Qual',
+    kElimination: 'Elim',
+  };
+  if (!match || !kinds[match.match_type]) return '';
+  return [`${kinds[match.match_type]} ${match.match_number}`, match.event_name]
+    .filter(Boolean)
+    .join(' · ');
+}
+
+/** Whether the robot has every log it should. */
+function renderExpected() {
+  const closed = state.expected.filter((entry) => entry.state !== 'writing');
+  const wrong = closed.filter((entry) => expectedProblem(entry));
+  $('expected-section').hidden = closed.length === 0;
+  const count = $('expected-count');
+  count.className = wrong.length > 0 ? 'error' : 'muted';
+  count.textContent = `${closed.length - wrong.length} of ${closed.length} finished`;
+  $('expected-section').querySelector('p').hidden = wrong.length === 0;
+  $('expected').replaceChildren(
+    ...wrong.map((entry) =>
+      el(
+        'div',
+        {class: 'problem'},
+        el('span', {class: 'log-name'}, entry.name),
+        el('span', {class: 'muted'}, expectedMatch(entry.match)),
+        el('span', {class: 'problem-text'}, expectedProblem(entry)),
+        // A laptop only shows the robot's; and one that's there is deleted, not dismissed.
+        state.mode === 'robot' && !entry.here
+          ? el(
+              'button',
+              {type: 'button', onclick: () => forgetExpected(entry.name)},
+              'Dismiss',
+            )
+          : null,
+      ),
+    ),
+  );
+}
+
+async function forgetExpected(name) {
+  try {
+    await api(`/logs/expected/${encodeURIComponent(name)}`, {method: 'DELETE'});
+    showError('');
+  } catch (error) {
+    showError(`Couldn't dismiss ${name}: ${error.message}`);
+  }
+  refresh();
+}
+
+// ---------------------------------------------------------------------------------------
 // The robot's logs, on a laptop.
 
 function renderRobot() {
@@ -201,9 +314,17 @@ function renderRobot() {
         $('pull-selected').disabled = state.selected.size === 0;
       },
     });
-    let where = log.on_laptop
-      ? el('span', {class: 'badge'}, 'on laptop')
-      : null;
+    let where = null;
+    if (log.on_laptop) where = el('span', {class: 'badge'}, 'on laptop');
+    else if (log.outdated)
+      where = el(
+        'span',
+        {
+          class: 'badge live',
+          title: 'The robot has more of this log. Download it again for the rest.',
+        },
+        'incomplete on laptop',
+      );
     if (pulling) where = jobLine(log.pulls[0]);
     body.append(
       el(
@@ -228,9 +349,13 @@ function renderRobot() {
   $('pull-selected').disabled = state.selected.size === 0;
 }
 
-async function pullSelected() {
+function pullSelected() {
   const names = [...state.selected];
   state.selected.clear();
+  return pull(names);
+}
+
+async function pull(names) {
   try {
     for (const name of names) {
       await api(`/logs/robot/${encodeURIComponent(name)}/pull`, {
@@ -269,6 +394,17 @@ function renderLog(log) {
   const converting = (log.jobs || []).filter((job) => job.kind === 'convert');
 
   const facts = [];
+  if ((main && main.stale) || log.summary_stale) {
+    facts.push(
+      el(
+        'span',
+        {class: 'bad'},
+        log.current
+          ? 'Converted while being written: later matches are missing'
+          : 'Converted before the log was all here: convert it again',
+      ),
+    );
+  }
   if (summary) {
     if (summary.min_battery_voltage) {
       const volts = summary.min_battery_voltage.volts;
@@ -363,7 +499,7 @@ function renderLog(log) {
       el(
         'a',
         {class: 'button', href: foxgloveLink(mcap.name), title: mcap.name},
-        `Open ${mcap.name.slice(log.name.length + 1, -'.mcap'.length)}`,
+        `Open ${mcap.name.slice(log.name.length + 1, -'.mcap'.length)}${mcap.stale ? ' (out of date)' : ''}`,
       ),
     ),
     el(
@@ -514,7 +650,13 @@ async function pickChannels(name) {
 
 async function refresh() {
   try {
-    const [info, list] = await Promise.all([api('/logs/info'), api('/logs')]);
+    const [info, list, jobs] = await Promise.all([
+      api('/logs/info'),
+      api('/logs'),
+      api('/logs/jobs'),
+    ]);
+    state.jobs = jobs.jobs || [];
+    state.expected = list.expected || [];
     state.info = info;
     state.mode = info.mode;
     state.logs = list.logs || [];
@@ -523,6 +665,7 @@ async function refresh() {
         connected: false,
         error: error.message,
       }));
+      state.expected = state.robot.expected || [];
     } else {
       const status = $('status');
       status.className = info.enabled ? 'status warn' : 'status ok';
@@ -541,6 +684,8 @@ async function refresh() {
       !$('channels-dialog').open &&
       !(document.activeElement && document.activeElement.tagName === 'SELECT')
     ) {
+      renderProblems();
+      renderExpected();
       renderRobot();
       renderLogs();
     }

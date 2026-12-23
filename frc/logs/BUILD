@@ -35,6 +35,30 @@ cc_library(
     ],
 )
 
+# Which logs a logger was expected to write, and which it finished.
+cc_library(
+    name = "log_ledger",
+    srcs = ["log_ledger.cc"],
+    hdrs = ["log_ledger.h"],
+    deps = [
+        "@com_github_nlohmann_json//:json",
+        "@com_google_absl//absl/log:absl_log",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/time",
+    ],
+)
+
+cc_test(
+    name = "log_ledger_test",
+    srcs = ["log_ledger_test.cc"],
+    deps = [
+        ":log_ledger",
+        "//aos/testing:googletest",
+        "//aos/testing:tmpdir",
+        "@com_github_nlohmann_json//:json",
+    ],
+)
+
 # The command line tool robot_server and logs_server run in a child process for
 # anything that reads a log, so a corrupt log can't take the server down.
 cc_binary(

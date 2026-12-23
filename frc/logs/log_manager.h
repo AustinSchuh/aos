@@ -27,14 +27,15 @@ namespace frc::logs {
 // Log folders on disk.
 
 struct LogDirInfo {
-  // Folder name, e.g. "fbs_log-012_2026-11-10_18-04-33".
+  // Folder name, e.g. "fbs_log-012_2026-11-10_18-04-33", or image_log-... from
+  // the vision robot's image_logger.
   std::string name;
   std::string path;
-  // The NNN in fbs_log-NNN_..., used for ordering.
+  // The NNN in the name, used for ordering.
   int index = -1;
   uint64_t size_bytes = 0;
-  // True if fbs_log-current points at this log, i.e. it is still being
-  // written.
+  // True if it is still being written: its logger's -current link points at it,
+  // and it changed lately.  A logger leaves the link behind when it stops.
   bool current = false;
 };
 

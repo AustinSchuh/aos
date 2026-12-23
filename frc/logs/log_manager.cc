@@ -1,6 +1,7 @@
 #include "frc/logs/log_manager.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -39,9 +40,14 @@ namespace fs = std::filesystem;
 namespace {
 
 const std::regex &LogNameRegex() {
-  static const std::regex kRegex("fbs_log-(\\d+)_[A-Za-z0-9_.:-]+");
+  static const std::regex kRegex(
+      "(?:fbs_log|image_log)-(\\d+)_[A-Za-z0-9_.:-]+");
   return kRegex;
 }
+
+// A log whose files haven't changed for this long isn't being written.  Loggers
+// rotate or flush every few seconds.  logs.rs uses the same.
+constexpr std::chrono::seconds kWritingAge{60};
 
 std::string FormatRfc3339(int64_t unix_nanos) {
   return absl::FormatTime("%Y-%m-%dT%H:%M:%E*SZ",
@@ -78,16 +84,18 @@ std::vector<LogDirInfo> ListLogs(const std::string &dir) {
     return logs;
   }
 
-  // fbs_log-current is a symlink to the log being written.
-  std::string current;
-  const fs::path current_link = fs::path(dir) / "fbs_log-current";
-  if (fs::is_symlink(current_link, ec)) {
-    current = fs::read_symlink(current_link, ec).filename().string();
-    if (current.empty()) {
-      // Handle links with a trailing slash.
-      current = fs::read_symlink(current_link, ec).parent_path().filename();
-    }
+  // Each logger keeps a -current symlink to the log it last wrote.
+  std::set<std::string> current;
+  for (const char *link : {"fbs_log-current", "image_log-current"}) {
+    const fs::path current_link = fs::path(dir) / link;
+    if (!fs::is_symlink(current_link, ec)) continue;
+    const fs::path target = fs::read_symlink(current_link, ec);
+    // Handle links with a trailing slash.
+    current.insert(target.has_filename()
+                       ? target.filename().string()
+                       : target.parent_path().filename().string());
   }
+  const fs::file_time_type now = fs::file_time_type::clock::now();
 
   for (const fs::directory_entry &entry : fs::directory_iterator(dir, ec)) {
     const std::string name = entry.path().filename().string();
@@ -102,13 +110,18 @@ std::vector<LogDirInfo> ListLogs(const std::string &dir) {
     info.name = name;
     info.path = entry.path().string();
     info.index = std::stoi(match[1].str());
-    info.current = (name == current);
+    bool recent = false;
     for (const fs::directory_entry &file :
          fs::recursive_directory_iterator(entry.path(), ec)) {
       if (file.is_regular_file(ec)) {
         info.size_bytes += file.file_size(ec);
+        // Either way from now, since a robot without a clock can boot into the
+        // past, which leaves old logs in the future.
+        const auto age = now - file.last_write_time(ec);
+        recent = recent || (!ec && age < kWritingAge && age > -kWritingAge);
       }
     }
+    info.current = recent && current.contains(name);
     logs.push_back(std::move(info));
   }
   std::sort(logs.begin(), logs.end(),

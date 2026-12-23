@@ -52,6 +52,20 @@ h2 {
   color: var(--bad);
 }
 
+.problem {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+}
+.problem-text {
+  flex: 1 1 300px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
 .status {
   display: inline-flex;
   align-items: center;

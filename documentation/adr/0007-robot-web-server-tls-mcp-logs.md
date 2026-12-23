@@ -168,10 +168,12 @@ Waits check for new messages every 100 ms. A channel keeps its messages for 2 se
 
 #### Logs
 
-Under `/logs`: list logs with sizes, times, disk usage and the matches in them; download as stored (a file at a time with Range, or a whole log as a tar), or as MCAP through `log_to_mcap`; delete; later, MCP tools that query a log in simulation. Raw downloads are rate-limited so they can't stall the logger. See `frc/logs/README.md` for the routes.
+Under `/logs`: list logs with sizes, times, disk usage and the matches in them; download as stored (a file at a time with Range, or a whole log as a tar), or as MCAP through `log_to_mcap`; delete; later, MCP tools that query a log in simulation. Downloads are rate-limited so they can't stall the logger. See `frc/logs/README.md` for the routes.
 
 - **Reading inside a log is C++**, `frc/logs:log_manager`, run as a child process: AOS stops the process on a corrupt log, which mustn't be robot_server, and a child can be stopped. It finds the matches (JoystickState), summarizes faults and text errors, and converts to MCAP. It runs at the lowest CPU and idle I/O priority.
-- **Converting on the robot only runs while it's disabled**, read from JoystickState through the same fetchers as `/api`, and stops if the robot is enabled.
+- **Converting on the robot only runs while it's disabled**, read from JoystickState through the same fetchers as `/api`, and stops if the robot is enabled. It also stops short of the free space image_logger needs, so it can't stop logging.
+- **Whether the robot got every log** is two folders beside the logs, `expected/` and `finished/`, with matching file names. image_logger writes them as logs start and close; robot_server adds an expected log when the robot is enabled with nothing logging, which the logger can't report if it isn't running. Plain files, so they can be compared without the page, and survive losing power.
+- **Changing the logs** (converting, downloading to a laptop, deleting) takes the same `Origin` check as `/api`, and `logs_server` answers only to loopback names.
 - **Copying elsewhere is a laptop's job.** `logs_server` is the same routes on a laptop, over the logs it has downloaded, with two more: the robot's list, and downloading one the user picked. It converts each as it arrives, so logs can be looked at in Foxglove with the robot off. Laptops download over HTTPS, trusting the team CA.
 - **One page** serves both, asking `/logs/info` which it's on. It opens MCAPs in the Foxglove desktop app (`foxglove://open`), which reads them with Range requests, so `/logs/mcap` answers CORS.
 

@@ -112,6 +112,16 @@ fn main() {
             .unwrap_or_else(|error| {
                 panic!("Can't listen on {}:{}: {error}", flags.listen, flags.port)
             });
+        let loopback_only = listener
+            .local_addr()
+            .is_ok_and(|address| address.ip().is_loopback());
+        if !loopback_only {
+            log::warn!(
+                "Anyone who can reach {}:{} can download and delete these logs",
+                flags.listen,
+                flags.port
+            );
+        }
         println!(
             "Serving the logs in {} on http://localhost:{}/, from the robot at {}",
             log_dir.display(),
@@ -119,7 +129,8 @@ fn main() {
             flags.robot
         );
         tokio::spawn(logs::run_jobs(logs.clone()));
-        robot_server::serve_http(listener, logs::laptop_router(data_dir, logs)).await;
+        robot_server::serve_http(listener, logs::laptop_router(data_dir, logs, loopback_only))
+            .await;
     });
 }
 

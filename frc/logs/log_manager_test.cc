@@ -160,6 +160,7 @@ TEST(ListLogsTest, FindsLogsAndCurrent) {
   {
     std::ofstream(dir / "fbs_log-001_2026-11-10_10-00-00" / "a.bfbs")
         << "12345";
+    std::ofstream(dir / "fbs_log-002_2026-11-10_11-00-00" / "a.bfbs") << "1";
   }
   fs::create_directory_symlink("fbs_log-002_2026-11-10_11-00-00",
                                dir / "fbs_log-current");
@@ -172,6 +173,30 @@ TEST(ListLogsTest, FindsLogsAndCurrent) {
   EXPECT_FALSE(logs[1].current);
   EXPECT_EQ(logs[1].size_bytes, 5u);
   EXPECT_FALSE(IsLogName("fbs_log-current"));
+
+  // The link stays when the logger stops, but the log isn't being written.
+  fs::last_write_time(dir / "fbs_log-002_2026-11-10_11-00-00" / "a.bfbs",
+                      fs::file_time_type::clock::now() - std::chrono::hours(1));
+  EXPECT_FALSE(ListLogs(dir.string())[0].current);
+}
+
+// The vision robot's image_logger names its logs differently.
+TEST(ListLogsTest, FindsImageLogs) {
+  const std::string name = "image_log-060_1970-01-01_00-02-15-MOSE-e11";
+  EXPECT_TRUE(IsLogName(name));
+  EXPECT_FALSE(IsLogName("image_log-current"));
+  EXPECT_FALSE(IsLogName("other_log-060_x"));
+
+  const fs::path dir = fs::path(aos::testing::TestTmpDir()) / "image_logs";
+  fs::remove_all(dir);
+  fs::create_directories(dir / name);
+  std::ofstream(dir / name / "a.bfbs") << "1";
+  // image_logger's link has a trailing slash until the log is renamed.
+  fs::create_directory_symlink(name + "/", dir / "image_log-current");
+  const std::vector<LogDirInfo> logs = ListLogs(dir.string());
+  ASSERT_EQ(logs.size(), 1u);
+  EXPECT_EQ(logs[0].index, 60);
+  EXPECT_TRUE(logs[0].current);
 }
 
 // Writes a real log with the robot's config, then analyzes and converts it.

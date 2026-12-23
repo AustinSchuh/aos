@@ -206,10 +206,14 @@ pub struct Flags {
     /// The robot's channel presets, for converting logs to MCAP.  The generic ones without it.
     #[arg(long)]
     pub logs_presets: Option<PathBuf>,
-    /// The most bytes a second one download of a log may take, so downloads can't starve the
+    /// The most bytes a second one download of a log or MCAP may take, so downloads can't starve the
     /// logger.  0 for no limit.
     #[arg(long, default_value_t = 20_000_000)]
     pub logs_max_download_rate: u64,
+    /// Only convert logs with at least this many bytes free.  Above the 50 GiB image_logger
+    /// needs to log, so converting can't stop it.  0 for no limit.
+    #[arg(long, default_value_t = 55 << 30)]
+    pub logs_min_free_bytes: u64,
 }
 
 impl Flags {
@@ -243,6 +247,7 @@ impl Flags {
         }
         options.presets = self.logs_presets.clone();
         options.max_download_rate = self.logs_max_download_rate;
+        options.min_free_bytes = self.logs_min_free_bytes;
         Some(options)
     }
 
@@ -1558,6 +1563,8 @@ mod tests {
         assert_eq!(options.output_dir, PathBuf::from("logs/logs_server"));
         assert_eq!(options.presets, Some(PathBuf::from("p.json")));
         assert_eq!(options.max_download_rate, 20_000_000);
+        // More than image_logger's 50 GiB.
+        assert!(options.min_free_bytes > 50 << 30);
         let exe_dir = std::env::current_exe()
             .unwrap()
             .parent()
