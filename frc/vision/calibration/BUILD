@@ -441,7 +441,9 @@ cc_library(
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
         ":board_pose",
+        ":intrinsics_solver",
         "//frc/vision/util:charuco_board",
+        "//frc/vision/util:to_eigen",
         "//frc/vision/util:vision_util_lib",
         "//third_party:opencv",
         "@eigen",
@@ -473,5 +475,42 @@ cc_test(
     deps = [
         ":focus_range",
         "//aos/testing:googletest",
+    ],
+)
+
+cc_library(
+    name = "lens_estimate",
+    srcs = ["lens_estimate.cc"],
+    hdrs = ["lens_estimate.h"],
+    target_compatible_with = ["@platforms//os:linux"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":board_pose",
+        ":intrinsics_solver",
+        ":projection",
+        "//frc/orin:distortion",
+        "//frc/vision:calibration_fbs",
+        "//frc/vision/util:to_eigen",
+        "//frc/vision/util:vision_util_lib",
+        "//third_party:opencv",
+        "@ceres-solver//:ceres",
+        "@com_google_absl//absl/log:absl_check",
+        "@eigen",
+    ],
+)
+
+cc_test(
+    name = "lens_estimate_test",
+    srcs = ["lens_estimate_test.cc"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":intrinsics_solver",
+        ":lens_estimate",
+        ":simulated_views",
+        ":split_check",
+        "//aos/testing:googletest",
+        "//frc/vision/util:charuco_board",
+        "//frc/vision/util:to_eigen",
+        "//third_party:opencv",
     ],
 )

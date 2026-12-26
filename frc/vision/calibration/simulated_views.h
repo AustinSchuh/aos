@@ -11,6 +11,8 @@
 #include "opencv2/core.hpp"
 
 #include "frc/vision/calibration/board_pose.h"
+#include "frc/vision/calibration/intrinsics_solver.h"
+#include "frc/vision/util/to_eigen.h"
 #include "frc/vision/util/vision_util_lib.h"
 
 namespace frc::vision::testing {
@@ -23,6 +25,15 @@ inline CameraLens Pinhole(double f) {
                                       544, 0, 0, 1),
                     .dist_coeffs = cv::Mat::zeros(5, 1, CV_64F),
                     .distortion_model = calibration::DistortionModel::OPENCV};
+}
+
+// A Kannala-Brandt lens with no distortion coefficients, which puts a ray at
+// the angle theta f * theta pixels from the center.
+inline CameraLens Fisheye(double f) {
+  return CameraLens{
+      .camera_matrix = Pinhole(f).camera_matrix,
+      .dist_coeffs = cv::Mat::zeros(4, 1, CV_64F),
+      .distortion_model = calibration::DistortionModel::KANNALA_BRANDT};
 }
 
 // Roughly the test robot's camera.  It sees 74 degrees across, with a little
@@ -82,12 +93,20 @@ struct Seen {
 // Returns the corners that `lens` sees with the board at `pose`, with 0.25
 // pixels of noise.  Only includes corners that are at least 5 pixels inside of
 // a kSize image.
+//
+// The board is bent by `bend`.  Seen::object is where the corners would be if
+// it were flat, because that is all that a calibration knows.
 inline Seen See(const CameraLens &lens, const calibration::BoardSpecT &board,
                 const std::pair<cv::Vec3d, cv::Vec3d> &pose,
-                std::mt19937 *random) {
+                std::mt19937 *random, const BoardBend &bend = BoardBend()) {
   const std::vector<cv::Point3f> corners = ChessboardCorners(board);
+  std::vector<cv::Point3f> bent;
+  for (const cv::Point3f &corner : corners) {
+    const Eigen::Vector3d p = Bent(board, bend, ToEigen(corner));
+    bent.emplace_back(p.x(), p.y(), p.z());
+  }
   const std::vector<cv::Point2f> projected =
-      lens.Project(corners, pose.first, pose.second);
+      lens.Project(bent, pose.first, pose.second);
   std::normal_distribution<float> noise(0, 0.25);
   Seen seen;
   for (size_t i = 0; i < corners.size(); ++i) {
