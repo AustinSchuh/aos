@@ -17,6 +17,7 @@
 #include "aos/time/time.h"
 #include "aos/util/file.h"
 #include "aos/util/status.h"
+#include "frc/vision/calibration/intrinsics_solver.h"
 #include "frc/vision/util/charuco_lib.h"
 #include "frc/vision/util/vision_util_lib.h"
 
@@ -47,9 +48,15 @@ class IntrinsicsCalibration {
   void LoadImagesFromPath(const std::filesystem::path &path);
   void LoadImages(std::vector<std::string> file_list);
 
-  void DrawCornersOnImage(cv::Mat image, uint index, std::vector<cv::Mat> tvecs,
-                          std::vector<cv::Mat> rvecs, cv::Mat camera_matrix,
-                          cv::Mat dist_coeffs);
+  // Draws where `lens` puts the board's corners in capture `index`, at the pose
+  // (rvecs[index], tvecs[index]).
+  void DrawCornersOnImage(cv::Mat image, uint index,
+                          const std::vector<cv::Mat> &tvecs,
+                          const std::vector<cv::Mat> &rvecs,
+                          const CameraLens &lens);
+  // Returns the lens that MaybeCalibrate() solved for.
+  CameraLens GetLens() const;
+
   // Calibrates from the captures, if there are enough, and writes the
   // calibration file.  Returns an error, and writes nothing, if the
   // calibration fails ValidateCalibration at the captured image size and
@@ -78,6 +85,17 @@ class IntrinsicsCalibration {
 
   // Return how many captures we've made so far
   int NumCaptures() const { return all_charuco_ids_.size(); };
+
+  // Returns the captures so far.
+  std::vector<CharucoCapture> Captures() const {
+    std::vector<CharucoCapture> captures;
+    for (size_t i = 0; i < all_charuco_ids_.size(); ++i) {
+      captures.push_back({all_charuco_ids_[i], all_charuco_corners_[i]});
+    }
+    return captures;
+  }
+  // Returns the size of the images that they came from.
+  cv::Size ImageSize() const { return image_size_; }
 
   // Allow setting of ids and corners, for testing purposes
   void SetCharucoIds(std::vector<std::vector<int>> &charuco_ids) {
@@ -121,6 +139,9 @@ class IntrinsicsCalibration {
   std::vector<cv::Mat> tvecs_;
   std::vector<cv::Mat> rvecs_;
   double reprojection_error_;
+  // The lens model that the last solve used.
+  calibration::DistortionModel camera_model_ =
+      calibration::DistortionModel::KANNALA_BRANDT;
 
   // Inverses of the board location in camera frame, for computing deltas
   // later

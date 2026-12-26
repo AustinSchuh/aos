@@ -12,6 +12,7 @@
 
 #include "aos/util/status.h"
 #include "frc/vision/calibration/calibration_validator.h"
+#include "frc/vision/util/charuco_board.h"
 
 // NOTE: This will flip any annotations / text that has already been drawn on
 // the image (e.g., in charuco_lib.cc)
@@ -29,8 +30,13 @@ ABSL_FLAG(
 ABSL_FLAG(
     bool, review_images, false,
     "Whether to review the calibration result (only when reading from files)");
+ABSL_FLAG(std::string, distortion_model, "kannala_brandt",
+          "The lens model to calibrate: kannala_brandt (as OpenCV's fisheye "
+          "module has it), or opencv (its pinhole model, with "
+          "--use_rational_model's 8 terms or 5).");
 ABSL_FLAG(bool, use_rational_model, true,
-          "Whether to use the 8 parameter rational model");
+          "With --distortion_model=opencv, whether to use the 8 parameter "
+          "rational model");
 
 ABSL_DECLARE_FLAG(bool, visualize);
 
@@ -124,10 +130,8 @@ void IntrinsicsCalibration::HandleCharuco(
   if (absl::GetFlag(FLAGS_visualize)) {
     // Before resizing/flipping, display undistorted image, if asked to
     if (display_undistorted_) {
-      cv::Mat undistorted_rgb_image(image_size_, CV_8UC3);
-      cv::undistort(mutable_rgb_image, undistorted_rgb_image,
-                    charuco_extractor_.camera_matrix(),
-                    charuco_extractor_.dist_coeffs());
+      const cv::Mat undistorted_rgb_image =
+          charuco_extractor_.lens().UndistortImage(mutable_rgb_image);
 
       cv::imshow("Display undist", undistorted_rgb_image);
     }
@@ -397,87 +401,28 @@ IntrinsicsCalibration::BuildCalibration(
   return fbb.Release();
 }
 
-void IntrinsicsCalibration::DrawCornersOnImage(cv::Mat image, uint index,
-                                               std::vector<cv::Mat> tvecs,
-                                               std::vector<cv::Mat> rvecs,
-                                               cv::Mat camera_matrix,
-                                               cv::Mat dist_coeffs) {
-  const std::vector<cv::Point3f> board_corners =
-      ChessboardCorners(charuco_extractor_.board());
-  double square_length = charuco_extractor_.board().square_length;
-
-  {
-    //  Draw my own frame axes, since opencv version has issues
-    Eigen::Vector3d tvec, rvec;
-    cv::cv2eigen(tvecs[index], tvec);
-    cv::cv2eigen(rvecs[index], rvec);
-    Eigen::Affine3d T_cam_board =
-        Eigen::Translation3d(tvec) *
-        Eigen::AngleAxisd(rvec.norm(), rvec / rvec.norm());
-    // Project the point T_cam_board to the image using camera_matrix
-    // and dist_coeffs
-    cv::Mat point_in_cam;
-    cv::projectPoints(tvecs[index], cv::Mat::zeros(3, 1, CV_32F),
-                      cv::Mat::zeros(3, 1, CV_32F), camera_matrix, dist_coeffs,
-                      point_in_cam);
-    cv::Point2f point;
-    point.x = static_cast<float>(point_in_cam.at<double>(0, 0));
-    point.y = static_cast<float>(point_in_cam.at<double>(0, 1));
-    // Draw a circle using T_cam_board
-    cv::circle(image, point, 10, cv::Scalar(0, 255, 0), 2);
-    for (uint i = 0; i < 3; i++) {
-      Eigen::Vector3d eye_col = Eigen::Matrix3d::Identity().col(i);
-      Eigen::Vector3d ray = T_cam_board * (square_length * eye_col);
-
-      cv::Scalar color =
-          cv::Scalar((int)(eye_col(2, 0) * 255), (int)(eye_col(1, 0) * 255),
-                     (int)(eye_col(0, 0) * 255));
-      cv::Mat ray_cv;
-      cv::eigen2cv(ray, ray_cv);
-      cv::projectPoints(ray_cv, cv::Mat::zeros(3, 1, CV_32F),
-                        cv::Mat::zeros(3, 1, CV_32F), camera_matrix,
-                        dist_coeffs, point_in_cam);
-      cv::Point2f end_point;
-      end_point.x = (float)point_in_cam.at<double>(0, 0);
-      end_point.y = (float)point_in_cam.at<double>(0, 1);
-      cv::line(image, point, end_point, color, 2);
-    }
-
-    // Draw circles around locations of all the corners of the board
-    for (cv::Point3f corner : board_corners) {
-      Eigen::Vector3d point;
-      point << corner.x, corner.y, corner.z;
-      // Map charuco corner (3D) point to have camera as origin
-      Eigen::Vector3d transformed_point = T_cam_board * point;
-      cv::Mat t_point_cv;
-      cv::eigen2cv(transformed_point, t_point_cv);
-      // Project point into camera view using our camera intrinsics
-      cv::projectPoints(t_point_cv, cv::Mat::zeros(3, 1, CV_32F),
-                        cv::Mat::zeros(3, 1, CV_32F), camera_matrix,
-                        dist_coeffs, point_in_cam);
-      cv::Point2f point_2f;
-      point_2f.x = (float)point_in_cam.at<double>(0, 0);
-      point_2f.y = (float)point_in_cam.at<double>(0, 1);
-      cv::circle(image, point_2f, 10, cv::Scalar(0, 0, 255), 2);
-    }
-
-    // Then, draw over them with green circles showing our matches
-    for (uint j = 0; j < all_charuco_ids_[index].size(); j++) {
-      cv::Point3f corner = board_corners[all_charuco_ids_[index][j]];
-      Eigen::Vector3d point;
-      point << corner.x, corner.y, corner.z;
-      Eigen::Vector3d transformed_point = T_cam_board * point;
-      cv::Mat t_point_cv;
-      cv::eigen2cv(transformed_point, t_point_cv);
-      cv::projectPoints(t_point_cv, cv::Mat::zeros(3, 1, CV_32F),
-                        cv::Mat::zeros(3, 1, CV_32F), camera_matrix,
-                        dist_coeffs, point_in_cam);
-      cv::Point2f point_2f;
-      point_2f.x = (float)point_in_cam.at<double>(0, 0);
-      point_2f.y = (float)point_in_cam.at<double>(0, 1);
-      cv::circle(image, point_2f, 10, cv::Scalar(0, 255, 0), 2);
-    }
+void IntrinsicsCalibration::DrawCornersOnImage(
+    cv::Mat image, uint index, const std::vector<cv::Mat> &tvecs,
+    const std::vector<cv::Mat> &rvecs, const CameraLens &lens) {
+  const cv::Vec3d rvec = rvecs[index], tvec = tvecs[index];
+  const calibration::BoardSpecT board = charuco_extractor_.board();
+  lens.DrawAxes(rvec, tvec, board.square_length, &image);
+  // Circle all of the board's corners in red, and then the ones that were found
+  // in green.
+  const std::vector<cv::Point2f> corners =
+      lens.Project(ChessboardCorners(board), rvec, tvec);
+  for (const cv::Point2f &corner : corners) {
+    cv::circle(image, corner, 10, cv::Scalar(0, 0, 255), 2);
   }
+  for (const int id : all_charuco_ids_[index]) {
+    cv::circle(image, corners[id], 10, cv::Scalar(0, 255, 0), 2);
+  }
+}
+
+CameraLens IntrinsicsCalibration::GetLens() const {
+  return CameraLens{.camera_matrix = camera_mat_,
+                    .dist_coeffs = dist_coeffs_,
+                    .distortion_model = camera_model_};
 }
 
 aos::Status IntrinsicsCalibration::WriteValidatedCalibration(
@@ -528,28 +473,45 @@ aos::Status IntrinsicsCalibration::MaybeCalibrate() {
     if (dist_coeffs_.empty()) {
       dist_coeffs_ = charuco_extractor_.dist_coeffs();
     }
-    cv::Mat std_deviations_intrinsics, std_deviations_extrinsics,
-        per_view_errors;
-    // Providing an initial guess of the intrinsics is very useful, even if it's
-    // just approximate or from an old camera
-    int calibration_flags = cv::CALIB_USE_INTRINSIC_GUESS;
-    if (absl::GetFlag(FLAGS_use_rational_model)) {
-      ABSL_LOG(INFO) << "Using rational (8-parameter) model";
-      calibration_flags |= cv::CALIB_RATIONAL_MODEL;
+    std::vector<CharucoCapture> captures;
+    for (size_t i = 0; i < all_charuco_ids_.size(); ++i) {
+      captures.push_back({all_charuco_ids_[i], all_charuco_corners_[i]});
     }
-    // Found that using at least 100 iterations helped get convergence to
-    // correct values
-    cv::TermCriteria term_crit = cv::TermCriteria(
-        cv::TermCriteria::COUNT + cv::TermCriteria::EPS, 10000, 1e-12);
-    reprojection_error_ = cv::aruco::calibrateCameraCharuco(
-        all_charuco_corners_, all_charuco_ids_,
-        MakeCharucoBoard(charuco_extractor_.board()), image_size_, camera_mat_,
-        dist_coeffs_, rvecs_, tvecs_, std_deviations_intrinsics,
-        std_deviations_extrinsics, per_view_errors, calibration_flags,
-        term_crit);
-
-    ABSL_CHECK_LE(reprojection_error_, 5.0)
-        << ": Reproduction error is bad-- greater than 5 pixels.";
+    const std::string distortion_model = absl::GetFlag(FLAGS_distortion_model);
+    if (distortion_model != "kannala_brandt" && distortion_model != "opencv") {
+      return aos::MakeError(
+          absl::StrCat("--distortion_model is kannala_brandt or opencv, not ",
+                       distortion_model));
+    }
+    const calibration::DistortionModel model =
+        distortion_model == "kannala_brandt"
+            ? calibration::DistortionModel::KANNALA_BRANDT
+        : absl::GetFlag(FLAGS_use_rational_model)
+            ? calibration::DistortionModel::OPENCV_RATIONAL
+            : calibration::DistortionModel::OPENCV;
+    // Start from the calibration that was loaded, in its own lens model.  Use
+    // the camera matrix and coefficients from camera_mat_ and dist_coeffs_,
+    // since a test may have set those.
+    CameraLens guess = charuco_extractor_.lens();
+    camera_mat_.convertTo(guess.camera_matrix, CV_64F);
+    dist_coeffs_.convertTo(guess.dist_coeffs, CV_64F);
+    aos::Result<IntrinsicsSolution> solution =
+        SolveIntrinsics(charuco_extractor_.board(), captures, image_size_,
+                        guess, SolveOptions{.model = model});
+    camera_model_ = model;
+    if (!solution.has_value()) {
+      ABSL_LOG(ERROR) << solution.error();
+      return aos::MakeError(solution.error());
+    }
+    camera_mat_ = solution->lens.camera_matrix;
+    dist_coeffs_ = solution->lens.dist_coeffs;
+    reprojection_error_ = solution->reprojection_error;
+    rvecs_.clear();
+    tvecs_.clear();
+    for (size_t i = 0; i < solution->rvecs.size(); ++i) {
+      rvecs_.push_back(cv::Mat(solution->rvecs[i]).clone());
+      tvecs_.push_back(cv::Mat(solution->tvecs[i]).clone());
+    }
     if (reprojection_error_ < 1.0) {
       ABSL_LOG(INFO) << "Reprojection Error is " << reprojection_error_;
     } else {
@@ -567,10 +529,7 @@ aos::Status IntrinsicsCalibration::MaybeCalibrate() {
         camera_calibration = BuildCalibration(
             camera_mat_, dist_coeffs_, realtime_now, node_name_,
             camera_channel_, camera_id_, team_number.value(),
-            reprojection_error_, std::nullopt,
-            absl::GetFlag(FLAGS_use_rational_model)
-                ? calibration::DistortionModel::OPENCV_RATIONAL
-                : calibration::DistortionModel::OPENCV);
+            reprojection_error_, BoardSpecFromFlags(), camera_model_);
     std::stringstream time_ss;
     time_ss << realtime_now;
 
@@ -594,8 +553,7 @@ aos::Status IntrinsicsCalibration::MaybeCalibrate() {
       for (std::string filename : file_list_) {
         ABSL_LOG(INFO) << "Loading file " << filename;
         cv::Mat image = cv::imread(filename);
-        DrawCornersOnImage(image, index, tvecs_, rvecs_, camera_mat_,
-                           dist_coeffs_);
+        DrawCornersOnImage(image, index, tvecs_, rvecs_, GetLens());
         cv::imshow("Image review", image);
         cv::waitKey(0);
         index++;

@@ -21,13 +21,16 @@
 #include "aos/testing/tmpdir.h"
 #include "aos/util/math.h"
 #include "aos/util/status.h"
+#include "frc/vision/calibration/calibration_validator.h"
 #include "frc/vision/calibration/intrinsics_calibration_lib.h"
+#include "frc/vision/util/charuco_board.h"
 #include "tools/cpp/runfiles/runfiles.h"
 
 ABSL_DECLARE_FLAG(bool, large_board);
 ABSL_DECLARE_FLAG(bool, coarse_pattern);
 ABSL_DECLARE_FLAG(bool, dict5x5_9x14_board);
 ABSL_DECLARE_FLAG(bool, write_invalid_calibration);
+ABSL_DECLARE_FLAG(std::string, distortion_model);
 
 namespace numbers = std::numbers;
 
@@ -108,6 +111,8 @@ aos::Status RunIntrinsicFromPoints(std::string calib_filename,
   calibrator.SetCameraMatrix(camera_mat_init);
   calibrator.SetDistortionCoefficients(dist_coeffs_init);
 
+  // Solve with OpenCV's model, since that's what the points were made with.
+  absl::SetFlag(&FLAGS_distortion_model, "opencv");
   if (dist_coeffs.size().height == 5) {
     ABSL_LOG(INFO) << "Using 5 parameter traditional model";
     absl::SetFlag(&FLAGS_use_rational_model, false);
@@ -239,14 +244,10 @@ aos::Status RunIntrinsicFromPoints(std::string calib_filename,
         // point = point;
         cv::circle(display_image, point, 3, cv::Scalar(255, 255, 255));
       }
-      // Retrieve the computed camera intrinsics
-      cv::Mat calculated_camera_mat = calibrator.GetCameraMatrix();
-      cv::Mat calculated_dist_coeffs = calibrator.GetDistortionCoefficients();
-
       // Draw projected points with new calibration
-      calibrator.DrawCornersOnImage(
-          display_image, i, calibrator.GetTVecs(), calibrator.GetRVecs(),
-          calculated_camera_mat, calculated_dist_coeffs);
+      calibrator.DrawCornersOnImage(display_image, i, calibrator.GetTVecs(),
+                                    calibrator.GetRVecs(),
+                                    calibrator.GetLens());
       //    cv::imshow("compare points", display_image);
       //    cv::waitKey(30);
     }
@@ -374,11 +375,26 @@ TEST(IntrinsicCalculationTest, ImagePlayback) {
                  << test_images_path.string();
   absl::SetFlag(&FLAGS_image_load_path, test_images_path.string());
   calibrator.LoadImagesFromPath(test_images_path);
+  // Calibrate with Kannala-Brandt, which is the default.  It can model this
+  // wide lens without folding outside of the captures, so the calibration
+  // passes validation and gets written.
+  absl::SetFlag(&FLAGS_distortion_model, "kannala_brandt");
   EXPECT_TRUE(calibrator.MaybeCalibrate().has_value());
 
-  CheckAgainstKnownCalibration(calibrator);
-  // Validate that reprojection error is < 1
-  EXPECT_LT(calibrator.GetReprojectionError(), 1.0);
+  // The stored calibration uses the rational model, so its distortion
+  // coefficients can't be compared to these.  The camera matrix should still be
+  // within a few pixels.
+  const cv::Mat known = calibrator.GetCharucoExtractor().camera_matrix();
+  const cv::Mat solved = calibrator.GetCameraMatrix();
+  for (const auto [row, column] :
+       {std::pair{0, 0}, std::pair{1, 1}, std::pair{0, 2}, std::pair{1, 2}}) {
+    EXPECT_NEAR(solved.at<double>(row, column), known.at<float>(row, column),
+                3.0)
+        << row << ", " << column;
+  }
+  EXPECT_EQ(calibrator.GetDistortionCoefficients().total(), 4u);
+  EXPECT_LT(calibrator.GetReprojectionError(), 0.5);
   EXPECT_GT(calibrator.NumCaptures(), 50);
 }
+
 }  // namespace frc::vision
