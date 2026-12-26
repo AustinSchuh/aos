@@ -279,3 +279,47 @@ cc_test(
         "@com_google_absl//absl/log:absl_log",
     ],
 )
+
+cc_library(
+    name = "charuco_detector",
+    srcs = ["charuco_detector.cc"],
+    hdrs = ["charuco_detector.h"],
+    target_compatible_with = ["@platforms//os:linux"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//frc/vision:calibration_fbs",
+        "//frc/vision/util:charuco_board",
+        "//frc/vision/util:corner_matching",
+        "//frc/vision/util:vision_util_lib",
+        "//third_party:opencv",
+        "@com_google_absl//absl/log:absl_log",
+    ],
+)
+
+cc_library(
+    name = "charuco_rendering",
+    testonly = True,
+    srcs = ["charuco_rendering.cc"],
+    hdrs = ["charuco_rendering.h"],
+    target_compatible_with = ["@platforms//os:linux"],
+    visibility = ["//frc/vision/sim:__pkg__"],
+    deps = [
+        "//frc/vision:calibration_fbs",
+        "//frc/vision/util:charuco_board",
+        "//third_party:opencv",
+    ],
+)
+
+cc_test(
+    name = "charuco_detector_test",
+    srcs = ["charuco_detector_test.cc"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":charuco_detector",
+        ":charuco_rendering",
+        "//aos/testing:googletest",
+        "//frc/vision/util:charuco_board",
+        "//third_party:opencv",
+        "@com_google_absl//absl/log:absl_log",
+    ],
+)
