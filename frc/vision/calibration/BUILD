@@ -605,6 +605,75 @@ cc_test(
 )
 
 cc_library(
+    name = "validation",
+    srcs = ["validation.cc"],
+    hdrs = ["validation.h"],
+    target_compatible_with = ["@platforms//os:linux"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":board_pose",
+        "//frc/vision:calibration_fbs",
+        "//frc/vision/util:charuco_board",
+        "//frc/vision/util:vision_util_lib",
+        "//third_party:opencv",
+        "@eigen",
+    ],
+)
+
+cc_test(
+    name = "validation_test",
+    srcs = ["validation_test.cc"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":validation",
+        "//aos/testing:googletest",
+        "//frc/vision/util:charuco_board",
+        "//third_party:opencv",
+    ],
+)
+
+# The template for the report that calibrate_images writes, as a C++ header.
+# calibrate_images fills in the data.
+genrule(
+    name = "calibrate_images_report",
+    srcs = ["calibration_report.html"],
+    outs = ["calibrate_images_report.h"],
+    cmd = " ".join([
+        "(echo '#pragma once';",
+        "echo '#include <string_view>';",
+        "echo 'namespace frc::vision {';",
+        "echo 'inline constexpr std::string_view kCalibrationReportHtml = R\"__html__(';",
+        "cat $<;",
+        "echo ')__html__\";';",
+        "echo '}  // namespace frc::vision') > $@",
+    ]),
+)
+
+cc_binary(
+    name = "calibrate_images",
+    srcs = [
+        "calibrate_images.cc",
+        ":calibrate_images_report",
+    ],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":calibration_validator",
+        ":charuco_detector",
+        ":intrinsics_calibration_lib",
+        ":intrinsics_solver",
+        ":validation",
+        "//aos:init",
+        "//aos:json_to_flatbuffer",
+        "//frc/vision/util:charuco_board",
+        "//third_party:opencv",
+        "@com_google_absl//absl/flags:flag",
+        "@com_google_absl//absl/log:absl_check",
+        "@com_google_absl//absl/log:absl_log",
+        "@com_google_absl//absl/strings",
+    ],
+)
+
+cc_library(
     name = "lens_estimate",
     srcs = ["lens_estimate.cc"],
     hdrs = ["lens_estimate.h"],
