@@ -257,6 +257,7 @@ impl<'a> SendHook<'a> for CalibrationSessions<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures::future::LocalBoxFuture;
     use serde_json::json;
 
     #[test]
@@ -306,5 +307,144 @@ mod tests {
             serde_json::from_str::<serde_json::Value>(&starting(&stops)[0].json()).unwrap(),
             json!({"command": "STOP", "name": "apriltag_detector0"})
         );
+    }
+
+    /// Runs `run` in a simulation.  It gets the hook, a function which sends calibration_server's
+    /// status, and the server's event loop.  Returns the commands which starter got.
+    fn starter_commands(
+        run: impl for<'a> FnOnce(
+            CalibrationSessions<'a>,
+            Box<dyn Fn()>,
+            EventLoopRuntime<'a>,
+        ) -> LocalBoxFuture<'a, ()>,
+    ) -> Vec<String> {
+        use aos_events_simulated_event_loop::SimulatedEventLoopFactory;
+        use aos_flatbuffers::Flatbuffer;
+
+        aos_test_init::test_init();
+        let config: &'static _ = Box::leak(Box::new(
+            aos_configuration::read_config_from(&aos_testing_path::artifact_path(
+                std::path::Path::new("frc/vision/calibration/calibration_server_test_config.json"),
+            ))
+            .unwrap(),
+        ));
+        let channel = |(name, type_): (&str, &str)| {
+            config
+                .message()
+                .get_channel(name, type_, "robot", None)
+                .unwrap()
+        };
+        let rpc = channel(("/aos", "aos.starter.StarterRpc"));
+        let status = channel(STATUS);
+        let mut factory = SimulatedEventLoopFactory::new(config);
+        let exit = factory.make_exit_handle();
+        let (send_status, mut statuses) = tokio::sync::mpsc::unbounded_channel();
+        let got = Rc::new(RefCell::new(Vec::new()));
+        let robot_got = got.clone();
+        let _server = factory.make_runtime("robot_server", "", |aos| {
+            let sessions =
+                CalibrationSessions::new(aos, config.message(), vec!["apriltag_detector0".into()]);
+            let done = run(
+                sessions,
+                Box::new(move || send_status.send(()).unwrap()),
+                aos,
+            );
+            let on_run = aos.on_run();
+            aos.spawn(async move {
+                (&on_run).await;
+                done.await;
+                exit.exit().await
+            });
+        });
+        let _robot = factory.make_runtime("robot", "", |robot| {
+            let mut commands = robot.make_raw_watcher(rpc);
+            let mut sender = robot.make_raw_sender(status);
+            robot.spawn(async move {
+                loop {
+                    tokio::select! {
+                        biased;
+                        message = commands.next() => {
+                            let json = rpc.message_to_json(message.data().unwrap(), 100).unwrap();
+                            let command: serde_json::Value = serde_json::from_str(&json).unwrap();
+                            robot_got.borrow_mut().push(format!(
+                                "{} {}",
+                                command["command"].as_str().unwrap(),
+                                command["name"].as_str().unwrap()
+                            ));
+                        }
+                        Some(()) = statuses.recv() => {
+                            let message = status.json_to_message(r#"{"state": "IDLE"}"#).unwrap();
+                            // SAFETY: json_to_message() makes a message of the channel's type.
+                            unsafe { sender.send_message(&message) }.unwrap();
+                        }
+                    }
+                }
+            });
+        });
+        aos_events_tokio::run(&mut factory);
+        let got = got.borrow().clone();
+        got
+    }
+
+    /// Returns the hook's wait for a START.
+    fn start<'a>(sessions: &CalibrationSessions<'a>) -> Ready<'a> {
+        sessions
+            .before_send(&sessions.commands, r#"{"action": "START"}"#)
+            .unwrap()
+    }
+
+    const STARTED: [&str; 2] = ["STOP apriltag_detector0", "START calibration_server"];
+    const ENDED: [&str; 2] = ["STOP calibration_server", "START apriltag_detector0"];
+
+    #[test]
+    fn restarts_the_others_if_calibration_server_does_not_start() {
+        let commands = starter_commands(|sessions, _send_status, aos| {
+            let mut timer = aos.add_timer();
+            Box::pin(async move {
+                assert!(start(&sessions).await.is_err());
+                // Let starter get the commands.
+                sleep(aos, &mut timer, Duration::from_secs(1)).await;
+            })
+        });
+        assert_eq!(commands, [STARTED, ENDED].concat());
+    }
+
+    #[test]
+    fn leaves_the_others_stopped_during_a_session() {
+        let commands = starter_commands(|sessions, send_status, aos| {
+            let mut timer = aos.add_timer();
+            Box::pin(async move {
+                let (ready, _) = futures::join!(start(&sessions), async {
+                    sleep(aos, &mut timer, Duration::from_secs(5)).await;
+                    send_status();
+                });
+                assert_eq!(ready, Ok(()));
+                sleep(aos, &mut timer, Duration::from_secs(30)).await;
+            })
+        });
+        assert_eq!(commands, STARTED);
+    }
+
+    /// A START which times out must not stop calibration_server while another one waits for it.
+    #[test]
+    fn only_the_last_start_waiting_restarts_the_others() {
+        let commands = starter_commands(|sessions, send_status, aos| {
+            let mut timer = aos.add_timer();
+            Box::pin(async move {
+                let first = start(&sessions);
+                futures::join!(
+                    async {
+                        assert!(first.await.is_err());
+                        send_status();
+                    },
+                    async {
+                        sleep(aos, &mut timer, Duration::from_secs(10)).await;
+                        assert_eq!(start(&sessions).await, Ok(()));
+                    }
+                );
+                sleep(aos, &mut timer, Duration::from_secs(1)).await;
+            })
+        });
+        assert_eq!(commands, [STARTED, STARTED].concat());
     }
 }

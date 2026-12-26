@@ -56,6 +56,7 @@ cc_library(
     name = "camera_own_calibration",
     srcs = ["camera_own_calibration.cc"],
     hdrs = ["camera_own_calibration.h"],
+    visibility = ["//frc/vision:__subpackages__"],
     deps = [
         "//aos:flatbuffers",
         "//frc/vision:calibration_fbs",

@@ -1,0 +1,358 @@
+// calibration_server's live summary of a session.  See calibration_session.fbs.
+namespace frc.vision.calibration;
+
+enum SessionState : ubyte {
+  // There is no session.  START begins one.
+  IDLE = 0,
+  // Taking captures.
+  COLLECTING = 1,
+  // Running a solve that SOLVE asked for.  The captures can't change until it's
+  // done.
+  SOLVING = 2,
+  // The last SOLVE is done, and the captures haven't changed since.  Views are
+  // still captured, and a new one goes back to COLLECTING.
+  SOLVED = 3,
+  // Checking calibrations on new frames, and not capturing.
+  VALIDATING = 4,
+  // Measuring focus targets, to focus the lens.  See focus_target.h.
+  FOCUSING = 5,
+  // Tuning a camera's exposure and color.  See tuning.h.
+  TUNING = 6,
+}
+
+// The settings that tuning tries on a camera.  The shutter and the analog gain
+// are shared by all of the robot's cameras.  The rest are the camera's own.
+table TuningSettings {
+  shutter_us:uint32 (id: 0);
+  // The code for register R0x3060, which is (coarse << 4) | fine, from 0 to 63.
+  analog_gain_code:int (id: 1);
+  // The gains for red, green and blue.  64 is 1.0.
+  white_balance:[int] (id: 2);
+  // The raw value that becomes 255 in the processed image.  This is measured
+  // above black, after white balance.
+  white_level:double (id: 3);
+  // The 3x3 color matrix, row by row.  Empty for the camera's factory matrix.
+  color_matrix:[double] (id: 4);
+  // The ISP's noise filter.  0 is off, 1 is medium, and 2 is full.
+  noise_filter:int (id: 5);
+  // The UVC sharpness.  0 turns sharpening off.
+  sharpness:int (id: 6);
+  // The gain of a plain camera, in its own units.  A plain camera only has this
+  // and the shutter.  See TuningStatus.plain.
+  gain:int (id: 7);
+}
+
+// The raw values of one Bayer channel over a region.  These are the mean, the
+// 99.9th percentile, and the fraction of pixels at the sensor's maximum.
+table TuningChannel {
+  mean:double (id: 0);
+  p999:double (id: 1);
+  saturated:double (id: 2);
+}
+
+// A tag in the last raw frame.  See TagMeasurement in tuning.h.
+table TuningTag {
+  id:int (id: 0);
+  // The corners of its outline, as x0, y0, ... x3, y3, and the mean length of
+  // its sides.  Both are in pixels.
+  corners:[double] (id: 1);
+  side_px:double (id: 2);
+  // Its white ring and its black border.  Each has the channels Gr, R, B and
+  // Gb.
+  white:[TuningChannel] (id: 3);
+  black:[TuningChannel] (id: 4);
+}
+
+// What VERIFY measured, in processed images.
+table TuningVerify {
+  // How many frames it has measured so far, out of 200.
+  frames:int (id: 0);
+  done:bool (id: 1);
+  // The white of the brightest tag, as red, green and blue from 0 to 255.
+  tag_white:[double] (id: 2);
+  // The difference between the tag's white and black, divided by their noise.
+  contrast_to_noise:double (id: 3);
+  // A robust measure of how much the tags' corners jitter, in pixels, and how
+  // many tags are found in each frame.
+  jitter_px:double (id: 4);
+  detections:int (id: 5);
+}
+
+// What AUTO_TUNE is setting.  It sets one thing at a time.
+enum AutoStep : ubyte {
+  // Not running.
+  NONE = 0,
+  GAIN = 1,
+  WHITE_BALANCE = 2,
+  WHITE_LEVEL = 3,
+  // This is skipped if no chart is captured.  It runs before WHITE_LEVEL.
+  COLOR = 4,
+}
+
+table TuningStatus {
+  // Whether the camera is streaming raw now.
+  raw:bool (id: 0);
+  // The settings being tried.
+  settings:TuningSettings (id: 1);
+  // The black level in use, and whether it was measured with the lens covered.
+  // If not, it's the AR0234's 42.
+  black:double (id: 2);
+  black_measured:bool (id: 3);
+  // The read noise from the same measurement, in raw values at the current
+  // gain.
+  read_noise:double (id: 4);
+  tags:[TuningTag] (id: 5);
+  // Histograms of the raw values in the tags' white rings and black borders.
+  // There are 64 bins over 0 to 1023 for red, then for green, then for blue.
+  histogram:[uint32] (id: 6);
+  // How much of the sensor's range the white of the brightest tag uses, from 0
+  // to 1, for red, green and blue.  This is from its 99.9th percentile.
+  white_fraction:[double] (id: 7);
+  // The highest analog gain that this camera can use, with its brightest
+  // channel at 70%.  -1 if it's unknown.
+  most_gain_code:int = -1 (id: 8);
+  // The highest gain that all of the other tuned cameras can use.  The robot's
+  // gain can't be higher than this.  -1 if it's unknown.
+  robot_most_gain_code:int = -1 (id: 9);
+  // Whether there is a chart in the last frame, and whether one is captured.
+  chart_found:bool (id: 10);
+  chart_captured:bool (id: 11);
+  // The color error of each patch in the captured chart with the current
+  // matrix, as a CIE 1976 color difference.
+  chart_error:[double] (id: 12);
+  verify:TuningVerify (id: 13);
+  // The settings match the robot's saved ones, so there is nothing to save.
+  saved:bool (id: 14);
+  // What AUTO_TUNE is setting now, or NONE once it's done.
+  auto_step:AutoStep (id: 15);
+  // The camera only has a shutter and a gain to set, and no raw images.  Its
+  // tags are measured in its processed images.  So their white and black means
+  // are from 0 to 255, and are the same in every channel.
+  plain:bool (id: 16);
+  // The range of a plain camera's gain.
+  gain_min:int (id: 17);
+  gain_max:int (id: 18);
+}
+
+// How well a camera's lens was focused, as measured on the Focus tab.
+table FocusRecord {
+  // When it was focused, in nanoseconds on the realtime clock.
+  realtime_ns:int64 (id: 0);
+  // The distance it was focused at, in meters, or 0 for infinity, and the most
+  // blur allowed.
+  focus_m:double (id: 1);
+  blur_limit_px:double (id: 2);
+  // The blur at the middle of the image.
+  centre_blur_px:double (id: 3);
+  // The blur toward the left, right, top and bottom edges of the image.
+  edge_blur_px:[double] (id: 4);
+  // The blur at the nearest distance that should be in focus.
+  near_blur_px:double (id: 5);
+  // The blur at the middle again, after locking the lens.
+  locked_blur_px:double (id: 6);
+}
+
+// A focus target in the last frame.  See focus_target.h.
+table FocusTarget {
+  // The sheet's number, from 0 to 4, and how many of its 2 markers were found.
+  sheet:int (id: 0);
+  markers:int (id: 1);
+  // The star's center and radius, in pixels.
+  x:double (id: 2);
+  y:double (id: 3);
+  radius_px:double (id: 4);
+  // The blur in pixels, if has_blur is set.
+  blur_px:double (id: 5);
+  has_blur:bool (id: 6);
+  // The least blur on this sheet since the last RESET_BEST.
+  best_blur_px:double (id: 7);
+  // How far the star is from the camera, along the camera's axis, in meters.
+  distance_m:double (id: 8);
+  // How far the sheet is tilted from square to the camera, in degrees.  Yaw
+  // is positive if its left side is farther, and pitch is positive if its
+  // bottom is farther.  See FocusTargetMeasurement.
+  tilt_deg:double (id: 9);
+  yaw_deg:double (id: 10);
+  pitch_deg:double (id: 11);
+}
+
+// The checks that VALIDATE can run on a calibration.  They use new frames,
+// which it wasn't solved from.
+enum ValidationCheck : ubyte {
+  // Fits a flat board to the corners, and measures each corner's remaining
+  // error, in pixels.
+  STRAIGHTNESS = 0,
+  // Fits each half of the board alone, and measures how far apart the two poses
+  // are, in millimeters and degrees.
+  RIGIDITY = 1,
+  // Fits each tag of a rigid pair of AprilTags alone, and measures how much
+  // their distance and angle change across the image, in millimeters and
+  // degrees.
+  TWO_TAG = 2,
+}
+
+// What was decided about the last frame.
+enum FrameVerdict : ubyte {
+  // There hasn't been an image from the camera recently.
+  NO_IMAGE = 0,
+  // Too few of the board's corners were found.
+  TOO_FEW_CORNERS = 1,
+  // Enough corners were found, but they didn't give a pose.
+  NO_POSE = 2,
+  // The board is still, but capturing it would add too little.  Either it has
+  // hardly moved since the last capture, or the lens is already known well
+  // there.
+  MOVE_TO_NEW_POSE = 3,
+  // The board is moving.
+  HOLD_STILL = 4,
+  // The frame was captured.
+  CAPTURED = 5,
+  // The session isn't capturing.  It may be idle, solving, validating,
+  // focusing, or waiting for COLLECT.
+  NOT_COLLECTING = 6,
+  // There are already max_captures, the most a session takes.
+  TARGET_REACHED = 7,
+  // Part of the board is too near to be in focus.
+  TOO_CLOSE = 8,
+  // Part of the board is too far to be in focus.  This only happens if the lens
+  // is focused nearer than its hyperfocal distance.
+  TOO_FAR = 9,
+  // The view would have been captured, but too much of the board is dimly lit.
+  // The same pose is still wanted, in better light.
+  BAD_LIGHT = 10,
+}
+
+// A camera's lens and sensor, as entered on the page.  These give the distances
+// where the board is in focus.
+table LensSpec {
+  // The lens's f-number and focal length.
+  f_number:double (id: 0);
+  focal_length_mm:double (id: 1);
+  // The sensor's name, if it's a known one, and the size of the image's pixels
+  // on the sensor.  That's larger than the sensor's own pixels if the image is
+  // binned or scaled down.
+  sensor:string (id: 2);
+  pixel_pitch_um:double (id: 3);
+  // The most blur that still counts as in focus, in the image's pixels.  This
+  // is the circle of confusion.
+  blur_px:double (id: 4);
+  // The distance the lens is focused at, in meters, or 0 for infinity.
+  focus_m:double (id: 5);
+}
+
+// Whether the solve has been stored in the camera's flash.  See
+// CommandAction.FLASH.
+enum FlashState : ubyte {
+  // Not asked for since the last solve.
+  NONE = 0,
+  // camera_reader has been asked, and hasn't answered yet.
+  FLASHING = 1,
+  // It was stored, and read back.
+  FLASHED = 2,
+  // It couldn't be stored.  See Status.flash_error.
+  FAILED = 3,
+}
+
+// The live summary.  It's sent after each look at an image while collecting,
+// and about 5 times a second the rest of the time.
+table Status {
+  session_id:string (id: 0);
+  state:SessionState (id: 1);
+  camera:int (id: 2);
+  verdict:FrameVerdict (id: 3);
+  // How many corners were found in the last frame, and how many a capture
+  // needs.
+  corners:int (id: 4);
+  min_corners:int (id: 5);
+  // How many captures there are, and how many to aim for.  The lens is good
+  // once there are this many and worst_uncertainty_px is at most good_px.
+  // Collecting goes on after that, until max_captures.
+  captures:int (id: 6);
+  target_captures:int (id: 7);
+  // Why the last command or solve failed, if it did.
+  error:string (id: 8);
+  // How many Session messages have been sent.  A page that polls Status only
+  // has to fetch the Session when this changes.
+  session_sequence:int (id: 9);
+  // How far off a ray through the image could be if we solved now, in pixels.
+  // This is the mean over the image.  Absent before the first image.  See
+  // LensEstimate.
+  uncertainty_px:double (id: 10);
+  // How much capturing the last frame would shrink the uncertainty, from 0 to
+  // 1.  Absent without a pose.
+  view_gain:double (id: 11);
+  // The least view_gain that is captured right away.  A pose with less has to
+  // be on the target, or be held still for a while.
+  min_gain:double (id: 12);
+  // How far the board's corners moved in about the last fifth of a second, in
+  // pixels, and whether that counts as still.
+  motion_px:double (id: 13);
+  still:bool (id: 14);
+  // The outlines in the image of where to put the board next, and of where it
+  // is.  Each has the x and y of the 4 corners, going around from the board's
+  // origin.
+  target_outline:[float] (id: 15);
+  board_outline:[float] (id: 16);
+  // How much of the target the board covers, from 0 to 1.  This is their
+  // intersection over union.
+  on_target:double (id: 17);
+  // Like uncertainty_px, but the mean of the worst tenth of the image, and what
+  // it should come down to.  Once there are target_captures, view_gain and the
+  // targets are about the worst part of the image, and not the mean.
+  worst_uncertainty_px:double (id: 18);
+  good_px:double (id: 19);
+  max_captures:int (id: 20);
+  // The fewest captures to solve from, and the fewest that a solve has to have
+  // to be saved or flashed.
+  least_to_solve:int (id: 42);
+  least_to_save:int (id: 43);
+  // The lens's hyperfocal distance, in meters.  Absent if the lens isn't known.
+  hyperfocal_m:double (id: 21);
+  // The distance to the nearest corner that was found, along the camera's axis,
+  // in meters.  Absent without a pose.
+  nearest_m:double (id: 22);
+  // The distances in focus, in meters.  Absent if the lens isn't known.  The
+  // far one is also absent if it's infinite.
+  in_focus_near_m:double (id: 23);
+  in_focus_far_m:double (id: 24);
+  // The distance to the farthest corner that was found, like nearest_m.
+  farthest_m:double (id: 25);
+  // Focusing: the targets in the last frame.
+  targets:[FocusTarget] (id: 26);
+  // Tuning: the settings being tried, and what was measured.
+  tuning:TuningStatus (id: 27);
+  // Whether the solve has been stored in the camera's flash, and why it failed.
+  flash_state:FlashState (id: 28);
+  flash_error:string (id: 29);
+  // What is in the camera's flash, as camera_reader last reported it.  Only a
+  // KAYETON camera has flash.  The ID and the calibration's time are absent if
+  // they aren't stored.  stored_error is why the flash couldn't be read.
+  camera_has_flash:bool (id: 30);
+  stored_camera_id:string (id: 31);
+  stored_calibration_timestamp:int64 = null (id: 32);
+  stored_error:string (id: 33);
+  // Nothing is captured until COLLECT.  See Command.hold.
+  holding:bool (id: 34);
+  // How many of the board's corners are dimly lit in the last frame, and
+  // whether that's too many for it to be captured automatically.
+  dim:int (id: 35);
+  bad_light:bool (id: 36);
+  // How the board has to tilt to match its target, in degrees.  tilt_right is
+  // how much farther from the camera its right side has to go, as seen in the
+  // image.  tilt_bottom is the same for its bottom.  Absent without a pose or a
+  // target.
+  tilt_right:double = null (id: 37);
+  tilt_bottom:double = null (id: 38);
+  // How far the board is turned in its own plane from its target, in degrees,
+  // clockwise in the image.  This is from -90 to 90, since half a turn looks
+  // the same.
+  turn:double = null (id: 39);
+  // How much farther from the camera the board's middle is than its target's,
+  // in meters.
+  away_m:double = null (id: 40);
+  // The smallest away_m with every corner that was found in focus, if the board
+  // moves straight away from the camera.
+  sharp_from_m:double = null (id: 41);
+}
+
+root_type Status;
