@@ -21,6 +21,19 @@ filegroup(
         url = "https://realtimeroboticsgroup.org/build-dependencies/intrinsic_calibration_test_images.tar.gz",
     )
 
+def charuco_test_frames_repo():
+    http_archive(
+        name = "charuco_test_frames",
+        build_file_content = """
+filegroup(
+    name = "charuco_test_frames",
+    srcs = glob(["*.png"]),
+    visibility = ["//visibility:public"],
+)""",
+        sha256 = "3d5fbf231006a4afbb0aeed1b8f468c728ef6be0ea88f6d14f2f837022852fb5",
+        url = "https://realtimeroboticsgroup.org/build-dependencies/charuco_test_frames.tar.gz",
+    )
+
 def orin_image_apriltag_repo():
     http_file(
         name = "orin_image_apriltag",

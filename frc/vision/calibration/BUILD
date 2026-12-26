@@ -371,3 +371,21 @@ cc_test(
         "@com_google_absl//absl/log:absl_log",
     ],
 )
+
+cc_test(
+    name = "charuco_frames_test",
+    srcs = ["charuco_frames_test.cc"],
+    data = ["@charuco_test_frames"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":charuco_detector",
+        ":intrinsics_solver",
+        "//aos/testing:googletest",
+        "//aos/util:status",
+        "//frc/vision/util:charuco_board",
+        "//third_party:opencv",
+        "@bazel_tools//tools/cpp/runfiles",
+        "@com_google_absl//absl/log:absl_check",
+        "@com_google_absl//absl/log:absl_log",
+    ],
+)

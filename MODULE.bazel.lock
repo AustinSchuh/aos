@@ -706,7 +706,7 @@
     },
     "//tools/cpp:extensions.bzl%dev_toolchains_extension": {
       "general": {
-        "bzlTransitiveDigest": "yRS0BOHf9u4fwikMht/LplUqADcWRcO/ebDl8Jw3pKg=",
+        "bzlTransitiveDigest": "dU7S53d7Q75GbNHLqtpmycoEa+3RuHeoDxtF+uAJyJA=",
         "usagesDigest": "lLLJpwFDW4jsRyag0p47iIByB/3D75KpYBRl4SjoPYo=",
         "recordedInputs": [
           "REPO_MAPPING:,bazel_tools bazel_tools"
@@ -738,7 +738,7 @@
     },
     "//tools/frc:extensions.bzl%frc_deps_extension": {
       "general": {
-        "bzlTransitiveDigest": "foIQxEkQgjbBl/sdbWOlXlAezp60UH/TgyLSNYFRdSU=",
+        "bzlTransitiveDigest": "+tGlZyvyspnCy5etn9fbprD/27Dts4rFgP4AlR7X5iM=",
         "usagesDigest": "LNojzjbeMVSfZXgWCJWiq1Cjot/rHzz5Rzf/cq8saR4=",
         "recordedInputs": [
           "REPO_MAPPING:,bazel_tools bazel_tools"
@@ -760,6 +760,14 @@
               "build_file_content": "\nfilegroup(\n    name = \"intrinsic_calibration_test_images\",\n    srcs = glob([\"**\"]),\n    visibility = [\"//visibility:public\"],\n)",
               "sha256": "0359e5c19117835c6ec336233a3bbfe2b273797afe9460bf224496802b8f4055",
               "url": "https://realtimeroboticsgroup.org/build-dependencies/intrinsic_calibration_test_images.tar.gz"
+            }
+          },
+          "charuco_test_frames": {
+            "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_archive",
+            "attributes": {
+              "build_file_content": "\nfilegroup(\n    name = \"charuco_test_frames\",\n    srcs = glob([\"*.png\"]),\n    visibility = [\"//visibility:public\"],\n)",
+              "sha256": "3d5fbf231006a4afbb0aeed1b8f468c728ef6be0ea88f6d14f2f837022852fb5",
+              "url": "https://realtimeroboticsgroup.org/build-dependencies/charuco_test_frames.tar.gz"
             }
           },
           "orin_image_apriltag": {
