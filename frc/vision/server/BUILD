@@ -15,7 +15,6 @@ rust_library(
     test_deps = [
         "//aos:flatbuffers_rs",
         "//aos:test_init_rs",
-        "//aos/events:event_loop_c_rs",
         "//aos/events:simulated_event_loop_rs",
         "//aos/testing:path_rs",
         "@crate_index//:futures",
@@ -23,6 +22,7 @@ rust_library(
     deps = [
         "//aos:configuration_rs",
         "//aos:configuration_rust_fbs",
+        "//aos/events:event_loop_c_rs",
         "//aos/events:event_loop_runtime",
         "//aos/events:tokio_event_loop_rs",
         "//aos/network/robot_server:robot_server_lib",

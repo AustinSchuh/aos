@@ -42,3 +42,43 @@ pub fn run(flags: &Flags) {
         flags.setup(aos, config, options)
     });
 }
+
+/// Adds vision_server to a simulation which a C++ test created.  It runs the same way as on the
+/// robot.
+///
+/// `argv` is vision_server's command line, with `argc` arguments.  The first one is the program's
+/// name.  `config` is the configuration, as a flatbuffer of `config_size` bytes.  See
+/// [`robot_server::add_to_simulation()`].
+///
+/// Returns false, and logs why, if the server can't start.
+///
+/// # Safety
+///
+/// `simulation` must be a live `aos_tokio_simulation_t` which hasn't run yet, and `event_loop` must
+/// be one of its event loops.  `config` must point to `config_size` bytes, and `argv` must point to
+/// `argc` C strings.
+#[no_mangle]
+pub unsafe extern "C" fn vision_server_add_to_simulation_with_flags(
+    simulation: *mut aos_events_tokio::Simulation,
+    event_loop: *mut aos_events_event_loop_c::aos_event_loop_t,
+    config: *const u8,
+    config_size: usize,
+    argc: std::os::raw::c_int,
+    argv: *const *const std::os::raw::c_char,
+) -> bool {
+    // SAFETY: As the caller promises.
+    let Some(flags) = (unsafe { robot_server::flags_from_c::<Flags>(argc, argv) }) else {
+        return false;
+    };
+    // SAFETY: As the caller promises.
+    unsafe {
+        robot_server::add_to_simulation(
+            simulation,
+            event_loop,
+            config,
+            config_size,
+            &flags.server,
+            |aos, config, options| flags.setup(aos, config, options),
+        )
+    }
+}
