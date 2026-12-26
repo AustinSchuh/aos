@@ -19,6 +19,7 @@ rust_library(
     crate_root = "core.rs",
     deps = [
         "//frc/vision:camera_constants_rust_fbs",
+        "//frc/vision:detector_calibration_rust_fbs",
         "//frc/vision:target_map_rust_fbs",
         "@aos_flatbuffers//rust:flatbuffers",
         "@com_github_foxglove_schemas//:schemas_rust_fbs",

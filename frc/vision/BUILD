@@ -259,6 +259,14 @@ flatbuffer_rust_library(
     ],
 )
 
+flatbuffer_rust_library(
+    name = "detector_calibration_rust_fbs",
+    srcs = ["detector_calibration.fbs"],
+    crate_name = "detector_calibration_rust_fbs",
+    visibility = ["//visibility:public"],
+    deps = [":calibration_rust_fbs"],
+)
+
 # Checks that the config makes a program run realtime.
 cc_library(
     name = "require_realtime",

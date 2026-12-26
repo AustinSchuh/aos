@@ -303,6 +303,22 @@ pub fn serve<'a>(
             Ok((camera, watch(&channel, "foxglove.ImageAnnotations")?))
         })
         .collect::<anyhow::Result<_>>()?;
+    // The calibration each detector is using.  Not every robot's configuration has these channels.
+    let detector_watches: Vec<_> = flags
+        .cameras
+        .iter()
+        .copied()
+        .filter(|camera| {
+            config.channels().iter().flatten().any(|channel| {
+                channel.name() == Some(&format!("/camera{camera}"))
+                    && channel.type_() == Some("frc.vision.DetectorCalibration")
+            })
+        })
+        .map(|camera| {
+            let channel = format!("/camera{camera}");
+            Ok((camera, watch(&channel, "frc.vision.DetectorCalibration")?))
+        })
+        .collect::<anyhow::Result<_>>()?;
     let statistics_timer = aos.add_timer();
     let on_run = aos.on_run();
     listener.set_nonblocking(true)?;
@@ -318,6 +334,18 @@ pub fn serve<'a>(
                     let message = watch.next().await;
                     if let Some(corners) = message.data().and_then(annotations_overlay) {
                         streamer.borrow_mut().on_corners(camera, corners);
+                    }
+                }
+            }));
+        }
+        // This is sent every second, so there is no need to fetch the last one at startup.
+        for (camera, mut watch) in detector_watches {
+            let streamer = streamer.clone();
+            tasks.push(Box::pin(async move {
+                loop {
+                    let message = watch.next().await;
+                    if let Some(data) = message.data() {
+                        streamer.borrow_mut().on_detector_calibration(camera, data);
                     }
                 }
             }));
