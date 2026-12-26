@@ -54,6 +54,9 @@ struct Camera {
     /// The calibration in the vision constants, or `None` if there isn't one.  It is used to draw
     /// the boxes on the tags.
     intrinsics: Option<Intrinsics>,
+    /// The calibration that the camera's detector says it is using.  This is used instead of
+    /// `intrinsics` if it is known.
+    detectors: Option<Intrinsics>,
     /// The latest corners that calibration_server found with this camera.
     corners: Option<Overlay>,
 }
@@ -111,6 +114,7 @@ impl Streamer {
                         Camera {
                             outputs: HashMap::new(),
                             intrinsics: None,
+                            detectors: None,
                             corners: None,
                         },
                     )
@@ -470,6 +474,18 @@ impl Streamer {
         }
     }
 
+    /// Handles `camera`'s `frc.vision.DetectorCalibration`.  This is the calibration that the
+    /// detector computes its tags' poses with.
+    pub fn on_detector_calibration(&mut self, camera: u32, data: &[u8]) {
+        if let Some(state) = self.cameras.get_mut(&camera) {
+            let detectors = Intrinsics::of_detector(data);
+            if detectors != state.detectors {
+                log::info!("Camera {camera}: drawing tags by its detector's calibration");
+            }
+            state.detectors = detectors;
+        }
+    }
+
     /// Handles a `frc.vision.TargetMap` from `camera`, which arrived at `now_ns`.  It has the tags
     /// found in one of the camera's images.
     pub fn on_target_map(&mut self, camera: u32, data: &[u8], now_ns: i64) {
@@ -477,7 +493,8 @@ impl Streamer {
         let Some(state) = self.cameras.get_mut(&camera) else {
             return;
         };
-        let overlay = match tag_box::target_map_overlay(data, state.intrinsics.as_ref(), tag_size) {
+        let intrinsics = state.detectors.as_ref().or(state.intrinsics.as_ref());
+        let overlay = match tag_box::target_map_overlay(data, intrinsics, tag_size) {
             Ok(overlay) => overlay,
             Err(error) => {
                 log::warn!("Camera {camera}: bad TargetMap: {error}");

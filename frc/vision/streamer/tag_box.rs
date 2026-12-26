@@ -9,6 +9,7 @@
 
 use camera_constants_rust_fbs::frc::vision as constants;
 use camera_constants_rust_fbs::frc::vision::calibration::DistortionModel;
+use detector_calibration_rust_fbs::frc::vision as detector;
 use target_map_rust_fbs::frc::vision as target_map;
 
 use crate::overlay::{Lines, Overlay, Rgba};
@@ -36,23 +37,53 @@ impl Intrinsics {
             calibration.node_name() == Some(node)
                 && u32::try_from(calibration.camera_number()) == Ok(camera)
         })?;
-        let k = calibration.intrinsics()?;
+        Self::from_parts(
+            calibration.intrinsics()?.iter(),
+            calibration.dist_coeffs().iter().flatten(),
+            calibration.distortion_model(),
+        )
+    }
+
+    /// Returns the calibration a camera's detector says it is using, from its `DetectorCalibration`
+    /// message.  Returns `None` if it isn't there, or isn't valid.
+    ///
+    /// This can be different from the one in the vision constants, because the detector uses the
+    /// calibration in the camera's flash if there is one.  The tags' poses are computed with the
+    /// detector's calibration.  Drawing them with another one would put the boxes in the wrong
+    /// place.
+    pub fn of_detector(data: &[u8]) -> Option<Self> {
+        let calibration = detector::root_as_detector_calibration(data)
+            .ok()?
+            .calibration()?;
+        Self::from_parts(
+            calibration.intrinsics()?.iter(),
+            calibration.dist_coeffs().iter().flatten(),
+            DistortionModel(calibration.distortion_model().0),
+        )
+    }
+
+    /// Makes an `Intrinsics`.  `k` is the 3x3 camera matrix, in row-major order.  Returns `None` if
+    /// it doesn't have 9 elements.
+    fn from_parts(
+        k: impl Iterator<Item = f32>,
+        dist_coeffs: impl Iterator<Item = f32>,
+        model: DistortionModel,
+    ) -> Option<Self> {
+        let k: Vec<f64> = k.map(f64::from).collect();
         if k.len() != 9 {
             return None;
         }
         let mut dist = [0.0; 8];
-        if let Some(coefficients) = calibration.dist_coeffs() {
-            for (d, c) in dist.iter_mut().zip(coefficients.iter()) {
-                *d = c as f64;
-            }
+        for (d, c) in dist.iter_mut().zip(dist_coeffs) {
+            *d = f64::from(c);
         }
         Some(Self {
-            fx: k.get(0) as f64,
-            cx: k.get(2) as f64,
-            fy: k.get(4) as f64,
-            cy: k.get(5) as f64,
+            fx: k[0],
+            cx: k[2],
+            fy: k[4],
+            cy: k[5],
             dist,
-            model: calibration.distortion_model(),
+            model,
         })
     }
 
@@ -565,6 +596,46 @@ mod tests {
         );
         fbb.finish_minimal(root);
         fbb.finished_data().to_vec()
+    }
+
+    #[test]
+    fn takes_the_detectors_calibration() {
+        use detector::calibration as cal;
+        let mut fbb = FlatBufferBuilder::new();
+        let intrinsics =
+            fbb.create_vector(&[1110.0f32, 0.0, 966.0, 0.0, 1111.0, 570.0, 0.0, 0.0, 1.0]);
+        let dist_coeffs = fbb.create_vector(&[-0.12f32, 0.035, -0.018, 0.003]);
+        let calibration = cal::CameraCalibration::create(
+            &mut fbb,
+            &cal::CameraCalibrationArgs {
+                intrinsics: Some(intrinsics),
+                dist_coeffs: Some(dist_coeffs),
+                distortion_model: cal::DistortionModel::KANNALA_BRANDT,
+                ..Default::default()
+            },
+        );
+        let root = detector::DetectorCalibration::create(
+            &mut fbb,
+            &detector::DetectorCalibrationArgs {
+                source: detector::CalibrationSource::CAMERA_FLASH,
+                calibration: Some(calibration),
+                ..Default::default()
+            },
+        );
+        fbb.finish_minimal(root);
+        let own = Intrinsics::of_detector(fbb.finished_data()).unwrap();
+        assert_eq!(
+            (own.fx, own.fy, own.cx, own.cy),
+            (1110.0, 1111.0, 966.0, 570.0)
+        );
+        assert_eq!(own.model, DistortionModel::KANNALA_BRANDT);
+        assert_eq!(own.dist[1], f64::from(0.035f32));
+
+        let mut empty = FlatBufferBuilder::new();
+        let root = detector::DetectorCalibration::create(&mut empty, &Default::default());
+        empty.finish_minimal(root);
+        assert_eq!(Intrinsics::of_detector(empty.finished_data()), None);
+        assert_eq!(Intrinsics::of_detector(&[]), None);
     }
 
     #[test]
