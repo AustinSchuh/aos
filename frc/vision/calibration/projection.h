@@ -72,6 +72,19 @@ void Distort(calibration::DistortionModel model, const T *d, const T &x,
   }
 }
 
+// Moves `point`, which is on a flat board, to where it is once the board is
+// bent and stretched.  `point` is in meters, and `on` is where it is on the
+// board, from OnBoard().  `bend_mm` is BoardBend's three terms, and then its
+// stretch.
+template <typename T>
+void Bend(const T *bend_mm, const Eigen::Vector2d &on, T *point) {
+  const double x = on.x(), y = on.y();
+  point[2] +=
+      (bend_mm[0] * T(x * x) + bend_mm[1] * T(x * y) + bend_mm[2] * T(y * y)) /
+      T(1000);
+  point[1] += bend_mm[3] * T(y / 1000);
+}
+
 // Projects `camera`, a point in the camera's frame, into the image:
 //
 //   (xd, yd) = Distort(camera.x / camera.z, camera.y / camera.z)

@@ -7,10 +7,11 @@
 #include <utility>
 #include <vector>
 
-#include "Eigen/Core"
+#include "Eigen/Dense"
 #include "absl/log/absl_log.h"
 #include "absl/strings/str_cat.h"
 #include "ceres/ceres.h"
+#include "ceres/rotation.h"
 
 #include "aos/util/status.h"
 #include "frc/vision/calibration/projection.h"
@@ -20,18 +21,24 @@
 namespace frc::vision {
 namespace {
 
+// How many captures of the board it takes each way around, across the image and
+// on its side, to solve for its stretch.
+constexpr int kEachWay = 5;
+
 // The reprojection error of one corner in one capture, in pixels.  This is
 // where the current solution puts the corner, minus where it was found.
 struct CornerError {
   CornerError(calibration::DistortionModel model, const Eigen::Vector3d &board,
-              const Eigen::Vector2d &image)
-      : model_(model), board_(board), image_(image) {}
+              const Eigen::Vector2d &on_board, const Eigen::Vector2d &image)
+      : model_(model), board_(board), on_board_(on_board), image_(image) {}
 
   template <typename T>
   bool operator()(const T *intrinsics, const T *distortion, const T *pose,
-                  T *residual) const {
+                  const T *bend_mm, T *residual) const {
+    T board[3] = {T(board_.x()), T(board_.y()), T(board_.z())};
+    Bend(bend_mm, on_board_, board);
     T u, v;
-    Project(model_, intrinsics, distortion, pose, board_, &u, &v);
+    Project(model_, intrinsics, distortion, pose, board, &u, &v);
     residual[0] = u - T(image_.x());
     residual[1] = v - T(image_.y());
     return true;
@@ -40,11 +47,13 @@ struct CornerError {
  private:
   const calibration::DistortionModel model_;
   const Eigen::Vector3d board_;
+  // Where the corner is on the board, from OnBoard().
+  const Eigen::Vector2d on_board_;
   const Eigen::Vector2d image_;
 };
 
 // The same error as CornerError, but only the board's pose is solved for.  The
-// intrinsics are fixed.
+// intrinsics are fixed, and `board` has to be bent already.
 struct PoseOnly {
   PoseOnly(calibration::DistortionModel model, const double *intrinsics,
            const double *distortion, const Eigen::Vector3d &board,
@@ -164,6 +173,40 @@ int Terms(calibration::DistortionModel model) {
 
 }  // namespace
 
+Eigen::Vector2d OnBoard(const calibration::BoardSpecT &board,
+                        const Eigen::Vector3d &point) {
+  return {point.x() / (board.squares_x * board.square_length) - 0.5,
+          point.y() / (board.squares_y * board.square_length) - 0.5};
+}
+
+Eigen::Vector3d Bent(const calibration::BoardSpecT &board,
+                     const BoardBend &bend, Eigen::Vector3d point) {
+  const double bend_mm[4] = {bend.mm[0], bend.mm[1], bend.mm[2],
+                             bend.stretch_mm.value_or(0)};
+  Bend(bend_mm, OnBoard(board, point), point.data());
+  return point;
+}
+
+double BendDepthMm(const calibration::BoardSpecT &board,
+                   const BoardBend &bend) {
+  const std::vector<cv::Point3f> corners = ChessboardCorners(board);
+  // Fit a plane to the bent corners by linear least squares:
+  //
+  //   z = plane[0] + plane[1] * x + plane[2] * y
+  //
+  // A board that is only tilted is still flat, so what matters is how far the
+  // corners are from this plane.
+  Eigen::MatrixXd A(corners.size(), 3);
+  Eigen::VectorXd z(corners.size());
+  for (size_t i = 0; i < corners.size(); ++i) {
+    A.row(i) << 1, corners[i].x, corners[i].y;
+    z[i] = 1000 * Bent(board, bend, ToEigen(corners[i])).z();
+  }
+  const Eigen::Vector3d plane = A.colPivHouseholderQr().solve(z);
+  const Eigen::VectorXd off = z - A * plane;
+  return off.maxCoeff() - off.minCoeff();
+}
+
 aos::Result<IntrinsicsSolution> SolveIntrinsics(
     const calibration::BoardSpecT &board,
     const std::vector<CharucoCapture> &captures, cv::Size image_size,
@@ -252,17 +295,42 @@ aos::Result<IntrinsicsSolution> SolveIntrinsics(
 
   // Set up the problem.  Each corner in each capture adds one CornerError.
   ceres::Problem problem;
+  // BoardBend's three terms, and then its stretch.
+  double bend_mm[4] = {0, 0, 0, 0};
   size_t total_corners = 0;
   for (size_t i = 0; i < captures.size(); ++i) {
     for (size_t j = 0; j < captures[i].corners.size(); ++j) {
+      const Eigen::Vector3d point = ToEigen(object_points[i][j]);
       problem.AddResidualBlock(
           new ceres::AutoDiffCostFunction<CornerError, 2, 4, kDistortionTerms,
-                                          6>(
-              new CornerError(model, ToEigen(object_points[i][j]),
+                                          6, 4>(
+              new CornerError(model, point, OnBoard(board, point),
                               ToEigen(captures[i].corners[j]))),
-          nullptr, intrinsics, distortion, poses[i].data());
+          nullptr, intrinsics, distortion, poses[i].data(), bend_mm);
     }
     total_corners += captures[i].corners.size();
+  }
+  // Even a good board is a few tenths of a millimeter from flat.  If the solve
+  // assumes that it's flat, it moves the lens to make up for that.
+  if (!solve_options.board_bend) problem.SetParameterBlockConstant(bend_mm);
+  // The stretch can only be found if the board was captured both ways around.
+  // From only one way, a board that is too tall looks the same as a camera with
+  // pixels that aren't square.
+  //
+  // So count the captures where the board's x axis runs more across the image
+  // than up and down it.
+  int across = 0;
+  for (const std::array<double, 6> &pose : poses) {
+    Eigen::Matrix3d R;
+    ceres::AngleAxisToRotationMatrix(pose.data(), R.data());
+    across += std::abs(R(0, 0)) > std::abs(R(1, 0));
+  }
+  const bool stretch = solve_options.board_bend &&
+                       std::min<int>(across, poses.size() - across) >= kEachWay;
+  if (solve_options.board_bend && !stretch) {
+    // There aren't enough captures each way.  Hold the stretch at 0.
+    problem.SetManifold(bend_mm,
+                        new ceres::SubsetManifold(4, std::vector<int>{3}));
   }
   // Hold the coefficients that the model doesn't have at 0.
   std::vector<int> unused;
@@ -283,6 +351,10 @@ aos::Result<IntrinsicsSolution> SolveIntrinsics(
 
   IntrinsicsSolution solution;
   solution.lens.distortion_model = model;
+  BoardBend bend{.mm = {bend_mm[0], bend_mm[1], bend_mm[2]},
+                 .stretch_mm = std::nullopt};
+  if (stretch) bend.stretch_mm = bend_mm[3];
+  solution.bend = bend;
   solution.lens.camera_matrix =
       (cv::Mat_<double>(3, 3) << intrinsics[0], 0, intrinsics[2], 0,
        intrinsics[1], intrinsics[3], 0, 0, 1);
@@ -310,7 +382,7 @@ aos::Result<IntrinsicsSolution> SolveIntrinsics(
     for (size_t j = 0; j < object_points[i].size(); ++j) {
       double u, v;
       Project(model, intrinsics, distortion, poses[i].data(),
-              ToEigen(object_points[i][j]), &u, &v);
+              Bent(board, bend, ToEigen(object_points[i][j])), &u, &v);
       const cv::Point2f residual = captures[i].corners[j] - cv::Point2f(u, v);
       view_squared += residual.dot(residual);
       residuals.push_back(residual);
@@ -327,7 +399,8 @@ aos::Result<IntrinsicsSolution> SolveIntrinsics(
       << "Solved from " << captures.size() << " captures in "
       << summary.iterations.size() << " iterations, "
       << summary.total_time_in_seconds << " s: reprojection error "
-      << solution.reprojection_error << " px";
+      << solution.reprojection_error << " px, the board "
+      << BendDepthMm(board, bend) << " mm from flat";
   if (!(solution.reprojection_error <= kMaxReprojectionError)) {
     return aos::MakeError(absl::StrCat(
         "The reprojection error is ", solution.reprojection_error, " px, over ",
@@ -357,6 +430,11 @@ aos::Result<std::vector<CornerResidual>> ReprojectionResiduals(
         ObjectPoints(board_corners, captures[i], i);
     if (!points.has_value()) {
       return aos::MakeError(points.error());
+    }
+    // Use the shape of the board from the solution.
+    for (cv::Point3f &point : *points) {
+      const Eigen::Vector3d bent = Bent(board, solution.bend, ToEigen(point));
+      point = cv::Point3f(bent.x(), bent.y(), bent.z());
     }
     std::optional<std::array<double, 6>> pose =
         StartingPose(*points, captures[i], solution.lens);
