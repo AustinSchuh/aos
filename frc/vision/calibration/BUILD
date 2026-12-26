@@ -345,6 +345,35 @@ cc_library(
 )
 
 cc_library(
+    name = "split_check",
+    srcs = ["split_check.cc"],
+    hdrs = ["split_check.h"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":intrinsics_solver",
+        "//aos/util:status",
+        "//frc/orin:distortion",
+        "//frc/vision:calibration_fbs",
+        "//frc/vision/util:vision_util_lib",
+        "//third_party:opencv",
+    ],
+)
+
+cc_test(
+    name = "split_check_test",
+    srcs = ["split_check_test.cc"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":intrinsics_solver",
+        ":split_check",
+        "//aos/testing:googletest",
+        "//frc/vision/util:charuco_board",
+        "//third_party:opencv",
+        "@com_google_absl//absl/log:absl_log",
+    ],
+)
+
+cc_library(
     name = "charuco_rendering",
     testonly = True,
     srcs = ["charuco_rendering.cc"],

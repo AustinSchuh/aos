@@ -54,16 +54,18 @@ inline CameraMatrix GetCameraMatrix(
   };
 }
 
+// Returns the `num_params` coefficients at `dist_coeffs`, which are in the
+// order that OpenCV has them for `model`.
+//
 // Only the first 8 coefficients: the thin prism and tilt terms of OpenCV's 14
 // parameter model are ignored.
-inline DistCoeffs GetDistCoeffs(
-    const frc::vision::calibration::CameraCalibration *calibration) {
-  auto dist_coeffs = calibration->dist_coeffs();
-  int num_params = dist_coeffs->size();
-  switch (calibration->distortion_model()) {
+template <typename T>
+inline DistCoeffs GetDistCoeffs(frc::vision::calibration::DistortionModel model,
+                                const T *dist_coeffs, int num_params) {
+  switch (model) {
     case frc::vision::calibration::DistortionModel::KANNALA_BRANDT: {
       const auto get = [&](int i) {
-        return i < num_params ? dist_coeffs->Get(i) : 0.0;
+        return i < num_params ? dist_coeffs[i] : 0.0;
       };
       return DistCoeffs{.k1 = get(0),
                         .k2 = get(1),
@@ -74,23 +76,29 @@ inline DistCoeffs GetDistCoeffs(
                         .k5 = 0.0,
                         .k6 = 0.0,
                         .num_params = num_params,
-                        .model = calibration->distortion_model()};
+                        .model = model};
     }
     case frc::vision::calibration::DistortionModel::OPENCV:
     case frc::vision::calibration::DistortionModel::OPENCV_RATIONAL:
-      return DistCoeffs{.k1 = dist_coeffs->Get(0),
-                        .k2 = dist_coeffs->Get(1),
-                        .p1 = dist_coeffs->Get(2),
-                        .p2 = dist_coeffs->Get(3),
-                        .k3 = dist_coeffs->Get(4),
-                        .k4 = (num_params >= 8 ? dist_coeffs->Get(5) : 0.0),
-                        .k5 = (num_params >= 8 ? dist_coeffs->Get(6) : 0.0),
-                        .k6 = (num_params >= 8 ? dist_coeffs->Get(7) : 0.0),
+      return DistCoeffs{.k1 = dist_coeffs[0],
+                        .k2 = dist_coeffs[1],
+                        .p1 = dist_coeffs[2],
+                        .p2 = dist_coeffs[3],
+                        .k3 = dist_coeffs[4],
+                        .k4 = (num_params >= 8 ? dist_coeffs[5] : 0.0),
+                        .k5 = (num_params >= 8 ? dist_coeffs[6] : 0.0),
+                        .k6 = (num_params >= 8 ? dist_coeffs[7] : 0.0),
                         .num_params = num_params,
-                        .model = calibration->distortion_model()};
+                        .model = model};
   }
-  ABSL_LOG(FATAL) << "Unknown distortion model "
-                  << static_cast<int>(calibration->distortion_model());
+  ABSL_LOG(FATAL) << "Unknown distortion model " << static_cast<int>(model);
+}
+
+inline DistCoeffs GetDistCoeffs(
+    const frc::vision::calibration::CameraCalibration *calibration) {
+  return GetDistCoeffs(calibration->distortion_model(),
+                       calibration->dist_coeffs()->data(),
+                       calibration->dist_coeffs()->size());
 }
 
 // The rational model's radial factor, which UnDistort divides by and ReDistort
