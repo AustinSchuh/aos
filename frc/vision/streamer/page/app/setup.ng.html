@@ -1,0 +1,99 @@
+<section class="card setup-robot" *ngIf="setup.status as status; else waiting">
+  <div class="calibrate-head">
+    <h2>This robot</h2>
+  </div>
+  <p class="guidance">{{ guidance(status) }}</p>
+  <div class="readout">
+    <div>
+      <span class="value">{{ status.team }}</span>
+      <span class="label">Team</span>
+    </div>
+    <div>
+      <span class="value setup-name" [class.missing]="!status.name">
+        {{ status.name || 'No name' }}
+      </span>
+      <span class="label">Robot</span>
+    </div>
+    <div>
+      <span
+        class="value setup-constants"
+        [class.good]="status.committed"
+        [class.missing]="!status.committed"
+      >
+        {{ status.committed ? 'Checked in' : 'Not checked in' }}
+      </span>
+      <span class="label">Constants</span>
+    </div>
+  </div>
+  <p class="source" *ngIf="missingPosition">
+    It can't find itself on the field until every camera has a position.
+  </p>
+  <form class="row" (ngSubmit)="save()">
+    <label>
+      Robot name
+      <input
+        id="robot-name"
+        name="robot-name"
+        autocomplete="off"
+        spellcheck="false"
+        [(ngModel)]="name"
+        [disabled]="setup.busy"
+      />
+    </label>
+    <label *ngIf="asksModel(status)">
+      Camera
+      <select
+        id="camera-model"
+        name="camera-model"
+        [(ngModel)]="model"
+        [disabled]="setup.busy"
+      >
+        <option value="UNKNOWN">Not sure</option>
+        <option *ngFor="let m of models" [value]="m.model">{{ m.name }}</option>
+      </select>
+    </label>
+    <button type="submit" class="primary" [disabled]="!canSave">
+      Save and restart
+    </button>
+  </form>
+  <p class="warn" *ngIf="badName">Use letters, digits, - and _.</p>
+  <p class="warn" *ngIf="setup.error">{{ setup.error }}</p>
+  <help-box [compact]="true" title="About the robot's name">
+    <p>
+      The name tells the code which robot this is, so it can load the right
+      settings for its cameras. The robot remembers its name even when you
+      deploy new code.
+    </p>
+    <p>
+      <b>Setting up a new robot?</b> Give it a name and pick its camera. Then
+      you can focus, set the exposure and calibrate. It can't find itself on the
+      field until you've done the steps below.
+    </p>
+    <h3>Before it can find itself on the field</h3>
+    <ol class="hp-steps">
+      <li>
+        Calibrate each camera on the Intrinsics tab, and download the file.
+      </li>
+      <li>
+        Measure where each camera is on the robot, and add that to its file as
+        <code>fixed_extrinsics</code>.
+      </li>
+      <li>
+        Put the files in <code>frc/vision/constants</code>, and add this to
+        <code>constants.jinja2.json</code>:
+      </li>
+    </ol>
+    <pre>{{ constantsEntry(status) }}</pre>
+    <p>
+      The team number comes from the computer's network name. A name you save
+      here is used instead of the one in the <code>robotname</code> file.
+    </p>
+  </help-box>
+</section>
+
+<ng-template #waiting>
+  <section class="card">
+    <h2>This robot</h2>
+    <p>Waiting for the robot…</p>
+  </section>
+</ng-template>

@@ -1,0 +1,2902 @@
+/* The vision page: dark, filling the window. */
+:root {
+  --bg: #111418;
+  --panel: #1b2027;
+  --line: #2c333d;
+  --text: #e6e9ee;
+  --muted: #9aa4b2;
+  --accent: #4ea1ff;
+  --ok: #3ccf6e;
+  --bad: #e25c5c;
+  --warn: #f0b429;
+  --corners-posed: #00d9e6;
+  --corners-unposed: #ffcc00;
+  --target: #ffbf00;
+  --moving: #f08a3c;
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font:
+    14px/1.4 system-ui,
+    sans-serif;
+}
+
+vision-app {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+header {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+
+h1 {
+  font-size: 18px;
+  margin: 0;
+}
+
+/* The branch and commit the page was built from, small beside the title. */
+header .stamp {
+  color: var(--muted);
+  font:
+    12px ui-monospace,
+    monospace;
+  white-space: nowrap;
+}
+
+nav {
+  display: flex;
+  gap: 4px;
+}
+
+nav button {
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: var(--muted);
+  font: inherit;
+  padding: 4px 12px;
+  cursor: pointer;
+}
+
+nav button:disabled {
+  cursor: not-allowed;
+  opacity: 0.4;
+}
+
+nav button.active {
+  border-color: var(--line);
+  background: var(--bg);
+  color: var(--text);
+}
+
+.status {
+  margin-left: auto;
+  color: var(--muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.status .dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  margin-right: 4px;
+  background: var(--bad);
+}
+
+.status.ok .dot {
+  background: var(--ok);
+}
+
+main.feeds {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: minmax(0, 1fr);
+  gap: 8px;
+  padding: 8px;
+}
+
+main.feeds camera-tile {
+  cursor: zoom-in;
+}
+
+main.feeds.solo {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+main.feeds.solo camera-tile {
+  cursor: zoom-out;
+}
+
+camera-tile {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.tile-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 8px;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tile-line {
+  /* A monospaced font keeps the line from moving as its numbers change.  See tileLine. */
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+
+.tile-name {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.tile-view {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  background: #000;
+}
+
+.tile-view video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.no-signal {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #000;
+  color: var(--muted);
+  font-size: 16px;
+  letter-spacing: 0.05em;
+}
+
+/* An SVG which a tab puts over the tile's video.  Its viewBox is the image's size in pixels, so
+   it is scaled to fit the same way the video is. */
+.tile-view .tile-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+/* The tilt level.  It has to be readable from across the room, over any picture.  Yellow is
+   the target.  Orange is the board, which turns white once it matches the target. */
+.tilt-level .dial,
+.tilt-level .bar {
+  fill: rgb(8 9 12 / 0.8);
+}
+
+.tilt-level .dial,
+.tilt-level .frame {
+  stroke: #fff;
+  stroke-width: 4;
+}
+
+.tilt-level .frame,
+.tilt-level .inner,
+.tilt-level .ring,
+.tilt-level .notch,
+.tilt-level .to-go {
+  fill: none;
+}
+
+.tilt-level .inner,
+.tilt-level .cross {
+  stroke: rgb(255 255 255 / 0.4);
+  stroke-width: 1.8;
+}
+
+.tilt-level .ring,
+.tilt-level .edge {
+  stroke: #ffbf00;
+  stroke-width: 5;
+}
+
+.tilt-level .notch {
+  stroke: rgb(255 191 0 / 0.22);
+  stroke-width: 17;
+}
+
+.tilt-level .to-go {
+  stroke: rgb(255 122 26 / 0.75);
+  stroke-width: 5;
+}
+
+.tilt-level .gap {
+  fill: none;
+}
+
+.tilt-level .blurred {
+  fill: rgb(226 38 38 / 0.62);
+}
+
+.tilt-level .there .ring,
+.tilt-level .there .gap {
+  fill: rgb(255 191 0 / 0.4);
+}
+
+.tilt-level .there .notch {
+  stroke: rgb(255 191 0 / 0.5);
+}
+
+.tilt-level .mark {
+  fill: #ff7a1a;
+  stroke: #000;
+  stroke-width: 3;
+  stroke-linejoin: round;
+}
+
+.tilt-level .there .mark {
+  fill: #fff;
+}
+
+.tilt-level .shine {
+  fill: rgb(255 255 255 / 0.85);
+}
+
+.tilt-level .there .shine {
+  fill: #ffbf00;
+}
+
+.tilt-level text {
+  fill: #fff;
+  font-size: 11.5px;
+  font-weight: 600;
+  text-anchor: middle;
+}
+
+/* The board's pose is updated about 20 times a second.  Move smoothly between updates. */
+.tilt-level .bubble,
+.tilt-level .turn-mark,
+.tilt-level .away-mark {
+  transition: transform 0.06s linear;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tilt-level .bubble,
+  .tilt-level .turn-mark,
+  .tilt-level .away-mark {
+    transition: none;
+  }
+}
+
+/* When frames stop, the last one stays on the screen.  Dim it so that it doesn't look live. */
+.tile-view.stopped video {
+  opacity: 0.35;
+  filter: grayscale(1);
+}
+
+.stopped-label {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.stopped-label span {
+  padding: 6px 12px;
+  border-radius: 6px;
+  background: rgb(0 0 0 / 70%);
+  color: #fff;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+}
+
+main.embed {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+/* The embedded pages keep their own light style, so they get a white background. */
+main.embed iframe {
+  flex: 1;
+  border: 0;
+  background: #fff;
+}
+
+main.settings {
+  flex: 1;
+  overflow: auto;
+  display: grid;
+  /* Four columns: the robot's cards are in the first row, and its cameras are in the next. */
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  align-content: start;
+  align-items: start;
+  gap: 12px;
+  padding: 12px 16px;
+}
+
+.card {
+  display: block;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 12px;
+}
+
+.card h2 {
+  font-size: 15px;
+  margin: 0 0 8px;
+}
+
+.camera-calibration h3 {
+  font-size: 12px;
+  color: var(--muted);
+  margin: 10px 0 4px;
+  font-weight: 600;
+}
+
+.card-id {
+  color: var(--muted);
+  font-weight: normal;
+  margin-left: 6px;
+}
+
+.card dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 12px;
+  margin: 0;
+}
+
+.card dt {
+  color: var(--muted);
+}
+
+.card dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.card dd.ok,
+.card p.ok {
+  color: var(--ok);
+}
+
+/* The commit's full hash, for copying.  Wrap it, so that it doesn't make the card wider. */
+.card dd.commit {
+  font:
+    12px ui-monospace,
+    monospace;
+  overflow-wrap: anywhere;
+}
+
+.card .source {
+  color: var(--muted);
+  font-size: 12px;
+  margin: 8px 0 0;
+}
+
+.warn {
+  color: var(--warn);
+}
+
+.camera-settings .setting-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 6px 0;
+}
+
+.camera-settings .setting-row > label:first-child {
+  width: 4.5em;
+  color: var(--muted);
+}
+
+.camera-settings input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+}
+
+.camera-settings input[type="number"] {
+  width: 8em;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 3px 6px;
+  font: inherit;
+}
+
+.camera-settings .setting-value {
+  min-width: 4.5em;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.camera-settings .setting-auto {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+}
+
+.camera-settings .own {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--warn) 60%, transparent);
+  background: color-mix(in srgb, var(--warn) 12%, var(--panel));
+}
+
+.camera-settings .own a,
+.camera-settings button.link {
+  color: var(--accent);
+}
+
+.camera-settings button.link {
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.camera-settings .error {
+  color: var(--bad);
+  margin: 6px 0 0;
+}
+
+/* The card with the robot's name, first on Settings. */
+setup-panel {
+  display: contents;
+}
+
+camera-calibrations {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: start;
+  gap: 12px;
+}
+
+@media (max-width: 1100px) {
+  main.settings {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  main.settings {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.setup-robot .guidance {
+  font-size: 17px;
+}
+
+.setup-robot .readout .value {
+  font-size: 18px;
+}
+
+.setup-robot .readout {
+  column-gap: 16px;
+  margin: 10px 0 14px;
+}
+
+.camera-calibration table {
+  border-collapse: collapse;
+  width: 100%;
+}
+
+.camera-calibration th {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  text-align: left;
+}
+
+.camera-calibration th,
+.camera-calibration td {
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+  padding: 4px 12px 4px 0;
+  vertical-align: top;
+}
+
+.camera-calibration th {
+  white-space: nowrap;
+}
+
+/* Keep the columns the same width, so that differences between their numbers are easy to see. */
+.camera-calibration table {
+  table-layout: fixed;
+}
+
+.camera-calibration th:first-child {
+  width: 76px;
+}
+
+.camera-calibration td {
+  white-space: pre-line;
+}
+
+.camera-calibration table.two {
+  font-size: 12px;
+}
+
+.camera-calibration table.two th {
+  font-size: 11px;
+}
+
+.camera-calibration table.two th:first-child {
+  width: 72px;
+}
+
+.camera-calibration table.two th,
+.camera-calibration table.two td {
+  padding-right: 6px;
+}
+
+.camera-calibration table.two small {
+  display: block;
+  margin-left: 0;
+}
+
+.camera-calibration tr.differs td {
+  background: rgb(240 180 41 / 0.15);
+  color: var(--warn);
+}
+
+.camera-calibration th.used {
+  color: var(--text);
+}
+
+.camera-calibration th small {
+  color: var(--ok);
+  margin-left: 6px;
+}
+
+.camera-calibration .in-use {
+  margin: 0 0 8px;
+}
+
+.setup-robot .good {
+  color: var(--ok);
+}
+
+.setup-robot .missing {
+  color: var(--warn);
+}
+
+/* The Intrinsics tab. */
+main.calibrate {
+  flex: 1;
+  overflow: auto;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr));
+  align-content: start;
+  gap: 12px;
+  padding: 12px 16px;
+}
+
+calibrate-panel {
+  display: contents;
+}
+
+/* While calibrating, the columns are the list of steps, the live view, and the current step. */
+main.calibrate .calibrate-layout {
+  grid-column: 1 / -1;
+  grid-template-columns: 200px minmax(0, 1.8fr) minmax(0, 1fr);
+}
+
+/* The Board and Camera steps don't have a live view, so the step gets its room. */
+@media (min-width: 1101px) {
+  main.calibrate .calibrate-layout.no-video {
+    grid-template-columns: 200px minmax(0, 1fr);
+  }
+}
+
+/* These cards are below the one with the Help button, so they don't need room for it. */
+.no-video .step-stack .calibrate-head {
+  min-height: 0;
+  margin-bottom: 0;
+}
+
+.no-video .calibrate-step .guidance {
+  font-size: 22px;
+}
+
+.no-video .board-list,
+.no-video .board-picture {
+  max-width: 480px;
+}
+
+@media (max-width: 1100px) {
+  main.calibrate .calibrate-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Flip the video like a mirror, so that the board moves on the screen the way it is moved.
+   camera_streamer draws its overlay into the video, so that flips too. */
+camera-tile.mirrored video {
+  transform: scaleX(-1);
+}
+
+main.calibrate .mirror-toggle {
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
+}
+
+main.calibrate .calibrate-live camera-tile {
+  aspect-ratio: 1600 / 1304;
+  margin: 8px 0;
+}
+
+main.calibrate h3 {
+  font-size: 12px;
+  color: var(--muted);
+  margin: 12px 0 4px;
+  font-weight: 600;
+}
+
+main.calibrate button,
+main.focus button,
+setup-panel button,
+main.tune button {
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--text);
+  font: inherit;
+  padding: 4px 12px;
+  cursor: pointer;
+}
+
+main.calibrate button.primary,
+main.focus button.primary,
+setup-panel button.primary,
+main.tune button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #0b1220;
+  font-weight: 600;
+}
+
+main.calibrate button:disabled,
+main.focus button:disabled,
+setup-panel button:disabled,
+main.tune button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+main.calibrate button.link,
+main.focus button.link,
+setup-panel button.link,
+main.tune button.link {
+  background: none;
+  border: none;
+  color: var(--accent);
+  padding: 0 4px;
+}
+
+main.calibrate input,
+main.calibrate select,
+main.focus input,
+setup-panel input,
+main.tune input,
+main.focus select,
+setup-panel select,
+main.tune select {
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--text);
+  font: inherit;
+  padding: 3px 6px;
+  max-width: 100%;
+}
+
+main.calibrate input[type="number"],
+main.focus input[type="number"],
+main.tune input[type="number"] {
+  width: 6em;
+}
+
+main.calibrate label,
+main.focus label,
+setup-panel label,
+main.tune label {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* Puts a checkbox and its label on one line. */
+main label.inline {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  color: var(--text);
+  font-size: 14px;
+}
+
+/* A step's title, above what to do. */
+.calibrate-step .calibrate-head {
+  margin-bottom: 8px;
+}
+
+/* What to do on a step.  This is smaller than the text with the live view. */
+.calibrate-step .guidance {
+  font-size: 15px;
+  line-height: 1.4;
+  margin: 8px 0 4px;
+}
+
+/* A step's cards, stacked. */
+.step-stack {
+  display: grid;
+  gap: 12px;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.spacer {
+  flex: 1;
+}
+
+/* The Help button, and the box it opens over the page. */
+/* The selector includes `main` so that it overrides the rules for `main button`. */
+main button.help-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 18px 6px 8px;
+  border: 2px solid var(--accent);
+  border-radius: 999px;
+  background: rgb(78 161 255 / 0.15);
+  color: var(--text);
+  font:
+    600 18px/1.2 system-ui,
+    sans-serif;
+  cursor: pointer;
+}
+
+main button.help-open:hover {
+  background: rgb(78 161 255 / 0.35);
+}
+
+main button.help-open b {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: #0b1220;
+  font-size: 24px;
+  font-weight: 800;
+}
+
+main button.help-open.compact {
+  padding: 0;
+  border: none;
+  background: none;
+}
+
+/* The smaller button for optional reading.  It stays where it is put. */
+main button.help-open.extra {
+  margin-top: 12px;
+  padding: 4px 14px 4px 5px;
+  border: 1px solid var(--line);
+  background: none;
+  font-size: 14px;
+  font-weight: 500;
+}
+
+main button.help-open.extra b {
+  width: 22px;
+  height: 22px;
+  font-size: 15px;
+}
+
+/* A step's main Help button goes in the upper right corner of the page, on top of whichever card
+   is there. */
+.step-layout,
+.setup-robot,
+.camera-calibration {
+  position: relative;
+}
+
+.step-layout help-box > .help-open:not(.extra),
+.setup-robot help-box > .help-open,
+.camera-calibration help-box > .help-open {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 1;
+}
+
+lens-card {
+  display: block;
+}
+
+/* Leave room for the Help button beside the card's title. */
+.focus-side .calibrate-head,
+.tune-step .calibrate-head,
+.calibrate-step .calibrate-head,
+.calibrate-lens .calibrate-head {
+  min-height: 40px;
+  padding-right: 120px;
+}
+
+.camera-calibration .calibrate-head,
+.setup-robot .calibrate-head {
+  min-height: 24px;
+  padding-right: 36px;
+}
+
+.help {
+  width: min(760px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  overflow: auto;
+  padding: 12px 24px 20px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 16px;
+  line-height: 1.5;
+  box-shadow: 0 12px 40px rgb(0 0 0 / 0.5);
+}
+
+.help::backdrop {
+  background: rgb(0 0 0 / 0.55);
+}
+
+.help-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+main .help-head h2 {
+  margin: 0;
+  font-size: 20px;
+}
+
+main button.help-close {
+  padding: 0 4px;
+  border: none;
+  background: none;
+  color: var(--muted);
+  font-size: 30px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+/* When there is no panel beside the live view, the live view takes its room. */
+.step-layout.alone .focus-live {
+  grid-column: 2 / -1;
+}
+
+main .help h3 {
+  margin: 16px 0 4px;
+  color: var(--text);
+  font-size: 15px;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.help p {
+  max-width: 60ch;
+  margin: 8px 0 0;
+}
+
+/* A diagram, with its explanation beside it. */
+.help figure {
+  display: grid;
+  grid-template-columns: 280px minmax(0, 1fr);
+  gap: 16px;
+  align-items: center;
+  margin: 12px 0;
+}
+
+@media (max-width: 600px) {
+  .help figure {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.help figure svg {
+  width: 100%;
+  max-width: 340px;
+  display: block;
+}
+
+.help figcaption b,
+.help .hp-terms dt {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.help .hp-terms {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  font-size: inherit;
+  gap: 6px 16px;
+  margin: 12px 0 0;
+}
+
+.help .hp-terms dd {
+  margin: 0;
+}
+
+.hp-label {
+  fill: var(--muted);
+  font:
+    12px system-ui,
+    sans-serif;
+  text-anchor: middle;
+}
+
+.hp-label.start {
+  text-anchor: start;
+}
+
+.hp-label.end {
+  text-anchor: end;
+}
+
+.hp-label.ok,
+.hp-dot.ok {
+  fill: var(--ok);
+}
+
+.hp-label.warn,
+.hp-dot.warn {
+  fill: var(--warn);
+}
+
+/* The paper and ink of a printed tag. */
+.hp-paper {
+  fill: #fff;
+}
+
+.hp-ink {
+  fill: #000;
+}
+
+/* The plane which is in focus for a tilted lens. */
+.hp-plane {
+  stroke: var(--ok);
+  stroke-width: 1.5;
+  stroke-dasharray: 5 3;
+}
+
+/* The strip which shows the camera's pipeline, from light to JPEG.  The stage which the current
+   step sets is highlighted. */
+.isp-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 6px;
+  margin: 12px 0 4px;
+  font-size: 12px;
+}
+
+.isp-part {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.isp-group {
+  display: grid;
+  gap: 4px;
+  padding: 4px 8px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.isp-group-name {
+  color: var(--muted);
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.isp-group ol {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.isp-group li + li::before {
+  content: "→";
+  margin-right: 6px;
+  color: var(--muted);
+}
+
+.isp-group li,
+.isp-end {
+  display: inline-flex;
+  align-items: baseline;
+}
+
+.isp-group li small,
+.isp-arrow small {
+  margin-left: 4px;
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.isp-group li.on,
+.isp-end.on {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.isp-arrow {
+  color: var(--muted);
+}
+
+.isp-here {
+  margin: 6px 0 0;
+  color: var(--muted);
+}
+
+/* A numbered list of things to try. */
+.help .hp-steps {
+  max-width: 60ch;
+  margin: 8px 0 0;
+  padding-left: 20px;
+  display: grid;
+  gap: 6px;
+}
+
+/* The edge of the camera's picture, in a diagram. */
+.hp-frame {
+  fill: rgb(78 161 255 / 0.08);
+  stroke: var(--accent);
+}
+
+.hp-ink-on {
+  fill: var(--text);
+}
+
+/* The outline of a full size sheet. */
+.hp-outline {
+  fill: none;
+  stroke: var(--muted);
+  stroke-dasharray: 4 3;
+}
+
+/* A close-up of the measuring marks, with a line through the middle of each tick. */
+.hp-tick {
+  fill: none;
+  stroke: #000;
+  stroke-width: 3;
+}
+
+.hp-tick.wide {
+  stroke-width: 5;
+}
+
+.hp-center {
+  stroke: var(--accent);
+  stroke-width: 1.5;
+  stroke-dasharray: 3 2;
+}
+
+/* Ink which has spread past the edges of a printed line. */
+.hp-spread {
+  stroke: #000;
+  stroke-width: 3;
+  stroke-opacity: 0.5;
+}
+
+.hp-label.hp-on-paper {
+  fill: #555;
+}
+
+.hp-blurred {
+  filter: blur(2.5px);
+}
+
+.hp-corner {
+  fill: var(--accent);
+}
+
+.hp-corner-maybe {
+  fill: rgb(78 161 255 / 0.25);
+  stroke: var(--accent);
+  stroke-width: 1.5;
+  stroke-dasharray: 3 2;
+}
+
+.hp-grid {
+  fill: none;
+  stroke: var(--line);
+  stroke-width: 1;
+}
+
+.hp-light {
+  fill: rgb(78 161 255 / 0.6);
+  stroke: var(--accent);
+}
+
+.hp-sensor {
+  stroke: var(--text);
+  stroke-width: 3;
+}
+
+.hp-lens {
+  fill: rgb(78 161 255 / 0.2);
+  stroke: var(--accent);
+}
+
+.hp-ray {
+  fill: none;
+  stroke-width: 1.2;
+}
+
+.hp-ray.ok {
+  stroke: var(--ok);
+}
+
+.hp-ray.warn {
+  stroke: var(--warn);
+}
+
+.hp-spot {
+  stroke: var(--warn);
+  stroke-width: 5;
+}
+
+.hp-dim,
+.hp-axis {
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1;
+}
+
+.hp-band {
+  fill: rgb(60 207 110 / 0.18);
+}
+
+.hp-limit {
+  stroke: var(--warn);
+  stroke-dasharray: 4 3;
+}
+
+.hp-curve {
+  fill: none;
+  stroke: var(--text);
+  stroke-width: 1.5;
+}
+
+/* A star as a lens blurs it, at two amounts of blur. */
+.hp-blur-some {
+  filter: blur(1.2px);
+}
+
+.hp-blur-more {
+  filter: blur(3px);
+}
+
+/* The two bands of a tag which the Exposure tab measures: the white margin and the black
+   border.  Each has an outline and a tint which the paper and ink show through. */
+.hp-ring {
+  stroke-width: 1.5;
+}
+
+.hp-ring.white {
+  fill: rgb(78 161 255 / 0.25);
+  stroke: var(--accent);
+}
+
+.hp-ring.black {
+  fill: rgb(60 207 110 / 0.3);
+  stroke: var(--ok);
+}
+
+/* A tag's white under warm light, as the sensor sees it before white balance. */
+.hp-warm {
+  fill: #f5b468;
+}
+
+.hp-clip {
+  stroke: var(--bad);
+}
+
+.hp-label.bad {
+  fill: var(--bad);
+}
+
+.hp-chart-card {
+  fill: #1b1b1b;
+}
+
+/* Boards held in different parts of the picture. */
+.hp-board-at {
+  fill: rgb(255 255 255 / 0.85);
+  stroke: #000;
+}
+
+/* The target pose for the board and the captured corners, in the same colors as the live view. */
+.hp-target {
+  fill: none;
+  stroke: var(--target);
+  stroke-width: 2;
+  stroke-dasharray: 5 3;
+}
+
+.hp-dots circle {
+  fill: var(--corners-posed);
+}
+
+/* Where the solve predicts a corner to be. */
+.hp-cross {
+  stroke: var(--warn);
+  stroke-width: 2.5;
+}
+
+.hp-grid-line {
+  fill: none;
+  stroke-width: 2;
+}
+
+.hp-grid-line.ok {
+  stroke: var(--ok);
+}
+
+.hp-grid-line.warn {
+  stroke: var(--warn);
+}
+
+.help .hp-board-image {
+  display: block;
+  width: 100%;
+  background: #fff;
+  border-radius: 4px;
+}
+
+.hp-blur-ring {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.5;
+}
+
+.calibrate-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.calibrate-head h2 {
+  margin: 0;
+}
+
+.calibrate-state {
+  color: var(--muted);
+}
+
+/* What to do.  This is large enough to read while holding the board, a step or two from a
+   laptop. */
+.guidance {
+  font-size: 22px;
+  line-height: 1.3;
+  font-weight: 600;
+  margin: 4px 0 0;
+  text-wrap: balance;
+}
+
+.guidance.hold {
+  color: var(--target);
+}
+
+.guidance.ok {
+  color: var(--ok);
+}
+
+.guidance-why {
+  color: var(--muted);
+  margin: 0 0 6px;
+}
+
+.how-to {
+  color: var(--muted);
+  margin: 8px 0 0;
+  max-width: 70ch;
+}
+
+/* The legend for what is drawn on the video, in the same colors, and whether the board is still. */
+.overlay-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+
+.overlay-legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.overlay-legend .line {
+  width: 16px;
+  border-top: 3px solid var(--corners-posed);
+}
+
+.overlay-legend .line.target {
+  border-top: 3px dashed var(--target);
+}
+
+.overlay-legend .line.badly-lit {
+  border-top-color: #ff7319;
+}
+
+.from-afar .guidance-why.warn {
+  color: var(--warn);
+}
+
+.motion {
+  margin-left: auto;
+  padding: 2px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--moving);
+  color: var(--moving);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.motion.still {
+  border-color: var(--ok);
+  color: var(--ok);
+}
+
+/* The video's border shows whether the board is moving or still, and flashes when there is a
+   capture. */
+main.calibrate .calibrate-live camera-tile {
+  border: 4px solid var(--line);
+  border-radius: 10px;
+  transition: border-color 0.3s;
+}
+
+main.calibrate .calibrate-live camera-tile.moving {
+  border-color: var(--moving);
+}
+
+main.calibrate .calibrate-live camera-tile.still {
+  border-color: var(--ok);
+}
+
+main.calibrate .calibrate-live camera-tile.captured {
+  border-color: var(--text);
+  transition: none;
+}
+
+/* The number of captures, the uncertainty, and how much this frame would reduce it, side by
+   side. */
+.readout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 28px;
+  margin: 6px 0 2px;
+}
+
+.readout > div {
+  display: flex;
+  flex-direction: column;
+}
+
+.readout .value {
+  font:
+    600 28px ui-monospace,
+    monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.readout .label {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.readout .gain.helps {
+  color: var(--ok);
+}
+
+.readout .value.too-close {
+  color: var(--bad);
+}
+
+.lens-form input[type="number"] {
+  width: 6em;
+}
+
+/* The heading which separates the lens card's measurements from what is entered. */
+.calibrate-lens h3 {
+  margin: 14px 0 4px;
+  color: var(--muted);
+  font-size: 12px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.readout .gain.useless {
+  color: var(--muted);
+}
+
+/* The uncertainty meter.  It is a log scale from 10 px to 0.07 px, with marks for good and
+   overkill. */
+.scale {
+  position: relative;
+  height: 34px;
+  margin: 18px 0 6px;
+}
+
+.scale-track {
+  position: absolute;
+  inset: 6px 0 auto;
+  height: 10px;
+  border-radius: 5px;
+  background: linear-gradient(
+    90deg,
+    #6b2b2b,
+    #6b5a2b 45%,
+    #2b5a3a 75%,
+    #1f6b45
+  );
+}
+
+.scale-mark {
+  position: absolute;
+  top: 2px;
+  height: 18px;
+  border-left: 2px solid var(--text);
+}
+
+.scale-mark span {
+  position: absolute;
+  top: 19px;
+  left: -45px;
+  width: 90px;
+  text-align: center;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+/* Put the good mark's label above the bar.  Overkill's is below it, so that they don't overlap. */
+.scale-mark.above span {
+  top: -16px;
+}
+
+.scale-needle {
+  position: absolute;
+  top: 0;
+  width: 4px;
+  height: 22px;
+  margin-left: -2px;
+  border-radius: 2px;
+  background: var(--text);
+  box-shadow: 0 0 0 2px var(--panel);
+  transition: left 0.4s;
+}
+
+.uncertainty-ramp {
+  display: grid;
+  gap: 3px;
+  margin-top: 6px;
+  max-width: 320px;
+}
+
+.uncertainty-ramp .ramp {
+  height: 10px;
+  border-radius: 3px;
+}
+
+/* Each label is positioned under its color, because the colors aren't evenly spaced. */
+.uncertainty-ramp .ticks {
+  position: relative;
+  height: 14px;
+  font:
+    11px ui-monospace,
+    monospace;
+  color: var(--muted);
+}
+
+.uncertainty-ramp .ticks span {
+  position: absolute;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+
+.uncertainty-ramp .ticks span:first-child {
+  transform: none;
+}
+
+.uncertainty-ramp .ticks span:last-child {
+  transform: translateX(-100%);
+}
+
+.board-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.board-list {
+  margin: 0;
+  padding-left: 16px;
+}
+
+.board-picture img {
+  width: 100%;
+  margin-top: 8px;
+  background: #fff;
+  border-radius: 4px;
+}
+
+samples-view {
+  display: block;
+}
+
+samples-view canvas {
+  display: block;
+  width: 100%;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+/* Flip only the canvas to match the mirrored live view, so that the legend's text stays
+   readable. */
+samples-view canvas.mirrored {
+  transform: scaleX(-1);
+}
+
+/* The uncertainty map on the Capture step, which shows where more captures would help. */
+main.calibrate .capture-map {
+  margin: 12px 0;
+}
+
+.samples-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 4px;
+  border-radius: 2px;
+  vertical-align: -1px;
+}
+
+.swatch.empty {
+  background: var(--warn);
+  opacity: 0.4;
+}
+
+.swatch.dot {
+  background: var(--accent);
+  border-radius: 50%;
+}
+
+.swatch.target {
+  height: 0;
+  border-top: 2px dashed var(--target);
+  border-radius: 0;
+}
+
+.swatch.arrow {
+  height: 2px;
+  background: var(--text);
+}
+
+@media (max-width: 700px) {
+  main.feeds {
+    grid-template-columns: minmax(0, 1fr);
+    grid-auto-rows: minmax(240px, auto);
+    overflow: auto;
+  }
+
+  header {
+    flex-wrap: wrap;
+    gap: 8px 16px;
+  }
+}
+
+distortion-map {
+  display: block;
+}
+
+distortion-map canvas {
+  display: block;
+  width: 100%;
+  border-radius: 4px;
+  cursor: crosshair;
+}
+
+.distortion-legend {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.distortion-ramp {
+  flex: 0 1 120px;
+  height: 8px;
+  border-radius: 4px;
+}
+
+.distortion-scale {
+  margin-left: auto;
+}
+
+.distortion-readout {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The Focus tab.  Its columns are the list of steps, the live view with what to do, and the
+   step's panel. */
+main.focus {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px;
+}
+
+.step-layout {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1.3fr) minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+
+@media (max-width: 1100px) {
+  .step-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .step-layout.alone .focus-live {
+    grid-column: auto;
+  }
+}
+
+/* For a step whose panel needs as much room as the live view. */
+@media (min-width: 1101px) {
+  .step-layout.wide-side {
+    grid-template-columns: 200px minmax(0, 1fr) minmax(0, 1.2fr);
+  }
+}
+
+.step-rail {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: step;
+}
+
+.step-rail li {
+  counter-increment: step;
+}
+
+.step-rail button {
+  display: grid;
+  gap: 2px;
+  width: 100%;
+  text-align: left;
+  font:
+    500 13px system-ui,
+    sans-serif;
+  color: var(--muted);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 10px;
+  cursor: pointer;
+}
+
+.step-rail button::before {
+  content: counter(step) ". ";
+}
+
+.step-rail button small {
+  font-weight: 400;
+}
+
+.step-rail button.done {
+  border-color: var(--ok);
+}
+
+/* The current step is blue, even if it is done. */
+.step-rail button.on,
+.step-rail button.on.done {
+  color: var(--text);
+  border-color: var(--accent);
+}
+
+.step-rail button.done small::before {
+  content: "✓ ";
+  color: var(--ok);
+}
+
+main.focus .focus-live camera-tile {
+  border: 4px solid var(--line);
+  border-radius: 10px;
+  transition: border-color 0.3s;
+}
+
+main.focus .focus-live camera-tile.still {
+  border-color: var(--ok);
+}
+
+/* The middle star, magnified.  See star_zoom.ts. */
+star-zoom {
+  display: block;
+  max-width: 240px;
+  margin: 4px 0 8px;
+}
+
+/* On the Parallel step there is a star in each cell of a grid, which it fills. */
+.focus-grid star-zoom {
+  max-width: none;
+  margin: 2px 0 4px;
+}
+
+star-zoom canvas {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+  border-radius: 6px;
+  background: #000;
+}
+
+/* The dotted circle which shows where to hold the target, at the size its star should be.  It
+   turns green once the target is at the right distance. */
+.focus-aim {
+  fill: none;
+  stroke: var(--moving);
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-dasharray: 0.1 7;
+  vector-effect: non-scaling-stroke;
+}
+
+.focus-aim.there {
+  stroke: var(--ok);
+}
+
+.guidance.warn {
+  color: var(--warn);
+}
+
+.readout .value.ok {
+  color: var(--ok);
+}
+
+.readout .value.bad {
+  color: var(--bad);
+}
+
+.dof-chart,
+.trace-chart {
+  width: 100%;
+  display: block;
+}
+
+.dof-chart .band {
+  fill: rgb(60 207 110 / 0.18);
+}
+
+.dof-chart .grid {
+  stroke: var(--line);
+  stroke-width: 0.6;
+}
+
+/* The log scale's lines at 2 to 9 times each power of 10.  They are fainter than the labeled
+   lines. */
+.dof-chart .grid.minor {
+  stroke-width: 0.3;
+}
+
+.dof-chart .axis {
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 0.8;
+}
+
+.dof-chart .axis-title {
+  fill: var(--muted);
+  font:
+    8px system-ui,
+    sans-serif;
+}
+
+.dof-chart .tick {
+  fill: var(--muted);
+  font:
+    8px ui-monospace,
+    monospace;
+}
+
+.dof-chart .limit,
+.trace-chart .limit {
+  stroke: var(--warn);
+  stroke-width: 1;
+  stroke-dasharray: 4 3;
+}
+
+.trace-chart .best {
+  stroke: var(--ok);
+  stroke-width: 1;
+}
+
+.dof-chart .curve,
+.trace-chart .curve {
+  fill: none;
+  stroke: var(--text);
+  stroke-width: 1.5;
+}
+
+/* The part of the curve from 30 m to infinity, which crosses the break in the axis. */
+.dof-chart .curve.to-infinity {
+  stroke-dasharray: 1.5 2;
+}
+
+.dof-chart .curve-end {
+  fill: var(--text);
+}
+
+.dof-chart .hyperfocal {
+  stroke: var(--muted);
+  stroke-width: 1;
+  stroke-dasharray: 1 2;
+}
+
+.dof-chart .target {
+  fill: var(--corners-posed);
+}
+
+.dof-chart .band-label,
+.dof-chart .hyperfocal-label {
+  font:
+    8px ui-monospace,
+    monospace;
+}
+
+.dof-chart .band-label {
+  fill: var(--ok);
+}
+
+.dof-chart .hyperfocal-label {
+  fill: var(--muted);
+}
+
+/* A chart's legend.  Each key is drawn the same way as its line. */
+.legend {
+  display: flex;
+  align-items: center;
+  gap: 4px 12px;
+  flex-wrap: wrap;
+  margin: 4px 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.legend .key {
+  display: inline-block;
+  width: 16px;
+  margin-right: -8px;
+  border-top: 2px solid var(--text);
+}
+
+.legend .key.best {
+  border-top-color: var(--ok);
+}
+
+.legend .key.limit {
+  border-top: 2px dashed var(--warn);
+}
+
+.legend .key.band {
+  height: 10px;
+  border-top: none;
+  background: rgb(60 207 110 / 0.35);
+}
+
+.legend .key.target {
+  width: 8px;
+  height: 8px;
+  margin-right: -6px;
+  border-top: none;
+  border-radius: 50%;
+  background: var(--corners-posed);
+}
+
+/* The key for the hyperfocal distance is a short vertical line. */
+.legend .key.hyperfocal {
+  width: 0;
+  height: 12px;
+  margin-right: -4px;
+  border-top: none;
+  border-left: 2px dotted var(--muted);
+}
+
+.focus-figure {
+  max-width: 640px;
+}
+
+.print-howto {
+  width: 100%;
+  max-width: 640px;
+  display: block;
+}
+
+.print-howto .step-box > rect:first-child {
+  fill: none;
+  stroke: var(--line);
+}
+
+.print-howto text {
+  fill: var(--text);
+  font:
+    13px system-ui,
+    sans-serif;
+}
+
+.print-howto .step-title {
+  font-weight: 600;
+  text-anchor: middle;
+}
+
+.print-howto .small {
+  font-size: 11px;
+}
+
+.print-howto .strike {
+  text-decoration: line-through;
+  fill: var(--muted);
+}
+
+.print-howto .note {
+  fill: var(--muted);
+  font-size: 12px;
+  text-anchor: middle;
+}
+
+.print-howto .note-left {
+  fill: var(--muted);
+  font-size: 12px;
+}
+
+.print-howto .dialog {
+  fill: var(--bg);
+  stroke: var(--line);
+}
+
+.print-howto .radio {
+  fill: none;
+  stroke: var(--muted);
+}
+
+.print-howto .radio.on {
+  fill: var(--accent);
+  stroke: var(--accent);
+}
+
+.print-howto .tick-line {
+  stroke: var(--target);
+  stroke-width: 2;
+}
+
+.print-howto .mark {
+  fill: var(--target);
+  font-weight: 700;
+  font-size: 14px;
+  text-anchor: middle;
+}
+
+/* SVGs which only define symbols to reuse, such as the focus target sheet.  They take up no
+   room. */
+svg.defs {
+  position: absolute;
+  width: 0;
+  height: 0;
+}
+
+/* The paper and ink of a printed focus target sheet. */
+.sheet-paper {
+  fill: #f4f4f1;
+}
+
+.sheet-ink {
+  fill: #111;
+}
+
+.sheet-line {
+  fill: none;
+  stroke: #111;
+  stroke-width: 0.6;
+}
+
+.sheet-text {
+  fill: #999;
+}
+
+/* The lines which show what to measure on a sheet. */
+.hp-measure {
+  fill: none;
+  stroke: var(--target);
+  stroke-width: 2;
+}
+
+.hp-label.hp-measure-label {
+  fill: var(--target);
+  font-weight: 700;
+}
+
+.print-howto .mark {
+  paint-order: stroke;
+  stroke: #111;
+  stroke-width: 3px;
+}
+
+.print-howto .ruler {
+  fill: #d9b55a;
+  stroke: #8a6d1f;
+}
+
+.focus-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  grid-template-areas:
+    ". t ."
+    "l m r"
+    ". b .";
+  gap: 6px;
+}
+
+.focus-grid .place {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 6px;
+  font-size: 12px;
+  min-width: 0;
+}
+
+.focus-grid .place.top {
+  grid-area: t;
+}
+
+.focus-grid .place.left {
+  grid-area: l;
+}
+
+.focus-grid .place.middle {
+  grid-area: m;
+}
+
+.focus-grid .place.right {
+  grid-area: r;
+}
+
+.focus-grid .place.bottom {
+  grid-area: b;
+}
+
+.focus-grid .blur {
+  font:
+    600 18px ui-monospace,
+    monospace;
+}
+
+.focus-grid .set {
+  color: var(--warn);
+}
+
+.print-form input[type="number"] {
+  width: 6em;
+}
+
+/* The Exposure tab.  It has the same layout as the Focus tab. */
+main.tune {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px;
+}
+
+main.tune h2 {
+  font-size: 15px;
+  margin: 0 0 8px;
+}
+
+main.tune .tune-live camera-tile {
+  border: 4px solid var(--line);
+  border-radius: 10px;
+}
+
+.tune-print {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px 12px;
+  margin-top: 12px;
+}
+
+.tune-print input {
+  width: 10em;
+}
+
+/* A small picture of a tag, beside where to print them. */
+.tag-thumb {
+  width: 44px;
+  height: 44px;
+  flex: none;
+}
+
+main.tune .calibrate-head h2 {
+  margin: 0;
+}
+
+.tune-step .calibrate-head {
+  margin-bottom: 4px;
+}
+
+.tune-step h3 {
+  margin: 14px 0 4px;
+  color: var(--muted);
+  font-size: 12px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.tune-step .row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: end;
+  margin: 8px 0;
+}
+
+.tune-gain {
+  align-items: center !important;
+}
+
+.tune-big {
+  font-size: 22px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  min-width: 4.5em;
+  text-align: center;
+  color: var(--text);
+}
+
+.tune-table,
+.tune-matrix {
+  border-collapse: collapse;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  margin: 8px 0;
+}
+
+.tune-table th,
+.tune-table td,
+.tune-matrix td {
+  padding: 3px 8px;
+  text-align: right;
+  border-bottom: 1px solid var(--line);
+}
+
+.tune-table th {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.tune-histogram {
+  width: 100%;
+  max-width: 640px;
+  height: auto;
+  margin: 8px 0;
+}
+
+.tune-histogram polyline {
+  fill: none;
+  stroke-width: 2;
+}
+
+.tune-histogram .red {
+  stroke: #ff6b6b;
+}
+
+.tune-histogram .green {
+  stroke: #5fd68a;
+}
+
+.tune-histogram .blue {
+  stroke: #5ea8ff;
+}
+
+.tune-histogram .axis {
+  stroke: var(--line);
+}
+
+.tune-histogram .target {
+  stroke: var(--warn);
+  stroke-dasharray: 4 3;
+}
+
+.tune-histogram .clip {
+  stroke: var(--bad);
+}
+
+.tune-histogram text {
+  fill: var(--muted);
+  font-size: 16px;
+}
+
+.tune-histogram .target-label {
+  fill: var(--warn);
+}
+
+.tune-histogram .clip-label {
+  fill: var(--bad);
+}
+
+.legend .key.red {
+  border-top-color: #ff6b6b;
+}
+
+.legend .key.green {
+  border-top-color: #5fd68a;
+}
+
+.legend .key.blue {
+  border-top-color: #5ea8ff;
+}
+
+/* The ramp from 0 to 255 which shows how bright a tag's white is in the picture, and how bright
+   it should be. */
+.tune-ramp {
+  display: block;
+  width: 100%;
+  max-width: 420px;
+  margin: 8px 0;
+}
+
+.tune-ramp rect {
+  stroke: var(--line);
+}
+
+.tune-ramp .aim {
+  stroke: var(--warn);
+  stroke-width: 1.5;
+  stroke-dasharray: 3 2;
+}
+
+.tune-ramp .now {
+  fill: var(--warn);
+}
+
+.tune-ramp .now.ok {
+  fill: var(--ok);
+}
+
+.tune-ramp text {
+  fill: var(--muted);
+  font-size: 10px;
+}
+
+.tune-chart {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 4px;
+  max-width: 420px;
+  margin: 8px 0;
+}
+
+.tune-chart .patch {
+  aspect-ratio: 1;
+  border-radius: 4px;
+  display: grid;
+  place-items: center;
+}
+
+.tune-chart .patch span {
+  background: rgba(0, 0, 0, 0.6);
+  color: #fff;
+  border-radius: 3px;
+  padding: 0 4px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.tune-chart .patch span.close {
+  color: var(--warn);
+}
+
+.tune-chart .patch span.off {
+  color: var(--bad);
+}
+
+main.tune .swatch {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  border-radius: 3px;
+  vertical-align: middle;
+  border: 1px solid var(--line);
+}
+
+main.tune .swatch.big {
+  width: 34px;
+  height: 34px;
+  border-radius: 6px;
+}
+
+.tune-next {
+  margin-top: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+tune-panel {
+  display: block;
+}
+
+.tune-step .guidance {
+  font-size: 15px;
+  line-height: 1.4;
+  margin: 8px 0;
+}
+
+.tune-step .guidance-why {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.tune-step dl {
+  display: grid;
+  grid-template-columns: 9.5em 1fr;
+  gap: 4px 16px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.tune-step dt {
+  color: var(--muted);
+}
+
+.tune-step dd {
+  margin: 0;
+}
+
+/* The hint under the list of steps, which says that they can be clicked. */
+.step-rail .rail-hint {
+  counter-increment: none;
+  padding: 2px 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+nav button.locked {
+  opacity: 0.6;
+}
+
+/* The question shown under the header when another tab is clicked while a session is running. */
+.leaving {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 12px 16px;
+  border-bottom: 2px solid var(--warn);
+  background: var(--panel);
+  font-size: 16px;
+}
+
+.leaving p {
+  margin: 0 12px 0 0;
+}
+
+.leaving button {
+  padding: 6px 14px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.leaving button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #0b1220;
+  font-weight: 600;
+}
+
+.leaving button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* The front of a camera, in a diagram. */
+.hp-camera {
+  fill: var(--bg);
+  stroke: var(--text);
+}
+
+/* What to do while holding the board, which is read from across the room.  It goes above the
+   video.  The instruction always has room for two lines, and the reason for one, so that the
+   video doesn't move when the text changes. */
+.from-afar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 24px;
+  align-items: start;
+  margin-top: 6px;
+}
+
+.from-afar .guidance {
+  height: 2.2em;
+  overflow: hidden;
+  margin: 0;
+  font-size: clamp(32px, 3.4vw, 64px);
+  line-height: 1.1;
+}
+
+/* Long instructions use a smaller font to fit in two lines beside the count.  The height in em
+   is larger to match, so the height on the screen stays the same. */
+.from-afar .guidance.long {
+  height: 2.75em;
+  font-size: clamp(25.6px, 2.72vw, 51.2px);
+}
+
+.from-afar .guidance-why {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  height: 1.4em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin: 0;
+  font-size: clamp(18px, 1.5vw, 28px);
+  line-height: 1.4;
+}
+
+.capture-count {
+  color: var(--muted);
+  font-size: clamp(20px, 1.8vw, 34px);
+  line-height: 1;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.capture-count b {
+  color: var(--text);
+  font-size: 2em;
+}
+
+.capture-count.done,
+.capture-count.done b {
+  color: var(--ok);
+}
+
+.capture-count progress {
+  display: block;
+  width: 100%;
+  height: 10px;
+  margin-top: 8px;
+}
+
+.calibrate-live .motion {
+  font-size: clamp(18px, 1.5vw, 28px);
+}
+
+progress {
+  accent-color: var(--accent);
+}
+
+/* Verify's progress. */
+.verify-progress {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 8px 0;
+  font-size: 18px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.verify-progress progress {
+  flex: 1;
+  height: 16px;
+}
+
+/* A step's card.  `order` puts the Next button after the controls. */
+.tune-step {
+  display: flex;
+  flex-direction: column;
+}
+
+.tune-step > * {
+  flex: none;
+}
+
+.tune-step > .tune-next {
+  order: 1;
+}
+
+.tune-step .tune-table {
+  align-self: flex-start;
+}
+
+.tune-step .guidance {
+  font-size: 20px;
+}
+
+.tune-step .guidance-why {
+  margin: 0 0 8px;
+  font-size: 15px;
+}
+
+.tune-step .white-now {
+  color: var(--text);
+}
+
+/* The gauge of how much of the sensor's range a tag's white uses.  The widths of its zones have
+   to match GAIN_OK_LOW and GAIN_OK_HIGH in tuning.ts. */
+.fill-gauge {
+  position: relative;
+  margin: 40px 0 12px;
+}
+
+.fill-zones {
+  display: grid;
+  grid-template-columns: 55fr 20fr 25fr;
+  overflow: hidden;
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: 28px;
+  text-align: center;
+}
+
+.fill-zones .dark {
+  background: #2c333d;
+}
+
+.fill-zones .good {
+  background: #1f6b45;
+}
+
+.fill-zones .bright {
+  background: #6b2b2b;
+}
+
+.fill-needle {
+  position: absolute;
+  top: -6px;
+  width: 4px;
+  height: 40px;
+  margin-left: -2px;
+  border-radius: 2px;
+  background: var(--text);
+  box-shadow: 0 0 0 2px var(--panel);
+  transition: left 0.4s;
+}
+
+.fill-needle b {
+  position: absolute;
+  bottom: 42px;
+  left: 50%;
+  font-size: 20px;
+  transform: translateX(-50%);
+}
+
+/* The inputs for working out the longest shutter. */
+.calc-inputs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 12px 0;
+}
+
+.calc-inputs fieldset {
+  display: flex;
+  flex: 1 1 260px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  margin: 0;
+  padding: 10px 14px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.calc-inputs legend {
+  padding: 0 6px;
+  font-weight: 600;
+}
+
+main.tune .calc-inputs label {
+  color: var(--text);
+  font-size: 14px;
+}
+
+main.tune .calc-inputs input {
+  font-size: 18px;
+}
+
+.calc-inputs .source {
+  margin: 0;
+}
+
+.calc-answer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 32px;
+}
+
+.calc-answer .value {
+  font-size: 48px;
+}
+
+.calc-answer svg {
+  flex: 1 1 280px;
+  max-width: 420px;
+}
+
+/* The headings of the steps for printing the targets. */
+main.focus h3.print-step {
+  margin: 16px 0 6px;
+  font-size: 16px;
+}
+
+.print-download {
+  align-items: center;
+}
+
+.print-download > span {
+  flex: 1 1 260px;
+}
+
+main.focus a.button {
+  padding: 10px 20px;
+  border-radius: 6px;
+  background: var(--accent);
+  color: #0b1220;
+  font-size: 16px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.guidance.print-check {
+  font-size: 15px;
+}
+
+main.focus .focus-live .guidance-why {
+  font-size: 15px;
+}
+
+/* The table which compares the calibration in use to the new one.  Its columns are the same
+   width. */
+.result-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  margin: 12px 0 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.result-table th,
+.result-table td {
+  padding: 5px 8px 5px 0;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+
+.result-table th {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.result-table th:first-child {
+  width: 76px;
+}
+
+main.calibrate a.button {
+  display: inline-block;
+  padding: 8px 16px;
+  border-radius: 6px;
+  background: var(--accent);
+  color: #0b1220;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+/* The split check's map doesn't show any captures, so it doesn't need their legend. */
+.split-map .samples-legend {
+  display: none;
+}
+
+/* The picture of the board from the front, colored by how far each square is bent. */
+.board-shape {
+  display: block;
+  width: 100%;
+  max-width: 420px;
+  border-radius: 4px;
+}
+
+.board-shape text {
+  fill: #fff;
+  font:
+    600 0.62px system-ui,
+    sans-serif;
+  paint-order: stroke;
+  stroke: rgb(0 0 0 / 0.6);
+  stroke-width: 0.12px;
+}
+
+.board-key .swatch + .swatch,
+.board-key .swatch:not(:first-child) {
+  margin-left: 12px;
+}
+
+/* The row with the button for the next step. */
+.step-next {
+  justify-content: flex-end;
+  margin: 12px 0;
+}
+
+/* The list of boards to pick from.  The one in use is highlighted. */
+.board-list {
+  padding: 0;
+  list-style: none;
+}
+
+.board-list li {
+  display: flex;
+  margin: 4px 0;
+}
+
+main.calibrate button.board-pick {
+  flex: 1;
+  text-align: left;
+}
+
+main.calibrate button.board-pick.on {
+  border-color: var(--accent);
+}
+
+/* The buttons under a session's steps.  See session_buttons.ts. */
+session-buttons {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+main session-buttons button {
+  width: 100%;
+  padding: 10px 12px;
+  font-size: 15px;
+}
+
+session-buttons p {
+  margin: 0;
+}
+
+session-buttons .source {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.quit-ask {
+  display: grid;
+  gap: 8px;
+  color: var(--warn);
+}
+
+/* Shows the uncertainty just above the pointer. */
+.samples-canvas {
+  position: relative;
+}
+
+.hover-px {
+  position: absolute;
+  z-index: 1;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: rgb(0 0 0 / 0.8);
+  color: #fff;
+  font:
+    600 15px ui-monospace,
+    monospace;
+  white-space: nowrap;
+  pointer-events: none;
+  transform: translate(-50%, calc(-100% - 10px));
+}
+
+.plain-gain {
+  width: 100%;
+  height: 40px;
+}

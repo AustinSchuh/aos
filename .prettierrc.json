@@ -19,6 +19,12 @@
       "options": {
         "proseWrap": "never"
       }
+    },
+    {
+      "files": "frc/vision/streamer/page/**",
+      "options": {
+        "htmlWhitespaceSensitivity": "css"
+      }
     }
   ]
 }

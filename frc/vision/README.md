@@ -361,7 +361,7 @@ $ journalctl -u aos -b --no-pager | grep -B2 -A14 'Check failed'
 
 All the camera constants for every robot live in
 [`constants.jinja2.json`](constants.jinja2.json). Each entry is selected by
-the team number (from the hostname) and the robot name (from the page's Setup
+the team number (from the hostname) and the robot name (from the page's Settings
 tab, see the bring-up steps above), and holds a
 calibration for each camera plus the stream settings for all of them. A new
 robot needs an entry before anything that uses calibrations will run, so set

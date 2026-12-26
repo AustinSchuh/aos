@@ -1,0 +1,168 @@
+<header>
+  <h1>Vision</h1>
+  <span
+    class="stamp"
+    *ngIf="stamp as s"
+    [title]="s.branch + ' ' + s.commit + (s.modified ? ', modified' : '')"
+  >
+    {{ stampLine }}
+  </span>
+  <nav>
+    <button
+      type="button"
+      [class.active]="showing('feeds')"
+      [class.locked]="locked('feeds')"
+      (click)="show('feeds')"
+    >
+      Feeds
+    </button>
+    <button
+      type="button"
+      [class.active]="showing('settings')"
+      [class.locked]="locked('settings')"
+      (click)="show('settings')"
+    >
+      Settings
+    </button>
+    <button
+      type="button"
+      [class.active]="showing('focus')"
+      [class.locked]="locked('focus')"
+      (click)="show('focus')"
+    >
+      Focus
+    </button>
+    <button
+      type="button"
+      [class.active]="showing('tune')"
+      [class.locked]="locked('tune')"
+      (click)="show('tune')"
+    >
+      Exposure
+    </button>
+    <button
+      type="button"
+      [class.active]="showing('calibrate')"
+      [class.locked]="locked('calibrate')"
+      (click)="show('calibrate')"
+    >
+      Intrinsics
+    </button>
+    <button
+      type="button"
+      [class.active]="showing('field')"
+      [class.locked]="locked('field')"
+      (click)="show('field')"
+    >
+      Field
+    </button>
+    <button
+      type="button"
+      [class.active]="showing('starter')"
+      [class.locked]="locked('starter')"
+      (click)="show('starter')"
+    >
+      Starter
+    </button>
+  </nav>
+  <span class="status" [class.ok]="connected">
+    <span class="dot"></span>
+    {{ connected ? 'Connected' : streams.status }}
+    <ng-container *ngIf="totalLine !== null">· {{ totalLine }}</ng-container>
+  </span>
+</header>
+
+<!-- Asks before leaving a running session for another tab. -->
+<div
+  class="leaving"
+  role="alertdialog"
+  aria-labelledby="leaving-title"
+  *ngIf="leavingFor as tab"
+>
+  <p id="leaving-title"><b>{{ leaving.doing }}</b> {{ leaving.loses }}</p>
+  <button type="button" class="primary" (click)="stay()" [disabled]="quitting">
+    Keep going
+  </button>
+  <button type="button" (click)="quit()" [disabled]="quitting">
+    {{ quitting ? 'Quitting…' : 'Quit and go to ' + tabNames[tab] }}
+  </button>
+  <p class="warn" *ngIf="calibration.error">{{ calibration.error }}</p>
+</div>
+
+<!-- Show no tab until we know whether a session is running.  If one is, its tab is shown
+     first. -->
+<ng-container *ngIf="calibration.checked">
+  <main class="feeds" [class.solo]="solo !== null" *ngIf="tab === 'feeds'">
+    <ng-container *ngFor="let camera of cameras">
+      <camera-tile
+        *ngIf="solo === null || solo === camera"
+        [camera]="camera"
+        [stream]="streams.videoFor(camera).stream"
+        [stoppedMs]="streams.videoFor(camera).stoppedMs"
+        [line]="line(camera)"
+        (click)="toggleSolo(camera)"
+        [title]="
+        solo === null
+          ? 'Show camera ' + camera + ' alone, full size'
+          : 'Back to every camera'
+      "
+      ></camera-tile>
+    </ng-container>
+  </main>
+
+  <main class="focus" *ngIf="tab === 'focus'">
+    <focus-panel [cameras]="cameras"></focus-panel>
+  </main>
+
+  <main class="calibrate" *ngIf="tab === 'calibrate'">
+    <calibrate-panel [cameras]="cameras"></calibrate-panel>
+  </main>
+
+  <main class="tune" *ngIf="tab === 'tune'">
+    <tune-panel
+      [cameras]="cameras"
+      (viewChange)="updateWatching()"
+    ></tune-panel>
+  </main>
+
+  <main class="settings" *ngIf="tab === 'settings'">
+    <setup-panel></setup-panel>
+    <camera-settings-card></camera-settings-card>
+    <section class="card">
+      <h2>Video</h2>
+      <dl>
+        <dt>Image size</dt>
+        <dd>{{ size }}</dd>
+        <ng-container *ngFor="let camera of cameras">
+          <dt>Camera {{ camera }} stream</dt>
+          <dd>{{ streamSize(camera) }}</dd>
+        </ng-container>
+      </dl>
+    </section>
+    <section class="card" *ngIf="stamp as s">
+      <h2>Software</h2>
+      <dl>
+        <dt>Branch</dt>
+        <dd>{{ s.branch }}</dd>
+        <dt>Commit</dt>
+        <dd class="commit">{{ s.commit }}</dd>
+        <dt>Files</dt>
+        <dd>{{ s.modified ? 'Modified from the commit' : 'As committed' }}</dd>
+      </dl>
+    </section>
+    <camera-calibrations
+      [cameras]="cameras"
+      [distortionScale]="distortionScale"
+    ></camera-calibrations>
+  </main>
+
+  <!-- Other pages which the robot serves.  The *ngIf keeps them from loading until their tab
+       is shown. -->
+  <main class="embed" *ngIf="tab === 'field'">
+    <iframe src="/field.html" title="Field map"></iframe>
+  </main>
+
+  <main class="embed" *ngIf="tab === 'starter'">
+    <iframe src="/starter.html" title="Starter status"></iframe>
+  </main>
+</ng-container>

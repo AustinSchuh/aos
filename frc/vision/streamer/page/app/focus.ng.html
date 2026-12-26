@@ -1,0 +1,998 @@
+<section class="card focus-start" *ngIf="!running">
+  <h2>Camera Focus</h2>
+  <p>Guides you through focusing and validating focus using a Siemens star.</p>
+  <div class="row">
+    <label>
+      Camera
+      <select [ngModel]="cameraChoice" (ngModelChange)="camera = +$event">
+        <option *ngFor="let c of cameras" [ngValue]="c">Camera {{ c }}</option>
+      </select>
+    </label>
+    <button
+      type="button"
+      class="primary"
+      (click)="start()"
+      [disabled]="calibration.busy || cameraChoice === null || calibration.running"
+    >
+      Start focusing
+    </button>
+  </div>
+  <p class="warn" *ngIf="calibration.error">{{ calibration.error }}</p>
+</section>
+
+<div
+  class="step-layout"
+  [class.wide-side]="step === 'parallel'"
+  [class.alone]="!hasSide"
+  *ngIf="running && status as status"
+>
+  <!-- The first focus target sheet, as it prints: two markers, the star, the measuring marks
+       and the instructions.  Every picture of a sheet on this tab reuses these symbols. -->
+  <svg class="defs" aria-hidden="true">
+    <symbol id="siemens-star" viewBox="10 10 100 100">
+      <path
+        class="sheet-ink"
+        d="M60 60L110.0 60.0A50 50 0 0 1 109.0 69.8ZM60 60L106.2 79.1A50 50 0 0 1 101.6 87.8ZM60 60L95.4 95.4A50 50 0 0 1 87.8 101.6ZM60 60L79.1 106.2A50 50 0 0 1 69.8 109.0ZM60 60L60.0 110.0A50 50 0 0 1 50.2 109.0ZM60 60L40.9 106.2A50 50 0 0 1 32.2 101.6ZM60 60L24.6 95.4A50 50 0 0 1 18.4 87.8ZM60 60L13.8 79.1A50 50 0 0 1 11.0 69.8ZM60 60L10.0 60.0A50 50 0 0 1 11.0 50.2ZM60 60L13.8 40.9A50 50 0 0 1 18.4 32.2ZM60 60L24.6 24.6A50 50 0 0 1 32.2 18.4ZM60 60L40.9 13.8A50 50 0 0 1 50.2 11.0ZM60 60L60.0 10.0A50 50 0 0 1 69.8 11.0ZM60 60L79.1 13.8A50 50 0 0 1 87.8 18.4ZM60 60L95.4 24.6A50 50 0 0 1 101.6 32.2ZM60 60L106.2 40.9A50 50 0 0 1 109.0 50.2Z"
+      ></path>
+    </symbol>
+    <symbol id="focus-sheet" viewBox="0 0 215.9 279.4">
+      <rect width="215.9" height="279.4" class="sheet-paper"></rect>
+      <path class="sheet-ink" d="M29.95 12h75v75h-75z"></path>
+      <path
+        class="sheet-paper"
+        d="M42.45 24.50h12.50v12.50h-12.50zM67.45 24.50h12.50v12.50h-12.50zM79.95 24.50h12.50v12.50h-12.50zM54.95 37.00h12.50v12.50h-12.50zM79.95 37.00h12.50v12.50h-12.50zM67.45 49.50h12.50v12.50h-12.50zM79.95 49.50h12.50v12.50h-12.50zM67.45 62.00h12.50v12.50h-12.50z"
+      ></path>
+      <path class="sheet-ink" d="M110.95 12h75v75h-75z"></path>
+      <path
+        class="sheet-paper"
+        d="M123.45 37.00h12.50v12.50h-12.50zM135.95 37.00h12.50v12.50h-12.50zM148.45 37.00h12.50v12.50h-12.50zM160.95 37.00h12.50v12.50h-12.50zM123.45 49.50h12.50v12.50h-12.50zM160.95 49.50h12.50v12.50h-12.50zM123.45 62.00h12.50v12.50h-12.50zM148.45 62.00h12.50v12.50h-12.50z"
+      ></path>
+      <path
+        class="sheet-ink"
+        d="M107.95 170L182.95 170.00A75 75 0 0 1 180.39 189.41ZM107.95 170L172.90 207.50A75 75 0 0 1 160.98 223.03ZM107.95 170L145.45 234.95A75 75 0 0 1 127.36 242.44ZM107.95 170L107.95 245.00A75 75 0 0 1 88.54 242.44ZM107.95 170L70.45 234.95A75 75 0 0 1 54.92 223.03ZM107.95 170L43.00 207.50A75 75 0 0 1 35.51 189.41ZM107.95 170L32.95 170.00A75 75 0 0 1 35.51 150.59ZM107.95 170L43.00 132.50A75 75 0 0 1 54.92 116.97ZM107.95 170L70.45 105.05A75 75 0 0 1 88.54 97.56ZM107.95 170L107.95 95.00A75 75 0 0 1 127.36 97.56ZM107.95 170L145.45 105.05A75 75 0 0 1 160.98 116.97ZM107.95 170L172.90 132.50A75 75 0 0 1 180.39 150.59Z"
+      ></path>
+      <path
+        class="sheet-line"
+        d="M32.95 91H182.95M32.95 88.5V93.5M182.95 88.5V93.5M16 95V245M13.5 95H18.5M13.5 245H18.5"
+      ></path>
+      <path
+        class="sheet-text"
+        d="M14 252h150v2.4h-150zM14 257.5h120v1.8h-120zM14 262h170v1.8h-170zM14 266.5h130v1.8h-130zM14 271h100v1.8h-100z"
+      ></path>
+    </symbol>
+  </svg>
+  <div class="rail">
+    <ol class="step-rail">
+      <li *ngFor="let s of steps">
+        <button
+          type="button"
+          [class.on]="step === s.key"
+          [class.done]="done.has(s.key)"
+          (click)="go(s.key)"
+        >
+          {{ s.name }}
+          <small *ngIf="s.sub">{{ s.sub }}</small>
+        </button>
+      </li>
+      <li class="rail-hint">Click any step to go to it.</li>
+    </ol>
+    <session-buttons
+      [busy]="calibration.busy"
+      [saved]="saved"
+      [canSave]="lockedBlur !== null"
+      wait="Glue the lens and measure it first."
+      [finished]="saved"
+      [loses]="!saved && lockedBlur !== null ? 'Your measurements are not saved yet.' : ''"
+      (save)="save()"
+      (quit)="end()"
+    ></session-buttons>
+  </div>
+
+  <section class="card focus-live">
+    <div class="calibrate-head">
+      <h2>Focusing camera {{ status.camera }}</h2>
+    </div>
+    <camera-tile
+      *ngIf="step !== 'lens' && step !== 'print'"
+      [class.still]="step === 'focus' && turning.good"
+      [camera]="status.camera"
+      [stream]="stream(status.camera)"
+      [stoppedMs]="stoppedMs(status.camera)"
+      [line]="status.targets.length + ' targets'"
+    >
+      <svg
+        *ngIf="aimCircle as a"
+        class="tile-overlay"
+        [attr.viewBox]="'0 0 ' + a.width + ' ' + a.height"
+        aria-hidden="true"
+      >
+        <circle
+          class="focus-aim"
+          [class.there]="atAim"
+          [attr.cx]="a.cx"
+          [attr.cy]="a.cy"
+          [attr.r]="a.r"
+        ></circle>
+      </svg>
+    </camera-tile>
+
+    <ng-container *ngIf="step === 'lens'">
+      <p class="guidance" [class.warn]="!lensSet">
+        {{ lensSet ? 'Put the target ' + (optics.targetM | number: '1.2-2') + '
+        m away.' : 'Enter the lens, then press Set lens.' }}
+      </p>
+      <div class="focus-figure" *ngIf="chart as c">
+        <svg
+          class="dof-chart"
+          [attr.viewBox]="'0 0 ' + layout.width + ' ' + layout.height"
+          role="img"
+          aria-label="Blur against distance on a log scale out to infinity: the range in focus, the hyperfocal distance, the blur allowed, and where the target goes"
+        >
+          <rect
+            *ngIf="c.band"
+            class="band"
+            [attr.x]="c.band.x"
+            [attr.y]="layout.top"
+            [attr.width]="c.band.width"
+            [attr.height]="layout.bottom - layout.top"
+          ></rect>
+          <text
+            *ngIf="c.band"
+            class="band-label"
+            [attr.x]="c.band.x + c.band.width / 2"
+            [attr.y]="layout.top + 11"
+            text-anchor="middle"
+          >
+            in focus {{ optics.nearM | number: '1.2-2' }} m – {{ optics.farM !==
+            null ? (optics.farM | number: '1.2-2') + ' m' : '∞' }}
+          </text>
+          <line
+            *ngFor="let x of c.minorTicks"
+            class="grid minor"
+            [attr.x1]="x"
+            [attr.x2]="x"
+            [attr.y1]="layout.top"
+            [attr.y2]="layout.bottom"
+          ></line>
+          <line
+            *ngFor="let t of c.ticks"
+            class="grid"
+            [attr.x1]="t.x"
+            [attr.x2]="t.x"
+            [attr.y1]="layout.top"
+            [attr.y2]="layout.bottom"
+          ></line>
+          <text
+            *ngFor="let t of c.ticks"
+            class="tick"
+            [attr.x]="t.x"
+            [attr.y]="layout.bottom + 11"
+            text-anchor="middle"
+          >
+            {{ t.label }}
+          </text>
+          <text
+            class="tick"
+            [attr.x]="layout.infinity"
+            [attr.y]="layout.bottom + 11"
+            text-anchor="middle"
+          >
+            ∞
+          </text>
+          <text
+            *ngFor="let t of c.blurTicks"
+            class="tick"
+            [attr.x]="layout.left - 4"
+            [attr.y]="t.y + 3"
+            text-anchor="end"
+          >
+            {{ t.label }}
+          </text>
+          <path
+            class="axis"
+            [attr.d]="'M' + layout.left + ' ' + layout.top + 'V' + layout.bottom + 'H' + (layout.right + 3) + 'M' + (layout.right + 9) + ' ' + layout.bottom + 'H' + (layout.infinity + 8)"
+          ></path>
+          <path
+            class="axis"
+            [attr.d]="'M' + (layout.right + 1) + ' ' + (layout.bottom + 4) + 'l4 -8M' + (layout.right + 6) + ' ' + (layout.bottom + 4) + 'l4 -8'"
+          ></path>
+          <text
+            class="axis-title"
+            [attr.x]="(layout.left + layout.infinity) / 2"
+            [attr.y]="layout.height - 3"
+            text-anchor="middle"
+          >
+            distance, m (log scale)
+          </text>
+          <text
+            class="axis-title"
+            [attr.transform]="'translate(10 ' + (layout.top + layout.bottom) / 2 + ') rotate(-90)'"
+            text-anchor="middle"
+          >
+            blur, px
+          </text>
+          <line
+            class="limit"
+            [attr.x1]="layout.left"
+            [attr.x2]="layout.infinity + 8"
+            [attr.y1]="c.limitY"
+            [attr.y2]="c.limitY"
+          ></line>
+          <line
+            *ngIf="c.hyperfocal as h"
+            class="hyperfocal"
+            [attr.x1]="h.x"
+            [attr.x2]="h.x"
+            [attr.y1]="layout.top - 4"
+            [attr.y2]="layout.bottom"
+          ></line>
+          <text
+            *ngIf="c.hyperfocal as h"
+            class="hyperfocal-label"
+            [attr.x]="h.x"
+            [attr.y]="layout.top - 7"
+            text-anchor="middle"
+          >
+            {{ h.label }}
+          </text>
+          <path class="curve" [attr.d]="c.curve"></path>
+          <path class="curve to-infinity" [attr.d]="c.toInfinity"></path>
+          <circle
+            class="curve-end"
+            [attr.cx]="layout.infinity"
+            [attr.cy]="c.infinityY"
+            r="2"
+          ></circle>
+          <circle
+            *ngIf="c.targetX !== null"
+            class="target"
+            [attr.cx]="c.targetX"
+            [attr.cy]="layout.bottom"
+            r="4"
+          ></circle>
+        </svg>
+        <p class="legend">
+          <span class="key band"></span>in focus
+          <span class="key curve"></span>blur
+          <span class="key limit"></span>Allowable Blur
+          <span class="key hyperfocal"></span>H, hyperfocal
+          <span class="key target"></span>target
+        </p>
+      </div>
+      <div class="row">
+        <span class="spacer"></span>
+        <button
+          type="button"
+          class="primary"
+          (click)="next('lens')"
+          [disabled]="!lensSet"
+        >
+          Next
+        </button>
+      </div>
+    </ng-container>
+
+    <ng-container *ngIf="step === 'print' && print">
+      <h3 class="print-step">1. Download and print</h3>
+      <div class="row print-download">
+        <a
+          class="button primary"
+          href="/calibration/focus_targets.pdf"
+          download="focus_targets.pdf"
+        >
+          Download Targets
+        </a>
+        <span>
+          Print on US Letter paper at <b>Actual size</b>. Don't use Fit to page:
+          it shrinks the targets.
+        </span>
+      </div>
+      <h3 class="print-step">2. Measure one page with a ruler</h3>
+      <svg
+        class="print-howto"
+        viewBox="0 0 420 236"
+        role="img"
+        aria-label="A printed target: line A runs across the page under the two square markers, line B runs down its left side. Measure each from the center of one end mark to the center of the other"
+      >
+        <use href="#focus-sheet" x="60" y="8" width="170" height="220"></use>
+        <path
+          class="tick-line"
+          d="M85.9 79.7H204.1M85.9 74.7v10M204.1 74.7v10M72.6 82.8V200.9M67.6 82.8h10M67.6 200.9h10"
+        ></path>
+        <text x="145" y="96" class="mark">A</text>
+        <text x="50" y="146" class="mark">B</text>
+        <text x="250" y="76" class="note-left">Measure lines A and B</text>
+        <text x="250" y="94" class="note-left">from the middle of one end</text>
+        <text x="250" y="112" class="note-left">mark to the middle of the</text>
+        <text x="250" y="130" class="note-left">other.</text>
+        <text x="250" y="160" class="note-left">Each should be close to</text>
+        <text x="250" y="178" class="note-left">150 mm.</text>
+      </svg>
+      <h3 class="print-step">3. Type what you measured</h3>
+      <div class="row print-form">
+        <label>
+          Line A, mm
+          <input type="number" step="0.05" [(ngModel)]="printA" />
+        </label>
+        <label>
+          Line B, mm
+          <input type="number" step="0.05" [(ngModel)]="printB" />
+        </label>
+        <button
+          type="button"
+          *ngIf="!printSet"
+          (click)="setPrint()"
+          [disabled]="calibration.busy"
+        >
+          Save sizes
+        </button>
+        <span class="spacer"></span>
+        <button type="button" class="primary" (click)="nextFromPrint()">
+          Next
+        </button>
+      </div>
+      <p class="guidance print-check" [class.warn]="printCheck.reprint">
+        {{ printCheck.words }}
+      </p>
+      <help-box title="What this step is for">
+        <p>
+          You'll focus the lens by pointing the camera at these pages. The page
+          works out how far away each one is from how big it looks, so it needs
+          to know how big it really is.
+        </p>
+        <figure>
+          <svg
+            viewBox="0 0 280 134"
+            role="img"
+            aria-label="A target printed at actual size reads its true distance; printed small by Fit to page, it reads farther"
+          >
+            <use
+              href="#focus-sheet"
+              x="30"
+              y="6"
+              width="70"
+              height="90.6"
+            ></use>
+            <text x="65" y="112" class="hp-label">Actual size</text>
+            <text x="65" y="128" class="hp-label ok">reads 2.00 m</text>
+            <rect
+              x="180"
+              y="6"
+              width="70"
+              height="90.6"
+              class="hp-outline"
+            ></rect>
+            <use
+              href="#focus-sheet"
+              x="180"
+              y="6"
+              width="65.8"
+              height="85.2"
+            ></use>
+            <text x="215" y="112" class="hp-label">Fit to page, 94%</text>
+            <text x="215" y="128" class="hp-label warn">reads 2.13 m</text>
+          </svg>
+          <figcaption>
+            If a printer shrinks the page and you don't measure it, the target
+            seems farther away than it is.
+          </figcaption>
+        </figure>
+        <h3>Where to put the ruler</h3>
+        <figure>
+          <svg
+            viewBox="0 0 280 100"
+            role="img"
+            aria-label="A is measured from the center of one tick to the center of the other"
+          >
+            <rect x="0" y="4" width="280" height="62" class="hp-paper"></rect>
+            <rect
+              x="14"
+              y="14"
+              width="44"
+              height="26"
+              class="hp-ink hp-spread"
+            ></rect>
+            <text x="36" y="58" class="hp-label hp-on-paper">not here</text>
+            <path d="M90 36H250M90 20v32M250 20v32" class="hp-tick wide"></path>
+            <path d="M90 12v48M250 12v48" class="hp-center"></path>
+            <path d="M90 80H250M90 74v12M250 74v12" class="hp-dim"></path>
+            <text x="170" y="96" class="hp-label">A: middle to middle</text>
+          </svg>
+          <figcaption>
+            Go from the middle of one end mark to the middle of the other. Don't
+            measure the black squares: ink spreads, so they print a little too
+            big.
+          </figcaption>
+        </figure>
+        <figure>
+          <svg
+            viewBox="0 0 280 124"
+            role="img"
+            aria-label="A runs across the sheet and B down it; a printer may stretch one more than the other"
+          >
+            <rect
+              x="100"
+              y="6"
+              width="95"
+              height="110"
+              class="hp-outline"
+            ></rect>
+            <use
+              href="#focus-sheet"
+              x="100"
+              y="6"
+              width="85"
+              height="110"
+            ></use>
+            <path
+              d="M113.0 41.8H172.0M113.0 38.8v6M172.0 38.8v6"
+              class="hp-measure"
+            ></path>
+            <text x="180.0" y="45.8" class="hp-label hp-measure-label">A</text>
+            <path
+              d="M106.3 43.4V102.5M103.3 43.4h6M103.3 102.5h6"
+              class="hp-measure"
+            ></path>
+            <text x="92" y="76.9" class="hp-label hp-measure-label">B</text>
+            <text x="240" y="66" class="hp-label warn">stretched?</text>
+          </svg>
+          <figcaption>
+            Printers can stretch a page more one way than the other. That's why
+            you measure both across and down.
+          </figcaption>
+        </figure>
+        <p>
+          A ruler is good enough. If you have calipers, they're better. The
+          print doesn't have to be perfect: the page corrects for what you type.
+        </p>
+      </help-box>
+    </ng-container>
+
+    <ng-container *ngIf="step === 'focus'">
+      <p class="guidance" [class.ok]="turning.good">{{ turning.say }}</p>
+      <p class="guidance-why">{{ turning.why }}</p>
+      <div class="readout">
+        <div>
+          <span class="value" [class.ok]="turning.good">
+            {{ middle?.blurPx !== null && middle?.blurPx !== undefined ?
+            (middle!.blurPx! | number: '1.2-2') + ' px' : '–' }}
+          </span>
+          <span class="label">blur</span>
+        </div>
+        <div>
+          <span class="value">
+            {{ middle?.bestBlurPx !== null && middle?.bestBlurPx !== undefined ?
+            (middle!.bestBlurPx! | number: '1.2-2') + ' px' : '–' }}
+          </span>
+          <span class="label">best</span>
+        </div>
+        <div>
+          <span class="value">{{ optics.limitPx }} px</span>
+          <span class="label">limit</span>
+        </div>
+        <div *ngIf="middle">
+          <span
+            class="value"
+            [class.ok]="atAim === true"
+            [class.bad]="atAim === false"
+          >
+            {{ middle.distanceM | number: '1.2-2' }} m
+          </span>
+          <span class="label">
+            away, aim {{ optics.targetM !== null ? (optics.targetM | number:
+            '1.2-2') + ' m' : '–' }}
+          </span>
+        </div>
+      </div>
+      <div class="row">
+        <button
+          type="button"
+          (click)="resetBest()"
+          [disabled]="calibration.busy"
+        >
+          Reset best
+        </button>
+        <span class="spacer"></span>
+        <button type="button" class="primary" (click)="recordFocus()">
+          Next
+        </button>
+      </div>
+    </ng-container>
+
+    <ng-container *ngIf="step === 'parallel'">
+      <p
+        class="guidance"
+        [class.warn]="sides.tilted"
+        [class.ok]="!sides.tilted && sides.leftRight !== null"
+      >
+        {{ sides.words }}
+      </p>
+      <div class="readout">
+        <div>
+          <span class="value">
+            {{ sides.leftRight !== null ? (100 * sides.leftRight | number:
+            '1.0-0') + '%' : '–' }}
+          </span>
+          <span class="label">left and right differ by</span>
+        </div>
+        <div>
+          <span class="value">
+            {{ sides.topBottom !== null ? (100 * sides.topBottom | number:
+            '1.0-0') + '%' : '–' }}
+          </span>
+          <span class="label">top and bottom differ by</span>
+        </div>
+        <div>
+          <span class="value">25%</span>
+          <span class="label">the most that's OK</span>
+        </div>
+      </div>
+      <div class="row">
+        <span class="spacer"></span>
+        <button type="button" class="primary" (click)="next('parallel')">
+          Next
+        </button>
+      </div>
+    </ng-container>
+
+    <ng-container *ngIf="step === 'near'">
+      <p class="guidance" [class.ok]="near.good" [class.warn]="near.bad">
+        {{ near.say }}
+      </p>
+      <p class="guidance-why">{{ near.why }}</p>
+      <div class="readout">
+        <div>
+          <span
+            class="value"
+            [class.ok]="atAim === true"
+            [class.bad]="atAim === false"
+          >
+            {{ middle ? (middle.distanceM | number: '1.2-2') + ' m' : '–' }}
+          </span>
+          <span class="label">
+            away, aim {{ optics.nearM !== null ? (optics.nearM | number:
+            '1.2-2') + ' m' : '–' }}
+          </span>
+        </div>
+        <div>
+          <span class="value" [class.ok]="near.good" [class.bad]="near.bad">
+            {{ middle && middle.blurPx !== null ? (middle.blurPx | number:
+            '1.2-2') + ' px' : '–' }}
+          </span>
+          <span class="label">blur, limit {{ optics.limitPx }} px</span>
+        </div>
+      </div>
+      <div class="row">
+        <span class="spacer"></span>
+        <button type="button" class="primary" (click)="recordNear()">
+          Next
+        </button>
+      </div>
+    </ng-container>
+
+    <ng-container *ngIf="step === 'lock'">
+      <p
+        class="guidance"
+        [class.ok]="saved || (lockedBlur !== null && lockedOk)"
+        [class.warn]="lockedBlur !== null && !lockedOk"
+      >
+        {{ saved ? 'Saved. This lens is done.' : lockedBlur === null ? 'Glue the
+        lens, then press Measure.' : lockedOk ? 'Still in focus. Press Save,
+        under the steps.' : focusedBlur === null ? 'Too blurry. Focus it again.'
+        : 'Gluing moved the focus. Focus it again.' }}
+      </p>
+      <p class="guidance-why">
+        {{ saved ? 'Press Done, under the steps.' : 'Keep the target where it
+        was when you focused.' }}
+      </p>
+      <div class="readout">
+        <div>
+          <span class="value">
+            {{ focusedBlur !== null ? (focusedBlur | number: '1.2-2') + ' px' :
+            '–' }}
+          </span>
+          <span class="label">before</span>
+        </div>
+        <div>
+          <span class="value" [class.ok]="lockedOk">
+            {{ lockedBlur !== null ? (lockedBlur | number: '1.2-2') + ' px' :
+            '–' }}
+          </span>
+          <span class="label">after</span>
+        </div>
+      </div>
+      <div class="row">
+        <button
+          type="button"
+          [class.primary]="lockedBlur === null"
+          (click)="recordLocked()"
+          [disabled]="!middle?.blurPx"
+        >
+          Measure
+        </button>
+      </div>
+      <help-box title="How to do this">
+        <ol class="hp-steps">
+          <li>
+            Keep the target where it was when you focused. <b>Before</b> shows
+            how sharp it was then.
+          </li>
+          <li>
+            Glue the lens to its holder without turning it. Let the glue dry.
+          </li>
+          <li>
+            Press Measure. Gluing often turns the lens a little by accident.
+          </li>
+          <li>
+            If the blur is about the same as before, press Save, under the steps
+            on the left. Then press Done.
+          </li>
+        </ol>
+        <p>
+          If your lens has a lock ring, you can tighten that instead of gluing.
+        </p>
+        <p>
+          Save keeps these measurements on the robot, so you can check later
+          whether the lens has moved.
+        </p>
+      </help-box>
+    </ng-container>
+    <p class="warn" *ngIf="calibration.error || status.error">
+      {{ calibration.error || status.error }}
+    </p>
+  </section>
+
+  <section class="card focus-side" *ngIf="hasSide && session as session">
+    <ng-container *ngIf="step === 'lens'">
+      <lens-card [session]="session"></lens-card>
+    </ng-container>
+
+    <ng-container *ngIf="step === 'focus'">
+      <div class="calibrate-head">
+        <h2>Middle star</h2>
+      </div>
+      <star-zoom
+        *ngIf="middle as m"
+        [source]="tileVideo"
+        [x]="m.x"
+        [y]="m.y"
+        [radiusPx]="m.radiusPx"
+        [imageWidth]="session.imageWidth"
+        [blurPx]="m.blurPx"
+        [ok]="m.blurPx !== null && m.blurPx <= optics.limitPx"
+      ></star-zoom>
+      <h3>Last 20 s</h3>
+      <svg
+        class="trace-chart"
+        viewBox="0 0 300 80"
+        role="img"
+        aria-label="The middle target's blur over the last 20 seconds, with the best and the limit"
+      >
+        <line
+          class="limit"
+          x1="0"
+          x2="300"
+          [attr.y1]="traceChart.limitY"
+          [attr.y2]="traceChart.limitY"
+        ></line>
+        <line
+          *ngIf="traceChart.bestY !== null"
+          class="best"
+          x1="0"
+          x2="300"
+          [attr.y1]="traceChart.bestY"
+          [attr.y2]="traceChart.bestY"
+        ></line>
+        <polyline class="curve" [attr.points]="traceChart.points"></polyline>
+      </svg>
+      <p class="legend">
+        <span class="key curve"></span>blur <span class="key best"></span>best
+        <span class="key limit"></span>limit
+      </p>
+      <help-box title="How to focus">
+        <ol class="hp-steps">
+          <li>Put a target where the dotted circle is, facing the camera.</li>
+          <li>Slowly turn the lens one way. Watch the blur number go down.</li>
+          <li>
+            When it starts to go back up, you went past the sharpest spot.
+          </li>
+          <li>Turn back until the blur matches <b>best</b>. Stop there.</li>
+        </ol>
+        <figure>
+          <svg
+            viewBox="0 0 300 128"
+            role="img"
+            aria-label="Three Siemens stars, sharp, a little blurry and blurry: the blurrier, the wider the gray middle where the spokes run together"
+          >
+            <circle cx="50" cy="52" r="44" class="hp-paper"></circle>
+            <circle cx="150" cy="52" r="44" class="hp-paper"></circle>
+            <circle cx="250" cy="52" r="44" class="hp-paper"></circle>
+            <use
+              href="#siemens-star"
+              x="10"
+              y="12"
+              width="80"
+              height="80"
+            ></use>
+            <use
+              href="#siemens-star"
+              x="110"
+              y="12"
+              width="80"
+              height="80"
+              class="hp-blur-some"
+            ></use>
+            <use
+              href="#siemens-star"
+              x="210"
+              y="12"
+              width="80"
+              height="80"
+              class="hp-blur-more"
+            ></use>
+            <circle cx="150" cy="52" r="9" class="hp-blur-ring"></circle>
+            <circle cx="250" cy="52" r="22" class="hp-blur-ring"></circle>
+            <text x="50" y="112" class="hp-label">sharp</text>
+            <text x="150" y="112" class="hp-label">a little blurry</text>
+            <text x="250" y="112" class="hp-label">blurry</text>
+            <text x="150" y="125" class="hp-label">
+              the circle: where spokes run together
+            </text>
+          </svg>
+          <figcaption>
+            <b>Blur</b> is how wide the gray spot in the middle of the star is,
+            in pixels. Smaller is sharper. The circle around it turns green when
+            the picture is sharp enough.
+          </figcaption>
+        </figure>
+        <dl class="hp-terms">
+          <dt>Best</dt>
+          <dd>The lowest blur so far.</dd>
+          <dt>Limit</dt>
+          <dd>The most blur that's OK. You set it on the Lens step.</dd>
+        </dl>
+      </help-box>
+    </ng-container>
+
+    <ng-container *ngIf="step === 'parallel'">
+      <div class="calibrate-head">
+        <h2>Targets</h2>
+      </div>
+      <p class="source" *ngIf="!session.current">
+        This camera isn't calibrated yet, so the distances near the edges may be
+        a little off. The blur numbers are still right.
+      </p>
+      <div class="focus-grid">
+        <div
+          *ngFor="let place of ['top', 'left', 'middle', 'right', 'bottom']"
+          [class]="'place ' + place"
+        >
+          <b>{{ place }}</b>
+          <ng-container *ngFor="let t of targets; trackBy: byIndex">
+            <ng-container *ngIf="t.place === place">
+              <star-zoom
+                [source]="tileVideo"
+                [x]="t.target.x"
+                [y]="t.target.y"
+                [radiusPx]="t.target.radiusPx"
+                [halfPx]="starHalfPx"
+                [imageWidth]="session.imageWidth"
+                [blurPx]="t.target.blurPx"
+                [ok]="t.target.blurPx !== null && t.target.blurPx <= optics.limitPx"
+              ></star-zoom>
+              <span class="blur">
+                {{ t.target.blurPx !== null ? (t.target.blurPx | number:
+                '1.2-2') + ' px' : '–' }}
+              </span>
+              <span class="source">
+                {{ t.target.distanceM | number: '1.2-2' }} m, {{
+                t.target.tiltDeg | number: '1.0-0' }}° tilt
+              </span>
+              <span class="set" *ngFor="let s of t.set">{{ s }}</span>
+            </ng-container>
+          </ng-container>
+        </div>
+      </div>
+      <help-box title="How to do this">
+        <p>
+          This checks that the lens isn't crooked. If it is, one side of the
+          picture is blurrier than the other.
+        </p>
+        <ol class="hp-steps">
+          <li>
+            Tape three targets to a wall in a row. Tape all four sides, so a fan
+            can't move them.
+          </li>
+          <li>
+            Point the camera straight at the middle one. The other two should be
+            near the left and right edges of the picture.
+          </li>
+          <li>
+            When the page says left and right match, roll the camera onto its
+            side, the way you'd turn a phone sideways. Leave the targets where
+            they are.
+          </li>
+        </ol>
+        <figure>
+          <svg
+            viewBox="0 0 280 132"
+            role="img"
+            aria-label="A camera sitting upright sees three targets left to right. The same camera rolled onto its side sees them top to bottom"
+          >
+            <rect
+              x="34"
+              y="10"
+              width="52"
+              height="34"
+              rx="5"
+              class="hp-camera"
+            ></rect>
+            <circle cx="60" cy="27" r="10" class="hp-lens"></circle>
+            <path d="M52 10v-5h16v5" class="hp-camera"></path>
+            <path
+              d="M112 27a28 28 0 0 1 44 0M157 17v10h-10"
+              class="hp-dim"
+            ></path>
+            <text x="134" y="46" class="hp-label">roll it</text>
+            <rect
+              x="201"
+              y="1"
+              width="34"
+              height="52"
+              rx="5"
+              class="hp-camera"
+            ></rect>
+            <circle cx="218" cy="27" r="10" class="hp-lens"></circle>
+            <path d="M235 19h5v16h-5" class="hp-camera"></path>
+            <rect x="20" y="60" width="80" height="50" class="hp-frame"></rect>
+            <circle cx="30" cy="85" r="5" class="hp-ink-on"></circle>
+            <circle cx="60" cy="85" r="5" class="hp-ink-on"></circle>
+            <circle cx="90" cy="85" r="5" class="hp-ink-on"></circle>
+            <rect x="178" y="60" width="80" height="50" class="hp-frame"></rect>
+            <circle cx="218" cy="66" r="5" class="hp-ink-on"></circle>
+            <circle cx="218" cy="85" r="5" class="hp-ink-on"></circle>
+            <circle cx="218" cy="104" r="5" class="hp-ink-on"></circle>
+            <text x="60" y="126" class="hp-label">sees left and right</text>
+            <text x="218" y="126" class="hp-label">sees top and bottom</text>
+          </svg>
+          <figcaption>
+            With the camera on its side, the same three targets run from top to
+            bottom in the picture. Now the page can compare the top and the
+            bottom.
+          </figcaption>
+        </figure>
+        <p>
+          The edges are always a little blurrier than the middle. That's normal.
+          What matters is that opposite sides match, within 25%.
+        </p>
+        <h3>If the sides don't match</h3>
+        <figure>
+          <svg
+            viewBox="0 0 300 132"
+            role="img"
+            aria-label="Seen from the side: a lens tilted on its sensor focuses on a tilted plane, so a wall square to the camera is nearer that plane at one end than the other"
+          >
+            <line x1="24" y1="35" x2="24" y2="95" class="hp-sensor"></line>
+            <text x="24" y="28" class="hp-label">sensor</text>
+            <ellipse
+              cx="58"
+              cy="65"
+              rx="5"
+              ry="30"
+              class="hp-lens"
+              transform="rotate(-10 58 65)"
+            ></ellipse>
+            <text x="58" y="110" class="hp-label">tilted lens</text>
+            <line x1="268" y1="12" x2="226" y2="118" class="hp-plane"></line>
+            <text x="298" y="128" class="hp-label end">sharp here</text>
+            <line x1="176" y1="12" x2="176" y2="118" class="hp-axis"></line>
+            <text x="176" y="128" class="hp-label">wall</text>
+            <rect x="172" y="20" width="8" height="12" class="hp-ink-on"></rect>
+            <rect x="172" y="98" width="8" height="12" class="hp-ink-on"></rect>
+            <text x="166" y="30" class="hp-label warn end">blurrier</text>
+            <text x="166" y="108" class="hp-label ok end">sharper</text>
+          </svg>
+          <figcaption>
+            A crooked lens is sharp at different distances on each side of the
+            picture.
+          </figcaption>
+        </figure>
+        <p>Try these in order.</p>
+        <ol class="hp-steps">
+          <li>
+            <b>Check the camera's aim.</b> If it isn't straight at the wall, one
+            side is farther away, and that makes it blurrier.
+          </li>
+          <li>
+            <b>Take the lens out and put it back.</b> Clean the threads and
+            screw it in straight. Then focus again.
+          </li>
+          <li>
+            <b>Check the part that holds the lens.</b> Its screws should be
+            equally tight, with nothing stuck under it.
+          </li>
+          <li>
+            <b>Turn the whole camera upside down.</b> If the blurry side of the
+            picture stays the same, the camera is the problem. If it switches
+            sides, the targets are.
+          </li>
+          <li>
+            <b>Swap parts.</b> Try another lens, then another lens holder. If
+            the problem goes away, you found the bad part.
+          </li>
+        </ol>
+      </help-box>
+    </ng-container>
+
+    <ng-container *ngIf="step === 'near'">
+      <div class="calibrate-head">
+        <h2>Near limit</h2>
+      </div>
+      <star-zoom
+        *ngIf="middle as m"
+        [source]="tileVideo"
+        [x]="m.x"
+        [y]="m.y"
+        [radiusPx]="m.radiusPx"
+        [imageWidth]="session.imageWidth"
+        [blurPx]="m.blurPx"
+        [ok]="m.blurPx !== null && m.blurPx <= optics.limitPx"
+      ></star-zoom>
+      <help-box title="What this step is for">
+        <p>
+          Every lens gets blurry when things are too close. The page worked out
+          the closest distance that should still be sharp. This checks that it
+          really is.
+        </p>
+        <ol class="hp-steps">
+          <li>
+            Leave the lens alone. Move a target, or the camera, until the target
+            is as far away as the page says.
+          </li>
+          <li>
+            Keep it in the middle of the picture, facing the camera. The dotted
+            circle shows how big its star should look.
+          </li>
+          <li>Check that the blur is under the limit, then press Next.</li>
+        </ol>
+        <h3>If it's too blurry</h3>
+        <p>
+          Go back to the Focus step and try again. If it still doesn't work,
+          check the lens numbers on the Lens step. A wrong f-number or focal
+          length gives the wrong distance.
+        </p>
+        <p>
+          This is optional. When you do Intrinsics later, the page won't ask you
+          to hold the board any closer than this.
+        </p>
+      </help-box>
+    </ng-container>
+
+    <ng-container *ngIf="step === 'lock'">
+      <div class="calibrate-head">
+        <h2>Middle star</h2>
+      </div>
+      <star-zoom
+        *ngIf="middle as m"
+        [source]="tileVideo"
+        [x]="m.x"
+        [y]="m.y"
+        [radiusPx]="m.radiusPx"
+        [imageWidth]="session.imageWidth"
+        [blurPx]="m.blurPx"
+        [ok]="m.blurPx !== null && m.blurPx <= optics.limitPx"
+      ></star-zoom>
+      <h3 *ngIf="session.focus">Last time</h3>
+      <dl *ngIf="session.focus as f">
+        <dt>Last saved</dt>
+        <dd>{{ when(f.realtimeNs) }}</dd>
+        <dt>Focused at</dt>
+        <dd>{{ f.focusM > 0 ? (f.focusM | number: '1.2-2') + ' m' : '∞' }}</dd>
+        <dt>Blur after gluing</dt>
+        <dd>
+          {{ f.lockedBlurPx | number: '1.2-2' }} px of {{ f.blurLimitPx }}
+        </dd>
+      </dl>
+    </ng-container>
+  </section>
+</div>
