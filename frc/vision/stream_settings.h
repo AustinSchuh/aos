@@ -32,6 +32,11 @@ aos::FlatbufferDetachedBuffer<CameraStreamSettings> MergeStreamSettings(
 aos::FlatbufferDetachedBuffer<CameraStreamSettings> WithoutExposureAndGain(
     const CameraStreamSettings *settings);
 
+// Returns `settings` without exposure_100us and gain, and without the KAYETON
+// shutter_us and analog_gain which override them.  `settings` may be null.
+aos::FlatbufferDetachedBuffer<CameraStreamSettings> WithoutAnyExposureOrGain(
+    const CameraStreamSettings *settings);
+
 // Returns the settings for camera `camera_number` from the constants.  These
 // are the defaults, with the camera's own camera_stream_settings merged over
 // them.
