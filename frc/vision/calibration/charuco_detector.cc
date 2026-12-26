@@ -9,6 +9,7 @@
 #include "absl/log/absl_log.h"
 #include "opencv2/calib3d.hpp"
 #include "opencv2/imgproc.hpp"
+#include "opencv2/video/tracking.hpp"
 
 #include "frc/vision/util/charuco_board.h"
 
@@ -285,6 +286,163 @@ CharucoDetection DetectCharuco(const calibration::BoardSpecT &board,
                       << e.what();
     return CharucoDetection();
   }
+}
+
+namespace {
+// Returns the largest distance between one of `detection`'s corners and where
+// its pose puts that corner, in pixels.  It has to have a pose.
+double FarthestFromPose(const calibration::BoardSpecT &board,
+                        const CameraLens &lens,
+                        const CharucoDetection &detection) {
+  const std::vector<cv::Point2f> there = lens.Project(
+      ChessboardCorners(board), detection.pose->rvec, detection.pose->tvec);
+  double farthest = 0;
+  for (size_t k = 0; k < detection.capture.ids.size(); ++k) {
+    farthest = std::max(farthest, cv::norm(there[detection.capture.ids[k]] -
+                                           detection.capture.corners[k]));
+  }
+  return farthest;
+}
+}  // namespace
+
+CharucoFollower::CharucoFollower(const calibration::BoardSpecT &board)
+    : board_(board), matcher_(board) {}
+
+CharucoDetection CharucoFollower::Look(const cv::Mat &gray,
+                                       const CameraLens &lens,
+                                       int min_corners) {
+  std::optional<CharucoDetection> found;
+  if (gray.size() == before_.size()) {
+    try {
+      found = Follow(gray, lens, min_corners);
+    } catch (const cv::Exception &e) {
+      ABSL_LOG(WARNING) << "Lost the board: " << e.what();
+    }
+  }
+  followed_ = found.has_value();
+  if (!found.has_value()) {
+    // This is much slower than following the board, because it has to read the
+    // markers.
+    found = DetectCharuco(board_, gray, lens, min_corners, &matcher_);
+  }
+  last_ = *found;
+  gray.copyTo(before_);
+  return *std::move(found);
+}
+
+void CharucoFollower::Forget() {
+  last_ = CharucoDetection();
+  before_ = cv::Mat();
+}
+
+std::optional<CharucoDetection> CharucoFollower::Follow(const cv::Mat &gray,
+                                                        const CameraLens &lens,
+                                                        int min_corners) const {
+  // First, find roughly how far the whole board moved, by template matching.
+  // Then FollowMoved() tracks each corner, starting from there.
+  //
+  // Tracking the corners alone isn't enough.  A checkerboard looks the same
+  // when it's shifted, so the corners can land on ones a square or two short of
+  // where they should be.
+  if (static_cast<int>(last_.capture.corners.size()) < min_corners) {
+    return std::nullopt;
+  }
+  // The farthest that the board can move from one frame to the next, in pixels.
+  constexpr int kFarthest = 120;
+  const cv::Rect around = cv::boundingRect(last_.capture.corners);
+  const cv::Rect region =
+      cv::Rect(around.x - kFarthest, around.y - kFarthest,
+               around.width + 2 * kFarthest, around.height + 2 * kFarthest) &
+      cv::Rect(0, 0, gray.cols, gray.rows);
+  // Shrink both frames by this much for the template matching, since it only
+  // has to be roughly right.
+  constexpr double kSmaller = 4;
+  const cv::Rect small_board = around & cv::Rect(0, 0, gray.cols, gray.rows);
+  cv::Mat small, small_before;
+  cv::resize(gray(region), small, cv::Size(), 1 / kSmaller, 1 / kSmaller,
+             cv::INTER_AREA);
+  cv::resize(before_(region), small_before, small.size(), 0, 0, cv::INTER_AREA);
+  // The template is the part of the last frame that has the board in it.
+  const cv::Rect patch =
+      cv::Rect((small_board.x - region.x) / kSmaller,
+               (small_board.y - region.y) / kSmaller,
+               std::max<int>(4, small_board.width / kSmaller),
+               std::max<int>(4, small_board.height / kSmaller)) &
+      cv::Rect(0, 0, small.cols, small.rows);
+  cv::Mat alike;
+  cv::matchTemplate(small, small_before(patch), alike, cv::TM_CCOEFF_NORMED);
+  cv::Point best;
+  cv::minMaxLoc(alike, nullptr, nullptr, nullptr, &best);
+  // The board moved by the distance from where the template was to where it
+  // matches best.
+  const cv::Point2f moved = cv::Point2f(best - patch.tl()) * kSmaller;
+  std::optional<CharucoDetection> found =
+      FollowMoved(gray, lens, min_corners, region, moved);
+  if (!found.has_value() && moved != cv::Point2f(0, 0)) {
+    // The template matching may have been wrong.  Try again, starting from
+    // where the corners were in the last frame.
+    found = FollowMoved(gray, lens, min_corners, region, cv::Point2f(0, 0));
+  }
+  return found;
+}
+
+std::optional<CharucoDetection> CharucoFollower::FollowMoved(
+    const cv::Mat &gray, const CameraLens &lens, int min_corners,
+    const cv::Rect &region, cv::Point2f moved) const {
+  // Track each corner with optical flow, and locate it precisely with
+  // CornerMatcher.  Then check that they are still the right corners.
+  //
+  // `origin` converts between the image and `region`.  The half a pixel is
+  // because OpenCV puts the middle of the first pixel at (0, 0), and we put it
+  // at (0.5, 0.5).
+  const cv::Point2f origin = cv::Point2f(region.tl()) + cv::Point2f(0.5f, 0.5f);
+  std::vector<cv::Point2f> from, to;
+  for (const cv::Point2f &p : last_.capture.corners) {
+    from.push_back(p - origin);
+    to.push_back(from.back() + moved);
+  }
+  std::vector<uint8_t> tracked;
+  std::vector<float> errors;
+  cv::calcOpticalFlowPyrLK(
+      before_(region), gray(region), from, to, tracked, errors,
+      cv::Size(21, 21), 2,
+      cv::TermCriteria(cv::TermCriteria::COUNT + cv::TermCriteria::EPS, 15,
+                       0.05),
+      cv::OPTFLOW_USE_INITIAL_FLOW);
+  CharucoDetection detection;
+  for (size_t k = 0; k < to.size(); ++k) {
+    if (!tracked[k]) continue;
+    detection.capture.ids.push_back(last_.capture.ids[k]);
+    detection.capture.corners.push_back(to[k] + origin);
+  }
+  detection.capture = DropOutOfLine(board_, detection.capture);
+  detection.capture = matcher_.FindAll(gray, detection.capture);
+  detection.capture = DropOutOfLine(board_, detection.capture);
+  // Give up if many of the corners were lost, or if the markers between them
+  // don't match the image.  Then the board has been covered or has left, or the
+  // corners have all slipped onto their neighbors.
+  constexpr double kLeastKept = 0.75;
+  constexpr double kLeastMarkerLikeness = 0.4;
+  if (static_cast<int>(detection.capture.ids.size()) < min_corners ||
+      detection.capture.ids.size() < kLeastKept * last_.capture.ids.size() ||
+      matcher_.MarkerLikeness(gray, detection.capture) < kLeastMarkerLikeness) {
+    return std::nullopt;
+  }
+  // Some of the corners could still have slipped onto their neighbors.  Then
+  // they don't all fit one flat board.  A corner that slipped is a square or
+  // more off, but it also pulls the pose towards itself, so the limit is only a
+  // quarter of a square.
+  //
+  // When the lens isn't known well yet, good corners can be this far from the
+  // pose too.  That's safe.  Look() just has to use DetectCharuco, which takes
+  // longer.
+  FindPose(board_, gray, lens, min_corners, &detection);
+  if (!detection.pose.has_value() ||
+      FarthestFromPose(board_, lens, detection) >
+          0.25 * SquarePx(detection.capture, board_.squares_x - 1)) {
+    return std::nullopt;
+  }
+  return detection;
 }
 
 }  // namespace frc::vision

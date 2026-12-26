@@ -191,5 +191,66 @@ TEST(CharucoDetectorTest, SkipsAFrameOpenCvThrowsOn) {
   EXPECT_FALSE(detection.pose.has_value());
 }
 
+// Following the board finds the same corners in the same places as
+// DetectCharuco does.  If the board jumps, the corners still have the right
+// ids.  If it disappears or is swapped for another one, the follower isn't
+// following it any more.
+TEST(CharucoDetectorTest, FollowsTheBoard) {
+  const calibration::BoardSpecT board = DefaultBoard();
+  const CameraLens lens{
+      .camera_matrix = CameraMatrix(),
+      .dist_coeffs = cv::Mat::zeros(5, 1, CV_64F),
+      .distortion_model = calibration::DistortionModel::OPENCV};
+  cv::setRNGSeed(4);
+  const auto at = [&](double x, double turn) {
+    return Degrade(Render(board, cv::Vec3d(0.4, -0.3, 0.1 + turn),
+                          cv::Vec3d(-0.25 + x, -0.15, 1.1), 3),
+                   0.8, 2.0);
+  };
+  CharucoFollower follower(board);
+  follower.Look(at(0, 0).image, lens);
+  EXPECT_FALSE(follower.followed());
+  for (int i = 1; i < 8; ++i) {
+    SCOPED_TRACE(i);
+    // The board moves about 20 pixels each frame, and turns.
+    const Rendered frame = at(0.02 * i, 0.03 * i);
+    const CharucoDetection followed = follower.Look(frame.image, lens);
+    EXPECT_TRUE(follower.followed());
+    const CharucoDetection fresh = DetectCharuco(board, frame.image, lens);
+    ASSERT_EQ(followed.capture.ids, fresh.capture.ids);
+    ASSERT_TRUE(followed.pose.has_value());
+    ASSERT_TRUE(fresh.pose.has_value());
+    EXPECT_LT(cv::norm(followed.pose->tvec - fresh.pose->tvec), 1e-3);
+    for (size_t k = 0; k < fresh.capture.ids.size(); ++k) {
+      EXPECT_LT(cv::norm(followed.capture.corners[k] -
+                         frame.truth[fresh.capture.ids[k]]),
+                0.1);
+    }
+  }
+  // The board jumps across the image in one frame.  The corners still have the
+  // right ids.
+  const Rendered far = at(-0.25, -0.2);
+  const CharucoDetection jumped = follower.Look(far.image, lens);
+  EXPECT_GT(jumped.capture.ids.size(), 90u);
+  for (size_t k = 0; k < jumped.capture.ids.size(); ++k) {
+    EXPECT_LT(
+        cv::norm(jumped.capture.corners[k] - far.truth[jumped.capture.ids[k]]),
+        0.1);
+  }
+  // The board disappears.
+  const cv::Mat blank(far.image.size(), CV_8U, cv::Scalar(128));
+  EXPECT_LT(follower.Look(blank, lens).capture.ids.size(), 1u);
+  EXPECT_FALSE(follower.followed());
+  // Another board in the same place, with different markers, isn't followed.
+  follower.Look(far.image, lens);
+  calibration::BoardSpecT other = DefaultBoard();
+  other.dictionary = calibration::ArucoDictionary::DICT_4X4_250;
+  follower.Look(
+      Render(other, cv::Vec3d(0.4, -0.3, -0.1), cv::Vec3d(-0.5, -0.15, 1.1), 2)
+          .image,
+      lens);
+  EXPECT_FALSE(follower.followed());
+}
+
 }  // namespace
 }  // namespace frc::vision::testing

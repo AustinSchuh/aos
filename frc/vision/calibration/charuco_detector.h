@@ -73,6 +73,48 @@ CharucoDetection DetectCharuco(const calibration::BoardSpecT &board,
                                int min_corners = kMinCharucoCorners,
                                const CornerMatcher *matcher = nullptr);
 
+// Finds a board in one frame after another.
+//
+// Once the board is found, this tracks its corners from each frame to the next,
+// which is much faster than DetectCharuco.  If it loses the board, it uses
+// DetectCharuco to find it again.
+class CharucoFollower {
+ public:
+  explicit CharucoFollower(const calibration::BoardSpecT &board);
+
+  // Finds the board in the next frame.  The arguments and the result are the
+  // same as DetectCharuco's.
+  CharucoDetection Look(const cv::Mat &gray, const CameraLens &lens,
+                        int min_corners = kMinCharucoCorners);
+  // Forgets the last frame, so that the next Look() uses DetectCharuco.
+  void Forget();
+  // Returns true if the last Look() tracked the board from the frame before it,
+  // and false if it used DetectCharuco.
+  bool followed() const { return followed_; }
+
+ private:
+  // Tracks the board from the last frame to `gray`.  Returns nullopt if it's
+  // lost.
+  std::optional<CharucoDetection> Follow(const cv::Mat &gray,
+                                         const CameraLens &lens,
+                                         int min_corners) const;
+  // Tracks the board like Follow(), starting from a guess that it moved by
+  // `moved` in the image, in pixels.  `region` is the part of the image to
+  // track the corners in.
+  std::optional<CharucoDetection> FollowMoved(const cv::Mat &gray,
+                                              const CameraLens &lens,
+                                              int min_corners,
+                                              const cv::Rect &region,
+                                              cv::Point2f moved) const;
+
+  const calibration::BoardSpecT board_;
+  const CornerMatcher matcher_;
+  // The last frame, and what was found in it.
+  cv::Mat before_;
+  CharucoDetection last_;
+  bool followed_ = false;
+};
+
 }  // namespace frc::vision
 
 #endif  // FRC_VISION_CALIBRATION_CHARUCO_DETECTOR_H_
