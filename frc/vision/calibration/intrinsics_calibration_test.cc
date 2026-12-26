@@ -89,7 +89,7 @@ aos::Status RunIntrinsicFromPoints(std::string calib_filename,
 
   cv::Mat zero_vec = cv::Mat::zeros(3, 1, CV_64F);
   cv::Size image_size = cv::Size(1456, 1088);
-  cv::Ptr<cv::aruco::CharucoBoard> board =
+  const calibration::BoardSpecT board =
       calibrator.GetCharucoExtractor().board();
 
   // Retrieve the camera parameters from the config
@@ -163,12 +163,8 @@ aos::Status RunIntrinsicFromPoints(std::string calib_filename,
             std::vector<cv::Point2f> corner_list;
 
             cv::Mat point_viz = cv::Mat::zeros(image_size, CV_8UC3);
-            auto chessboard_corners =
-#if CV_VERSION_MINOR >= 9
-                board->getChessboardCorners();
-#else
-                board->chessboardCorners;
-#endif
+            const std::vector<cv::Point3f> chessboard_corners =
+                ChessboardCorners(board);
             for (size_t i = 0; i < chessboard_corners.size(); i++) {
               // Transform the ith corner into its new point location
               Eigen::Vector3f point_eigen;

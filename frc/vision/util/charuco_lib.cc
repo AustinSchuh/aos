@@ -303,32 +303,24 @@ void CharucoExtractor::SetupTargetData() {
   marker_length_ = 0.146;
   square_length_ = 0.2;
 
-  // Only charuco board has a board associated with it
-  board_ = static_cast<cv::Ptr<cv::aruco::CharucoBoard>>(NULL);
-
   if (target_type_ == TargetType::kCharuco ||
       target_type_ == TargetType::kAruco) {
     const calibration::BoardSpecT spec = BoardSpecFromFlags();
-    board_ = MakeCharucoBoard(spec);
-#if CV_VERSION_MINOR >= 9
-    dictionary_ = cv::makePtr<cv::aruco::Dictionary>(board_->getDictionary());
-#else
-    dictionary_ = board_->dictionary;
-#endif
+    dictionary_ = BoardDictionary(spec);
     if (target_type_ == TargetType::kCharuco) {
+      board_ = spec;
+      cv_board_ = MakeCharucoBoard(spec);
       ABSL_LOG(INFO) << "Using a " << spec;
       if (!absl::GetFlag(FLAGS_board_template_path).empty()) {
         cv::Mat board_image;
 #if CV_VERSION_MINOR >= 9
-        board_->generateImage(
+        cv_board_->generateImage(
 #else
-        board_->draw(
+        cv_board_->draw(
 #endif
             cv::Size(600, 500), board_image, 10, 1);
         cv::imwrite(absl::GetFlag(FLAGS_board_template_path), board_image);
       }
-    } else {
-      board_ = static_cast<cv::Ptr<cv::aruco::CharucoBoard>>(NULL);
     }
   } else if (target_type_ == TargetType::kCharucoDiamond) {
     marker_length_ = 0.15;
@@ -557,8 +549,8 @@ void CharucoExtractor::ProcessImage(
         // calibration to determine a more accurate pose in real time (used
         // for extrinsics calibration)
         cv::aruco::interpolateCornersCharuco(marker_corners, marker_ids,
-                                             rgb_image, board_, charuco_corners,
-                                             charuco_ids);
+                                             rgb_image, cv_board_,
+                                             charuco_corners, charuco_ids);
 
         std::vector<cv::Point2f> charuco_corners_with_calibration;
         std::vector<int> charuco_ids_with_calibration;
@@ -574,7 +566,7 @@ void CharucoExtractor::ProcessImage(
             // This call uses a previous intrinsic calibration to get more
             // accurate marker locations, for a better pose estimate
             cv::aruco::interpolateCornersCharuco(
-                marker_corners, marker_ids, rgb_image, board_,
+                marker_corners, marker_ids, rgb_image, cv_board_,
                 charuco_corners_with_calibration, charuco_ids_with_calibration,
                 calibration_.CameraIntrinsics(),
                 calibration_.CameraDistCoeffs());
@@ -588,13 +580,8 @@ void CharucoExtractor::ProcessImage(
           }
 
           cv::Vec3d rvec, tvec;
-#if CV_VERSION_MINOR >= 9
           const std::vector<cv::Point3f> board_corners =
-              board_->getChessboardCorners();
-#else
-          const std::vector<cv::Point3f> &board_corners =
-              board_->chessboardCorners;
-#endif
+              ChessboardCorners(board_);
           std::vector<cv::Point3f> object;
           for (const int id : charuco_ids_with_calibration) {
             object.push_back(board_corners[id]);

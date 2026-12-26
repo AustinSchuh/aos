@@ -145,4 +145,61 @@ cv::Ptr<cv::aruco::CharucoBoard> MakeCharucoBoard(
 #endif
 }
 
+cv::Ptr<cv::aruco::Dictionary> PredefinedDictionary(int id) {
+#if CV_VERSION_MINOR >= 9
+  return cv::makePtr<cv::aruco::Dictionary>(
+      cv::aruco::getPredefinedDictionary(id));
+#else
+  return cv::aruco::getPredefinedDictionary(id);
+#endif
+}
+
+std::vector<cv::Point3f> ChessboardCorners(
+    const calibration::BoardSpecT &spec) {
+  std::vector<cv::Point3f> corners;
+  for (int y = 1; y < spec.squares_y; ++y) {
+    for (int x = 1; x < spec.squares_x; ++x) {
+      corners.emplace_back(x * spec.square_length, y * spec.square_length, 0);
+    }
+  }
+  return corners;
+}
+
+cv::Ptr<cv::aruco::Dictionary> BoardDictionary(
+    const calibration::BoardSpecT &spec) {
+  const Dictionary *const dictionary = FindDictionary(spec.dictionary);
+  ABSL_CHECK(dictionary != nullptr) << ": No dictionary for a " << spec;
+  return PredefinedDictionary(dictionary->id);
+}
+
+std::vector<BoardMarker> BoardMarkers(const calibration::BoardSpecT &spec) {
+  const cv::Ptr<cv::aruco::CharucoBoard> board = MakeCharucoBoard(spec);
+#if CV_VERSION_MINOR >= 9
+  const std::vector<int> ids = board->getIds();
+  const std::vector<std::vector<cv::Point3f>> corners = board->getObjPoints();
+#else
+  const std::vector<int> &ids = board->ids;
+  const std::vector<std::vector<cv::Point3f>> &corners = board->objPoints;
+#endif
+  std::vector<BoardMarker> markers;
+  for (size_t i = 0; i < ids.size(); ++i) {
+    BoardMarker marker{.id = ids[i], .corners = {}};
+    std::copy_n(corners[i].begin(), 4, marker.corners.begin());
+    markers.push_back(marker);
+  }
+  return markers;
+}
+
+cv::Mat DrawBoard(const calibration::BoardSpecT &spec, int square_px) {
+  const cv::Ptr<cv::aruco::CharucoBoard> board = MakeCharucoBoard(spec);
+  const cv::Size size = board->getChessboardSize() * square_px;
+  cv::Mat print;
+#if CV_VERSION_MINOR >= 9
+  board->generateImage(size, print, 0, 1);
+#else
+  board->draw(size, print, 0, 1);
+#endif
+  return print;
+}
+
 }  // namespace frc::vision

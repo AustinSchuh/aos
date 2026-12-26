@@ -170,8 +170,8 @@ class CharucoExtractor {
 
   // Returns the aruco dictionary in use.
   cv::Ptr<cv::aruco::Dictionary> dictionary() const { return dictionary_; }
-  // Returns the aruco board in use.
-  cv::Ptr<cv::aruco::CharucoBoard> board() const { return board_; }
+  // Returns the ChArUco board looked for; all 0 for the other targets.
+  calibration::BoardSpecT board() const { return board_; }
 
   // Returns the camera matrix for this camera.
   const cv::Mat camera_matrix() const {
@@ -201,7 +201,9 @@ class CharucoExtractor {
   aos::EventLoop *event_loop_;
 
   cv::Ptr<cv::aruco::Dictionary> dictionary_;
-  cv::Ptr<cv::aruco::CharucoBoard> board_;
+  calibration::BoardSpecT board_;
+  // The same, for OpenCV to look for its corners.
+  cv::Ptr<cv::aruco::CharucoBoard> cv_board_;
 
   // Type of targets to detect
   TargetType target_type_;

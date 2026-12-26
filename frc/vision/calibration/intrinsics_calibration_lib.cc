@@ -402,13 +402,9 @@ void IntrinsicsCalibration::DrawCornersOnImage(cv::Mat image, uint index,
                                                std::vector<cv::Mat> rvecs,
                                                cv::Mat camera_matrix,
                                                cv::Mat dist_coeffs) {
-  std::vector<cv::Point3f> board_corners = charuco_extractor_.board()->
-#if CV_VERSION_MINOR >= 9
-                                           getChessboardCorners();
-#else
-                                           chessboardCorners;
-#endif
-  double square_length = charuco_extractor_.board()->getSquareLength();
+  const std::vector<cv::Point3f> board_corners =
+      ChessboardCorners(charuco_extractor_.board());
+  double square_length = charuco_extractor_.board().square_length;
 
   {
     //  Draw my own frame axes, since opencv version has issues
@@ -546,10 +542,11 @@ aos::Status IntrinsicsCalibration::MaybeCalibrate() {
     cv::TermCriteria term_crit = cv::TermCriteria(
         cv::TermCriteria::COUNT + cv::TermCriteria::EPS, 10000, 1e-12);
     reprojection_error_ = cv::aruco::calibrateCameraCharuco(
-        all_charuco_corners_, all_charuco_ids_, charuco_extractor_.board(),
-        image_size_, camera_mat_, dist_coeffs_, rvecs_, tvecs_,
-        std_deviations_intrinsics, std_deviations_extrinsics, per_view_errors,
-        calibration_flags, term_crit);
+        all_charuco_corners_, all_charuco_ids_,
+        MakeCharucoBoard(charuco_extractor_.board()), image_size_, camera_mat_,
+        dist_coeffs_, rvecs_, tvecs_, std_deviations_intrinsics,
+        std_deviations_extrinsics, per_view_errors, calibration_flags,
+        term_crit);
 
     ABSL_CHECK_LE(reprojection_error_, 5.0)
         << ": Reproduction error is bad-- greater than 5 pixels.";
