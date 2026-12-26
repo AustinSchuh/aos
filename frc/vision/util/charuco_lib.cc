@@ -310,6 +310,7 @@ void CharucoExtractor::SetupTargetData() {
     if (target_type_ == TargetType::kCharuco) {
       board_ = spec;
       cv_board_ = MakeCharucoBoard(spec);
+      corner_matcher_ = std::make_unique<CornerMatcher>(board_);
       ABSL_LOG(INFO) << "Using a " << spec;
       if (!absl::GetFlag(FLAGS_board_template_path).empty()) {
         cv::Mat board_image;
@@ -551,28 +552,21 @@ void CharucoExtractor::ProcessImage(
         cv::aruco::interpolateCornersCharuco(marker_corners, marker_ids,
                                              rgb_image, cv_board_,
                                              charuco_corners, charuco_ids);
-
-        std::vector<cv::Point2f> charuco_corners_with_calibration;
-        std::vector<int> charuco_ids_with_calibration;
-        const CameraLens &lens = calibration_.Lens();
-        switch (lens.distortion_model) {
-          case calibration::DistortionModel::KANNALA_BRANDT:
-            // OpenCV finds corners with a calibration only in its own models:
-            // use those it found without one.
-            charuco_corners_with_calibration = charuco_corners;
-            charuco_ids_with_calibration = charuco_ids;
-            break;
-          case calibration::DistortionModel::OPENCV:
-          case calibration::DistortionModel::OPENCV_RATIONAL:
-            // This call uses a previous intrinsic calibration to get more
-            // accurate marker locations, for a better pose estimate
-            cv::aruco::interpolateCornersCharuco(
-                marker_corners, marker_ids, rgb_image, cv_board_,
-                charuco_corners_with_calibration, charuco_ids_with_calibration,
-                calibration_.CameraIntrinsics(),
-                calibration_.CameraDistCoeffs());
-            break;
+        // Refine the corners by matching the pattern around each one to the
+        // image.  This also finds corners which were missed.
+        cv::Mat gray;
+        if (rgb_image.channels() == 1) {
+          gray = rgb_image;
+        } else {
+          cv::cvtColor(rgb_image, gray, cv::COLOR_BGR2GRAY);
         }
+        if (!charuco_ids.empty()) {
+          const CharucoCapture found =
+              corner_matcher_->FindAll(gray, {charuco_ids, charuco_corners});
+          charuco_ids = found.ids;
+          charuco_corners = found.corners;
+        }
+        const CameraLens &lens = calibration_.Lens();
 
         if (charuco_ids.size() >= absl::GetFlag(FLAGS_min_charucos)) {
           if (absl::GetFlag(FLAGS_draw_axes)) {
@@ -584,11 +578,10 @@ void CharucoExtractor::ProcessImage(
           const std::vector<cv::Point3f> board_corners =
               ChessboardCorners(board_);
           std::vector<cv::Point3f> object;
-          for (const int id : charuco_ids_with_calibration) {
+          for (const int id : charuco_ids) {
             object.push_back(board_corners[id]);
           }
-          valid = lens.SolvePnP(object, charuco_corners_with_calibration, rvec,
-                                tvec);
+          valid = lens.SolvePnP(object, charuco_corners, rvec, tvec);
 
           // if charuco pose is valid, return pose, with ids and corners
           if (valid) {
@@ -624,6 +617,15 @@ void CharucoExtractor::ProcessImage(
       // estimate pose for arucos doesn't return valid, so marking true
       valid = true;
       std::vector<cv::Vec3d> rvecs, tvecs;
+      // OpenCV's detectMarkers has (0, 0) at the middle of the first pixel.  A
+      // calibration has it at that pixel's upper left corner, so shift these by
+      // half a pixel.  See calibration.fbs.
+      //
+      // OpenCV 4.6's ChArUco corners and diamonds are already measured from the
+      // pixel's corner, so they don't need this.
+      for (std::vector<cv::Point2f> &corners : marker_corners) {
+        for (cv::Point2f &corner : corners) corner += cv::Point2f(0.5f, 0.5f);
+      }
       SolveSquares(calibration_.Lens(), marker_corners, square_length_, &rvecs,
                    &tvecs);
       DrawTargetPoses(rgb_image, rvecs, tvecs);

@@ -1,4 +1,5 @@
 #include <filesystem>
+#include <map>
 #include <numbers>
 #include <random>
 
@@ -395,6 +396,122 @@ TEST(IntrinsicCalculationTest, ImagePlayback) {
   EXPECT_EQ(calibrator.GetDistortionCoefficients().total(), 4u);
   EXPECT_LT(calibrator.GetReprojectionError(), 0.5);
   EXPECT_GT(calibrator.NumCaptures(), 50);
+}
+
+// Compares the lens models on 99 real captures from a wide lens, about 97
+// degrees.  Each model is solved from half of the captures and measured against
+// the other half, because a solve's own error can't show that it fits the
+// noise.  This logs a line for each solve.
+//
+// OpenCV's 5 coefficients can't describe this lens.  The rational model and
+// Kannala-Brandt both can, and are within a hundredth or two of a pixel of each
+// other.  But the rational model's 8 coefficients trade off against each other,
+// and it can fold outside of the captures, which calibration_validator rejects.
+// Kannala-Brandt only has 4 coefficients, and they stay small.
+TEST(IntrinsicCalculationTest, CompareModels) {
+  // The images show the large board, with its coarse pattern.
+  absl::SetFlag(&FLAGS_coarse_pattern, true);
+  absl::SetFlag(&FLAGS_large_board, true);
+  absl::SetFlag(&FLAGS_dict5x5_9x14_board, false);
+  absl::SetFlag(&FLAGS_override_hostname, "orin-971-1");
+  absl::SetFlag(&FLAGS_use_rational_model, true);
+  aos::FlatbufferDetachedBuffer<aos::Configuration> config =
+      aos::configuration::ReadConfig(
+          ArtifactPath("frc/vision/calibration/intrinsics_test_config.bfbs"));
+  aos::ShmEventLoop event_loop(&config.message());
+  std::unique_ptr<aos::ExitHandle> exit_handle = event_loop.MakeExitHandle();
+  IntrinsicsCalibration calibrator(
+      &event_loop, "orin-971-1", "/orin1/camera0", "24-00",
+      ArtifactPath("frc/vision/test_calib_files/"
+                   "calibration_orin-971-1_cam-24-00_8parameter.json"),
+      false, "/tmp", exit_handle.get());
+  absl::SetFlag(&FLAGS_visualize, false);
+  using bazel::tools::cpp::runfiles::Runfiles;
+  std::string error;
+  std::unique_ptr<Runfiles> runfiles(
+      Runfiles::CreateForTest(BAZEL_CURRENT_REPOSITORY, &error));
+  std::filesystem::path path(
+      runfiles->Rlocation("intrinsic_calibration_test_images/img_000001.png"));
+  absl::SetFlag(&FLAGS_image_load_path, path.parent_path().string());
+  calibrator.LoadImagesFromPath(path.parent_path());
+  const std::vector<CharucoCapture> captures = calibrator.Captures();
+  std::vector<CharucoCapture> train, test;
+  for (size_t i = 0; i < captures.size(); ++i) {
+    (i % 2 == 0 ? train : test).push_back(captures[i]);
+  }
+  const cv::Mat guess = calibrator.GetCharucoExtractor().camera_matrix();
+  struct Variant {
+    std::string name;
+    SolveOptions options;
+  };
+  std::map<std::string, double> held_out;
+  for (const Variant &variant : std::vector<Variant>{
+           {"5-term", {.model = calibration::DistortionModel::OPENCV}},
+           {"rational",
+            {.model = calibration::DistortionModel::OPENCV_RATIONAL}},
+           {"kannala-brandt",
+            {.model = calibration::DistortionModel::KANNALA_BRANDT}},
+       }) {
+    // Solve from half of the captures, and then from all of them.  Then solve
+    // from half again, starting without any distortion, like a camera that has
+    // never been calibrated would.
+    for (const auto [all, from_zero] :
+         {std::pair{false, false}, std::pair{true, false},
+          std::pair{false, true}}) {
+      aos::Result<IntrinsicsSolution> solution = SolveIntrinsics(
+          calibrator.GetCharucoExtractor().board(), all ? captures : train,
+          calibrator.ImageSize(),
+          CameraLens{.camera_matrix = guess,
+                     .dist_coeffs =
+                         from_zero
+                             ? cv::Mat::zeros(1, 8, CV_64F)
+                             : calibrator.GetCharucoExtractor().dist_coeffs(),
+                     .distortion_model = calibration::DistortionModel::OPENCV},
+          variant.options);
+      if (!solution.has_value()) {
+        ABSL_LOG(INFO) << "MODEL " << variant.name
+                       << (all ? " (all)" : " (half)")
+                       << (from_zero ? " from no distortion" : "") << ": "
+                       << solution.error();
+        continue;
+      }
+      aos::FlatbufferDetachedBuffer<calibration::CameraCalibration> built =
+          IntrinsicsCalibration::BuildCalibration(
+              solution->lens.camera_matrix, solution->lens.dist_coeffs,
+              aos::realtime_clock::epoch(), "orin1", "/orin1/camera0", "24-00",
+              971, solution->reprojection_error, std::nullopt,
+              solution->lens.distortion_model);
+      const aos::Status status =
+          ValidateCalibration(built.message(), calibrator.ImageSize().width,
+                              calibrator.ImageSize().height);
+      const std::string valid = status.has_value() ? "valid" : "INVALID";
+      std::stringstream line;
+      line << "MODEL " << variant.name << (all ? " (all)" : " (half)")
+           << (from_zero ? " from no distortion" : "") << ": fit "
+           << solution->reprojection_error;
+      if (!all) {
+        const aos::Result<double> error = ReprojectionError(
+            calibrator.GetCharucoExtractor().board(), test, *solution);
+        ASSERT_TRUE(error.has_value()) << error.error();
+        line << ", held out " << *error;
+        if (!from_zero) {
+          held_out[variant.name] = *error;
+        }
+      }
+      line << ", " << valid << ", K "
+           << solution->lens.camera_matrix.at<double>(0, 0) << " "
+           << solution->lens.camera_matrix.at<double>(1, 1) << " "
+           << solution->lens.camera_matrix.at<double>(0, 2) << " "
+           << solution->lens.camera_matrix.at<double>(1, 2) << ", d "
+           << solution->lens.dist_coeffs.reshape(1, 1).colRange(
+                  0, std::min<int>(8, solution->lens.dist_coeffs.total()));
+      ABSL_LOG(INFO) << line.str();
+    }
+  }
+  EXPECT_GT(held_out["5-term"], 1.0);
+  // These were 0.187 and 0.201 when this was written.
+  EXPECT_LT(held_out["rational"], 0.22);
+  EXPECT_LT(held_out["kannala-brandt"], 0.22);
 }
 
 }  // namespace frc::vision

@@ -2,6 +2,7 @@
 #define FRC_VISION_UTIL_CHARUCO_LIB_H_
 
 #include <functional>
+#include <memory>
 #include <string_view>
 
 #include "Eigen/Dense"
@@ -19,6 +20,7 @@
 #include "aos/network/message_bridge_server_generated.h"
 #include "frc/vision/calibration_generated.h"
 #include "frc/vision/util/charuco_board.h"
+#include "frc/vision/util/corner_matching.h"
 #include "frc/vision/util/vision_util_lib.h"
 #include "frc/vision/vision_generated.h"
 
@@ -139,7 +141,8 @@ class CharucoExtractor {
   //                                  captured.
   //   std::vector<Vec4i> -> target ids (aruco/april in first slot of Vec4i)
   // NOTE: We use Vec4i since that stores the ids for the charuco diamond target
-  //   std::vector<std::vector<cv::Point2f>> -> charuco_corners
+  //   std::vector<std::vector<cv::Point2f>> -> charuco_corners, in pixels from
+  //       the upper left corner of the first pixel.  See calibration.fbs.
   //   bool -> true if rvec/tvec is valid.
   //   std::vector<Eigen::Vector3d> -> rvec
   //   std::vector<Eigen::Vector3d> -> tvec
@@ -204,6 +207,8 @@ class CharucoExtractor {
   calibration::BoardSpecT board_;
   // The same, for OpenCV to look for its corners.
   cv::Ptr<cv::aruco::CharucoBoard> cv_board_;
+  // Locates the corners of board_.  Null unless target_type_ is kCharuco.
+  std::unique_ptr<CornerMatcher> corner_matcher_;
 
   // Type of targets to detect
   TargetType target_type_;

@@ -88,6 +88,7 @@ cc_library(
     visibility = ["//visibility:public"],
     deps = [
         ":charuco_board",
+        ":corner_matching",
         ":vision_util_lib",
         "//aos:flatbuffers",
         "//aos/events:event_loop",
@@ -103,6 +104,20 @@ cc_library(
         "@com_google_absl//absl/strings:str_format",
         "@com_google_absl//absl/types:span",
         "@eigen",
+    ],
+)
+
+cc_test(
+    name = "charuco_lib_test",
+    srcs = ["charuco_lib_test.cc"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":charuco_board",
+        ":charuco_lib",
+        "//aos:json_to_flatbuffer",
+        "//aos/testing:googletest",
+        "//frc/vision:calibration_fbs",
+        "//third_party:opencv",
     ],
 )
 
