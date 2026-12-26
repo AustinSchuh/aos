@@ -57,8 +57,10 @@ cc_library(
     deps = [
         ":charuco_board",
         ":print_fit",
+        ":vision_util_lib",
         "//frc/vision:calibration_fbs",
         "//third_party:opencv",
+        "@com_google_absl//absl/log:absl_check",
         "@eigen",
     ],
 )
@@ -70,6 +72,7 @@ cc_test(
     deps = [
         ":charuco_board",
         ":corner_matching",
+        ":vision_util_lib",
         "//aos/testing:googletest",
         "//third_party:opencv",
         "//third_party/apriltag",

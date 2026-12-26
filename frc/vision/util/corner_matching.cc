@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "Eigen/Dense"
+#include "absl/log/absl_check.h"
 #include "opencv2/imgproc.hpp"
 
 #include "frc/vision/util/charuco_board.h"
@@ -43,9 +44,26 @@ constexpr double kFarSquares = 0.08;
 constexpr double kFarPx = 1.0;
 // The fit has converged when a step is shorter than this, in pixels.
 constexpr double kClose = 0.01;
+// The same, for when the lens is known.  The patch can be bigger then, because
+// it's warped by the lens's distortion too.  Bigger than this fits the image
+// better, but it doesn't make the lenses from two sessions agree any better.
+constexpr double kLensMostPx = 40.0;
+constexpr double kLensLeastAlike = 0.8;
+constexpr double kLensFarPx = 1.5;
+constexpr double kLensClose = 1e-3;
 
-// Says which point on the board each pixel around a corner sees, by a
-// homography.
+// HomographyMap and LensMap both say which point on the board each pixel around
+// a corner sees.  CornerMatcher::Locate can use either one.
+//
+// We need both because the lens is solved from the corners, so we have to find
+// the corners before we know the lens.  FindAll does that with HomographyMap,
+// which ignores the lens's distortion.  So its patch has to be small.  Once the
+// lens is known, Refine uses LensMap, which includes the distortion.
+//
+// Their methods take the same arguments, so that Locate can call either one.
+// But HomographyMap only uses `d`, and LensMap::Slope only uses `pixel`.
+
+// Maps pixels to the board by a homography.
 class HomographyMap {
  public:
   // `to_squares` maps offsets from the corner, in pixels, to squares.  It has
@@ -54,17 +72,24 @@ class HomographyMap {
       : linear_(to_squares.topLeftCorner<2, 2>() / to_squares(2, 2)),
         perspective_(to_squares.bottomLeftCorner<1, 2>() / to_squares(2, 2)) {}
 
-  // Returns the point that the pixel at `d` from the corner sees, in squares
-  // from the corner.
-  Eigen::Vector2d Squares(const Eigen::Vector2d &d) const {
+  // Returns which point on the board is seen at `pixel`.  `d` is the vector
+  // from the corner to the middle of the pixel, in pixels.
+  //
+  // The result is measured on the board, from the corner.  x is to the right,
+  // y is down, and 1 is the width of a square.  So the corner is at (0, 0), and
+  // the next corner to its right is at (1, 0).
+  Eigen::Vector2d PointOnBoard(cv::Point /*pixel*/,
+                               const Eigen::Vector2d &d) const {
     return linear_ * d / (perspective_.dot(d) + 1);
   }
 
-  // Returns the derivative of Squares.  Its columns are how much the point
-  // moves from one pixel to the next, in x and in y.
-  Eigen::Matrix2d Slope(const Eigen::Vector2d &d) const {
+  // Returns the derivative of PointOnBoard.  The first column is how much the
+  // result changes from a pixel to the one on its right.  The second is how
+  // much it changes to the one below.
+  Eigen::Matrix2d Slope(cv::Point pixel, const Eigen::Vector2d &d) const {
     // This is the quotient rule.
-    return (linear_ - Squares(d) * perspective_) / (perspective_.dot(d) + 1);
+    return (linear_ - PointOnBoard(pixel, d) * perspective_) /
+           (perspective_.dot(d) + 1);
   }
 
  private:
@@ -76,6 +101,68 @@ class HomographyMap {
 Eigen::Matrix3d ToEigen(const cv::Matx33d &m) {
   return Eigen::Map<const Eigen::Matrix<double, 3, 3, Eigen::RowMajor>>(m.val);
 }
+
+// The same as HomographyMap, but through a lens.
+class LensMap {
+ public:
+  // `to_squares` maps undistorted pixels to the board, in squares.  `corner` is
+  // about where the corner is in the image.
+  LensMap(const UndistortedPixels &pixels, const Eigen::Matrix3d &to_squares,
+          cv::Point2f corner)
+      : pixels_(pixels), to_squares_(to_squares), start_(corner.x, corner.y) {
+    const cv::Point2f undistorted = pixels.lens().Undistort({corner})[0];
+    const Eigen::Vector2d u(undistorted.x, undistorted.y);
+    start_squares_ = Board(u);
+    start_slope_ = BoardSlope(u) * pixels.Slope(cv::Point(corner.x, corner.y));
+  }
+
+  // Returns the slope at the corner.
+  const Eigen::Matrix2d &start_slope() const { return start_slope_; }
+
+  // The same as HomographyMap::PointOnBoard.
+  Eigen::Vector2d PointOnBoard(cv::Point pixel,
+                               const Eigen::Vector2d &d) const {
+    // Find what is seen at the pixel, and what is seen at the corner.  The
+    // result is the difference.
+    //
+    // Each step of the fit moves the corner, so get where it is now from `d`.
+    // It's never more than a pixel or two from where it started, so use the
+    // slope to estimate how far that moved it on the board.
+    const Eigen::Vector2d corner =
+        Eigen::Vector2d(pixel.x + 0.5, pixel.y + 0.5) - d;
+    return Board(pixels_.At(pixel)) - start_squares_ -
+           start_slope_ * (corner - start_);
+  }
+
+  // The same as HomographyMap::Slope.
+  Eigen::Matrix2d Slope(cv::Point pixel, const Eigen::Vector2d & /*d*/) const {
+    // This is the chain rule: the pixel's undistorted place changes from one
+    // pixel to the next, and the point on the board changes with that.
+    return BoardSlope(pixels_.At(pixel)) * pixels_.Slope(pixel);
+  }
+
+ private:
+  // Returns the point on the board that is seen at `undistorted`, in squares.
+  Eigen::Vector2d Board(const Eigen::Vector2d &undistorted) const {
+    return (to_squares_ * undistorted.homogeneous()).hnormalized();
+  }
+  // Returns the derivative of Board.
+  Eigen::Matrix2d BoardSlope(const Eigen::Vector2d &undistorted) const {
+    const Eigen::Vector3d p = to_squares_ * undistorted.homogeneous();
+    // This is the quotient rule.
+    return (to_squares_.topLeftCorner<2, 2>() -
+            p.hnormalized() * to_squares_.bottomLeftCorner<1, 2>()) /
+           p.z();
+  }
+
+  const UndistortedPixels &pixels_;
+  const Eigen::Matrix3d to_squares_;
+  // Where the corner was at the start of the fit, in the image and on the
+  // board, and the slope there.
+  const Eigen::Vector2d start_;
+  Eigen::Vector2d start_squares_;
+  Eigen::Matrix2d start_slope_;
+};
 
 }  // namespace
 
@@ -152,6 +239,40 @@ std::optional<cv::Matx33d> FitLocalHomography(const CornersByPlace &corners,
   return FitHomography(from, to);
 }
 
+UndistortedPixels::UndistortedPixels(const CameraLens &lens,
+                                     cv::Size image_size)
+    : lens_(lens), undistorted_(image_size) {
+  // Undoing the distortion takes a few steps of Newton's method for each pixel,
+  // which is slow.  Locating corners reads the same pixels again and again: in
+  // each step of a fit, for corners next to each other, and in every image.  So
+  // do it once here, for every pixel in the image, and look it up after that.
+  std::vector<cv::Point2f> row(image_size.width);
+  for (int y = 0; y < image_size.height; ++y) {
+    for (int x = 0; x < image_size.width; ++x) {
+      row[x] = cv::Point2f(x + 0.5f, y + 0.5f);
+    }
+    const std::vector<cv::Point2f> undistorted = lens.Undistort(row);
+    for (int x = 0; x < image_size.width; ++x) {
+      undistorted_(y, x) = cv::Vec2f(undistorted[x].x, undistorted[x].y);
+    }
+  }
+}
+
+Eigen::Vector2d UndistortedPixels::At(cv::Point pixel) const {
+  const cv::Vec2f &at = undistorted_(pixel);
+  return {at[0], at[1]};
+}
+
+Eigen::Matrix2d UndistortedPixels::Slope(cv::Point pixel) const {
+  // Use half the difference between the pixels on both sides.  At the edges of
+  // the image, use the slope one pixel in.
+  const int x = std::clamp(pixel.x, 1, undistorted_.cols - 2);
+  const int y = std::clamp(pixel.y, 1, undistorted_.rows - 2);
+  Eigen::Matrix2d slope;
+  slope << At({x + 1, y}) - At({x - 1, y}), At({x, y + 1}) - At({x, y - 1});
+  return slope / 2;
+}
+
 CornerMatcher::CornerMatcher(const calibration::BoardSpecT &board)
     : nx_(board.squares_x - 1),
       ny_(board.squares_y - 1),
@@ -202,10 +323,11 @@ std::optional<CornerMatcher::Match> CornerMatcher::Locate(
   const double corner_x = (id % nx_ + 1) * kPrintPx - 0.5;
   const double corner_y = (id / nx_ + 1) * kPrintPx - 0.5;
 
-  // Returns what the image should look like (dx, dy) pixels from the corner.
-  const auto sample = [&](double dx, double dy) -> std::optional<PrintSample> {
-    const Eigen::Vector2d d(dx, dy);
-    const Eigen::Vector2d squares = map.Squares(d);
+  // Returns what `pixel` should look like, `d` from the corner.
+  const auto sample =
+      [&](cv::Point pixel,
+          const Eigen::Vector2d &d) -> std::optional<PrintSample> {
+    const Eigen::Vector2d squares = map.PointOnBoard(pixel, d);
     // The distance to the edge of the patch, in image pixels.
     const double inside = std::min((reach - std::abs(squares.x())) * across_px,
                                    (reach - std::abs(squares.y())) * down_px);
@@ -225,10 +347,10 @@ std::optional<CornerMatcher::Match> CornerMatcher::Locate(
                             fy * ((1 - fx) * bottom[0] + fx * bottom[1]);
     // there[1] and there[2] are the drawing's gradients, per pixel of the
     // drawing.  The chain rule turns them into gradients per pixel of the
-    // image: multiply by how much the place on the board changes with dx and
-    // dy.
+    // image: multiply by how much the place on the board changes from one to
+    // the next.
     const Eigen::RowVector2d slope =
-        Eigen::RowVector2d(there[1], there[2]) * kPrintPx * map.Slope(d);
+        Eigen::RowVector2d(there[1], there[2]) * kPrintPx * map.Slope(pixel, d);
     return PrintSample{.white = there[0],
                        .slope_x = slope.x(),
                        .slope_y = slope.y(),
@@ -260,6 +382,26 @@ std::optional<CornerMatcher::Match> CornerMatcher::Find(
                  .far_px = kFarPx,
                  .least_likeness = kLeastAlike,
                  .close = kClose});
+}
+
+std::optional<CornerMatcher::Match> CornerMatcher::Find(
+    const cv::Mat &gray, int id, cv::Point2f at,
+    const cv::Matx33d &squares_to_undistorted,
+    const UndistortedPixels &pixels) const {
+  ABSL_CHECK(gray.size() == pixels.image_size());
+  const Eigen::Matrix3d H = ToEigen(squares_to_undistorted);
+  if (std::abs(H(2, 2)) < 1e-9 || std::abs(H.determinant()) < 1e-12) {
+    return std::nullopt;
+  }
+  const LensMap map(pixels, H.inverse(), at);
+  // The slope is how many squares a pixel is.  Its inverse is how many pixels a
+  // square is, so its columns are the square's sides.
+  return Locate(gray, id, at, map.start_slope().inverse(), map,
+                {.most_px = kLensMostPx,
+                 .far_squares = 0,
+                 .far_px = kLensFarPx,
+                 .least_likeness = kLensLeastAlike,
+                 .close = kLensClose});
 }
 
 CharucoCapture CornerMatcher::FindAll(const cv::Mat &gray,
@@ -340,6 +482,51 @@ CharucoCapture CornerMatcher::FindAll(const cv::Mat &gray,
   for (const auto &[id, p] : in_order) {
     result.ids.push_back(id);
     result.corners.push_back(p);
+  }
+  return result;
+}
+
+CharucoCapture CornerMatcher::Refine(const cv::Mat &gray,
+                                     const CharucoCapture &capture,
+                                     const UndistortedPixels &pixels) const {
+  // Find compares the pixels around a corner to a drawing of the board.  So for
+  // each pixel, it has to know which point on the board is seen there.  It gets
+  // that in two steps:
+  //
+  //   pixel in the image -> pixel without distortion -> point on the board
+  //
+  // The first step only depends on the lens, and `pixels` does it.  The second
+  // depends on where the board is in this image, and a homography does it.  We
+  // fit that here, to the corners that we already have.
+
+  // Undistort the corners, and index them by their column and row on the board.
+  const std::vector<cv::Point2f> undistorted =
+      pixels.lens().Undistort(capture.corners);
+  CornersByPlace known;
+  for (size_t k = 0; k < capture.ids.size(); ++k) {
+    known[{capture.ids[k] % nx_, capture.ids[k] / nx_}] = undistorted[k];
+  }
+  CharucoCapture result;
+  for (size_t k = 0; k < capture.ids.size(); ++k) {
+    const int id = capture.ids[k];
+    // Fit the homography to the undistorted corners near this one.  This only
+    // uses the 5x5 corners centered on it, because the real board bends a
+    // little.  A piece that small is close to flat, so a homography fits it.
+    // Each corner gets its own, which has the tilt of its piece of the board.
+    //
+    // The corners are a little off, which is why we're locating them again.
+    // That hardly matters here.  Find only uses the homography for the board's
+    // size, rotation and tilt, and not for where the corner is.
+    const std::optional<cv::Matx33d> by = FitLocalHomography(
+        known, {id % nx_, id / nx_}, /*exclude_place=*/false);
+    if (!by.has_value()) continue;
+    // Locate the corner in the image, starting from where it was.  Drop it if
+    // it can't be found.
+    const std::optional<Match> match =
+        Find(gray, id, capture.corners[k], *by, pixels);
+    if (!match.has_value()) continue;
+    result.ids.push_back(id);
+    result.corners.push_back(match->corner);
   }
   return result;
 }

@@ -1,12 +1,17 @@
 #include "frc/vision/util/corner_matching.h"
 
+#include <algorithm>
+#include <cmath>
+#include <numeric>
 #include <optional>
 #include <vector>
 
 #include "gtest/gtest.h"
+#include "opencv2/calib3d.hpp"
 #include "opencv2/imgproc.hpp"
 
 #include "frc/vision/util/charuco_board.h"
+#include "frc/vision/util/vision_util_lib.h"
 
 extern "C" {
 #include "third_party/apriltag/apriltag.h"
@@ -215,6 +220,239 @@ TEST(CornerMatchingTest, MeasuresFromWhereAprilTagDoes) {
   image_u8_destroy(cells);
   apriltag_detector_destroy(detector);
   tag36h11_destroy(family);
+}
+
+const cv::Size kWideSize(1920, 1200);
+
+// A wide lens.  With `off` = 1, it's wrong by about as much as a solve from a
+// few captures is.
+CameraLens WideLens(double off = 0) {
+  return CameraLens{
+      .camera_matrix = (cv::Mat_<double>(3, 3) << 1110 + 2 * off, 0, 966 + off,
+                        0, 1110 + 2 * off, 570, 0, 0, 1),
+      .dist_coeffs = (cv::Mat_<double>(4, 1) << -0.1223 + 0.002 * off, 0.0371,
+                      -0.0203, 0.0043),
+      .distortion_model = calibration::DistortionModel::KANNALA_BRANDT};
+}
+
+// Returns an image of the board at (rvec, tvec), as a camera with WideLens()
+// would see it.  It's rendered at 4 times the size and averaged down, and then
+// blur and noise are added.
+cv::Mat ShowThroughWideLens(const calibration::BoardSpecT &board,
+                            const cv::Vec3d &rvec, const cv::Vec3d &tvec) {
+  // For each pixel, undistort it to get its ray, find where the ray hits the
+  // board, and look that place up in a drawing of the board.
+  constexpr int kFine = 56, kOver = 4;
+  const cv::Mat print = DrawBoard(board, kFine);
+  const CameraLens lens = WideLens();
+  const cv::Rect around =
+      cv::boundingRect(lens.Project(ChessboardCorners(board), rvec, tvec));
+  const cv::Rect region = cv::Rect(around.x - 60, around.y - 60,
+                                   around.width + 120, around.height + 120) &
+                          cv::Rect(cv::Point(0, 0), kWideSize);
+  cv::Matx33d R;
+  cv::Rodrigues(rvec, R);
+  const cv::Vec3d origin = R.t() * tvec;
+  cv::Mat map(region.size() * kOver, CV_32FC2);
+  for (int y = 0; y < map.rows; ++y) {
+    std::vector<cv::Point2f> pixels;
+    for (int x = 0; x < map.cols; ++x) {
+      pixels.emplace_back(region.x + (x + 0.5f) / kOver,
+                          region.y + (y + 0.5f) / kOver);
+    }
+    const std::vector<cv::Point2f> rays = lens.Undistort(pixels);
+    for (int x = 0; x < map.cols; ++x) {
+      const cv::Vec3d ray = R.t() * cv::Vec3d((rays[x].x - 966) / 1110,
+                                              (rays[x].y - 570) / 1110, 1);
+      const double along = origin[2] / ray[2];
+      const double scale = kFine / board.square_length;
+      map.at<cv::Vec2f>(y, x) = {
+          static_cast<float>((along * ray[0] - origin[0]) * scale - 0.5),
+          static_cast<float>((along * ray[1] - origin[1]) * scale - 0.5)};
+    }
+  }
+  cv::Mat big, small, image(kWideSize, CV_32F, cv::Scalar(200));
+  cv::remap(print, big, map, cv::noArray(), cv::INTER_LINEAR,
+            cv::BORDER_CONSTANT, cv::Scalar(255));
+  cv::resize(big, small, region.size(), 0, 0, cv::INTER_AREA);
+  small.convertTo(image(region), CV_32F, 160.0 / 255, 40);
+  cv::GaussianBlur(image, image, cv::Size(0, 0), 0.75);
+  cv::Mat noise(kWideSize, CV_32F);
+  cv::randn(noise, 0, 2.5);
+  image += noise;
+  image.convertTo(image, CV_8U);
+  return image;
+}
+
+CameraLens MakeLens(calibration::DistortionModel model, double f, double cx,
+                    double cy, const std::vector<double> &dist_coeffs) {
+  return CameraLens{
+      .camera_matrix = (cv::Mat_<double>(3, 3) << f, 0, cx, 0, f, cy, 0, 0, 1),
+      .dist_coeffs = cv::Mat(dist_coeffs, /*copyData=*/true),
+      .distortion_model = model};
+}
+
+// Checks the map of undistorted pixels at every pixel of an image.
+//
+// Distorting a pixel's place in the map should give the pixel back.  This uses
+// OpenCV's distortion, which is a formula.  Undoing the distortion takes
+// iteration, so the map can be wrong where this isn't.
+void CheckEveryPixel(const CameraLens &lens, cv::Size size) {
+  SCOPED_TRACE(::testing::Message() << lens.dist_coeffs.t());
+  const UndistortedPixels pixels(lens, size);
+  ASSERT_EQ(pixels.image_size(), size);
+  const cv::Matx33d K(lens.camera_matrix);
+  // The biggest errors, in pixels of the image.  Slope isn't as accurate at the
+  // edges, where it uses the slope one pixel in.
+  double worst = 0, worst_slope = 0, worst_edge_slope = 0;
+  // Pixels where an error isn't a number, which std::max would miss.
+  int not_numbers = 0;
+  for (int y = 0; y < size.height; ++y) {
+    // For each pixel, distort its place in the map, and then the places one
+    // step along the slope from there: right, left, down and up.
+    std::vector<cv::Point3f> rays;
+    for (int x = 0; x < size.width; ++x) {
+      const Eigen::Vector2d at = pixels.At({x, y});
+      const Eigen::Matrix2d slope = pixels.Slope({x, y});
+      for (const Eigen::Vector2d &p : {at, Eigen::Vector2d(at + slope.col(0)),
+                                       Eigen::Vector2d(at - slope.col(0)),
+                                       Eigen::Vector2d(at + slope.col(1)),
+                                       Eigen::Vector2d(at - slope.col(1))}) {
+        rays.emplace_back((p.x() - K(0, 2)) / K(0, 0),
+                          (p.y() - K(1, 2)) / K(1, 1), 1);
+      }
+    }
+    const std::vector<cv::Point2f> there =
+        lens.Project(rays, cv::Vec3d(0, 0, 0), cv::Vec3d(0, 0, 0));
+    for (int x = 0; x < size.width; ++x) {
+      const cv::Point2f *p = &there[5 * x];
+      const double off = cv::norm(p[0] - cv::Point2f(x + 0.5f, y + 0.5f));
+      // Each step along the slope should move by one pixel.
+      const double slope_off =
+          std::max(cv::norm((p[1] - p[2]) / 2 - cv::Point2f(1, 0)),
+                   cv::norm((p[3] - p[4]) / 2 - cv::Point2f(0, 1)));
+      if (!std::isfinite(off + slope_off)) ++not_numbers;
+      worst = std::max(worst, off);
+      const bool edge =
+          x == 0 || y == 0 || x + 1 == size.width || y + 1 == size.height;
+      double &worst_here = edge ? worst_edge_slope : worst_slope;
+      worst_here = std::max(worst_here, slope_off);
+    }
+  }
+  EXPECT_EQ(not_numbers, 0);
+  EXPECT_LT(worst, 1e-3);
+  EXPECT_LT(worst_slope, 1e-3);
+  EXPECT_LT(worst_edge_slope, 0.02);
+}
+
+TEST(UndistortedPixelsTest, EveryPixelIsRight) {
+  CheckEveryPixel(WideLens(), kWideSize);
+  // This one is from a real camera.
+  CheckEveryPixel(MakeLens(calibration::DistortionModel::OPENCV_RATIONAL,
+                           1975.3914, 845.55774, 714.27136,
+                           {4.9640107, 28.203037, 0.0017149766, 0.0028228099,
+                            -7.03876, 4.8832226, 27.268967, -6.7799025}),
+                  cv::Size(1600, 1304));
+}
+
+// FindAll ignores the lens's distortion, so it puts the corners near the edges
+// of the image a little too close to the middle.  Refine doesn't, even if the
+// lens is only roughly known, and its corners are more accurate.
+TEST(CornerMatchingTest, RefineTakesOutTheLensesPull) {
+  const calibration::BoardSpecT board = DefaultBoard();
+  const std::vector<cv::Point3f> all = ChessboardCorners(board);
+  const CornerMatcher matcher(board);
+  const UndistortedPixels pixels(WideLens(1), kWideSize);
+  cv::setRNGSeed(3);
+  // outward / count is how much farther the corners are from the middle of the
+  // image than they should be, on average.  rms() is how far off they are.
+  // Both are in pixels.
+  struct Score {
+    double outward = 0, squares = 0;
+    int count = 0;
+    double rms() const { return std::sqrt(squares / count); }
+  } before, after;
+  for (const auto &[rvec, middle] :
+       {std::pair(cv::Vec3d(0.4, -0.4, 0.1), cv::Vec3d(-0.95, -0.45, 1.0)),
+        std::pair(cv::Vec3d(-0.4, 0.3, -0.2), cv::Vec3d(0.9, 0.45, 1.05)),
+        std::pair(cv::Vec3d(0.2, 0.5, 0.3), cv::Vec3d(0.85, -0.4, 0.95)),
+        std::pair(cv::Vec3d(-0.3, -0.5, 0.0), cv::Vec3d(-0.9, 0.4, 1.1))}) {
+    cv::Matx33d R;
+    cv::Rodrigues(rvec, R);
+    const cv::Vec3d tvec = middle - R * cv::Vec3d(0.28, 0.18, 0);
+    const cv::Mat image = ShowThroughWideLens(board, rvec, tvec);
+    const std::vector<cv::Point2f> truth = WideLens().Project(all, rvec, tvec);
+    CharucoCapture start{.ids = std::vector<int>(all.size()), .corners = truth};
+    std::iota(start.ids.begin(), start.ids.end(), 0);
+    const CharucoCapture found = matcher.FindAll(image, start);
+    ASSERT_GT(found.ids.size(), 70u);
+    const CharucoCapture refined = matcher.Refine(image, found, pixels);
+    ASSERT_EQ(refined.ids, found.ids);
+    for (size_t i = 0; i < found.ids.size(); ++i) {
+      const cv::Point2d there = truth[found.ids[i]];
+      cv::Point2d out = there - cv::Point2d(966, 570);
+      out *= 1 / cv::norm(out);
+      for (const auto &[at, score] : {std::pair(found.corners[i], &before),
+                                      std::pair(refined.corners[i], &after)}) {
+        const cv::Point2d off = cv::Point2d(at) - there;
+        score->outward += off.dot(out);
+        score->squares += off.dot(off);
+        ++score->count;
+      }
+    }
+  }
+  EXPECT_LT(before.outward / before.count, -0.012);
+  EXPECT_LT(std::abs(after.outward / after.count), 0.003);
+  EXPECT_LT(after.rms(), 0.007);
+  EXPECT_LT(after.rms(), 0.25 * before.rms());
+}
+
+// Corners that are covered up are dropped, and the rest are kept.
+TEST(CornerMatchingTest, RefineDropsCoveredCorners) {
+  const calibration::BoardSpecT board = DefaultBoard();
+  const cv::Vec3d rvec(0.2, -0.1, 0.1), tvec(-0.3, -0.2, 1.0);
+  cv::Mat image = ShowThroughWideLens(board, rvec, tvec);
+  const std::vector<cv::Point2f> truth =
+      WideLens().Project(ChessboardCorners(board), rvec, tvec);
+  CharucoCapture capture{.ids = std::vector<int>(truth.size()),
+                         .corners = truth};
+  std::iota(capture.ids.begin(), capture.ids.end(), 0);
+  // Cover everything within 100 pixels of this corner.
+  const cv::Point2f middle = truth[45];
+  cv::circle(image, middle, 100, cv::Scalar(128), cv::FILLED);
+  const CharucoCapture refined = CornerMatcher(board).Refine(
+      image, capture, UndistortedPixels(WideLens(), kWideSize));
+  ASSERT_EQ(refined.ids.size(), refined.corners.size());
+  // Corners near the edge of the circle are partly covered, and may be either.
+  std::vector<int> kept;
+  for (size_t i = 0; i < refined.ids.size(); ++i) {
+    const int id = refined.ids[i];
+    EXPECT_GT(cv::norm(truth[id] - middle), 90) << id;
+    if (cv::norm(truth[id] - middle) < 160) continue;
+    EXPECT_LT(cv::norm(refined.corners[i] - truth[id]), 0.05) << id;
+    kept.push_back(id);
+  }
+  std::vector<int> uncovered;
+  for (const int id : capture.ids) {
+    if (cv::norm(truth[id] - middle) >= 160) uncovered.push_back(id);
+  }
+  EXPECT_GT(uncovered.size(), 20u);
+  EXPECT_EQ(kept, uncovered);
+}
+
+// Every corner is dropped if there isn't a board there.
+TEST(CornerMatchingTest, RefineDropsEverythingWithoutABoard) {
+  CharucoCapture capture;
+  for (const int id : {40, 41, 42, 53, 54, 55, 66, 67, 68}) {
+    capture.ids.push_back(id);
+    capture.corners.emplace_back(900 + 30 * (id % 13), 600 + 30 * (id / 13));
+  }
+  const CharucoCapture refined =
+      CornerMatcher(DefaultBoard())
+          .Refine(cv::Mat(kWideSize, CV_8U, cv::Scalar(128)), capture,
+                  UndistortedPixels(WideLens(), kWideSize));
+  EXPECT_TRUE(refined.ids.empty());
+  EXPECT_TRUE(refined.corners.empty());
 }
 
 }  // namespace

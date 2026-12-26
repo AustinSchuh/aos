@@ -14,6 +14,7 @@
 
 #include "frc/vision/calibration_generated.h"
 #include "frc/vision/util/charuco_board.h"
+#include "frc/vision/util/vision_util_lib.h"
 
 namespace frc::vision {
 
@@ -48,6 +49,28 @@ std::optional<cv::Matx33d> FitLocalHomography(const CornersByPlace &corners,
                                               CornerPlace place,
                                               bool exclude_place);
 
+// Where each pixel of an image would be without the lens's distortion.
+//
+// This takes a while to make, so make one for each lens, and share it between
+// images.
+class UndistortedPixels {
+ public:
+  UndistortedPixels(const CameraLens &lens, cv::Size image_size);
+
+  const CameraLens &lens() const { return lens_; }
+  cv::Size image_size() const { return undistorted_.size(); }
+
+  // Returns where the middle of `pixel` would be, in pixels.
+  Eigen::Vector2d At(cv::Point pixel) const;
+  // Returns the derivative of At.  Its columns are how much At changes from one
+  // pixel to the next, in x and in y.
+  Eigen::Matrix2d Slope(cv::Point pixel) const;
+
+ private:
+  CameraLens lens_;
+  cv::Mat_<cv::Vec2f> undistorted_;
+};
+
 // Locates a ChArUco board's inner corners by template matching.
 //
 // We know what the board looks like, so we can draw the patch around any
@@ -80,6 +103,17 @@ class CornerMatcher {
   std::optional<Match> Find(const cv::Mat &gray, int id, cv::Point2f at,
                             const cv::Matx33d &squares_to_image) const;
 
+  // The same, once the lens is known.  This includes the lens's distortion when
+  // it warps the patch, so the corner is more accurate.  It takes about 8 times
+  // as long, because it uses a bigger patch.
+  //
+  // `squares_to_undistorted` is the homography to where the corners would be in
+  // the image without the lens's distortion.  `pixels` has to be for images the
+  // size of `gray`.
+  std::optional<Match> Find(const cv::Mat &gray, int id, cv::Point2f at,
+                            const cv::Matx33d &squares_to_undistorted,
+                            const UndistortedPixels &pixels) const;
+
   // Improves the corners detected so far, and finds the ones that were missed.
   //
   // First, each corner in `detected` is located again with Find(), and dropped
@@ -89,6 +123,14 @@ class CornerMatcher {
   // Returns all of the corners, sorted by id.
   CharucoCapture FindAll(const cv::Mat &gray,
                          const CharucoCapture &detected) const;
+
+  // Locates each of `capture`'s corners again, once the lens is known.  Drops
+  // the ones that it can't locate, and returns the rest in the same order.
+  //
+  // The lens in `pixels` only has to be close.  It sets the shape of what to
+  // look for, and not where it is.
+  CharucoCapture Refine(const cv::Mat &gray, const CharucoCapture &capture,
+                        const UndistortedPixels &pixels) const;
 
   // Checks that the corners in `capture` have the right ids, by comparing the
   // markers between them to the image.  A checkerboard looks the same when it's

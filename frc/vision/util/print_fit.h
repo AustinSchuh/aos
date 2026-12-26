@@ -64,8 +64,10 @@ struct PrintFit {
 // so it takes a few Gauss-Newton steps.
 //
 // The search begins at `start`, and uses the pixels within `half_width` and
-// `half_height` of the corner.  `sample(dx, dy)` returns the drawing at that
-// offset from the corner, in image pixels, or nullopt to ignore that pixel.
+// `half_height` of the corner.  `sample(pixel, d)` returns what the drawing
+// looks like at the cv::Point `pixel`, or nullopt to ignore that pixel.  The
+// Eigen::Vector2d `d` is how far the pixel's middle is from the corner, in
+// pixels.
 //
 // Returns nullopt if the drawing doesn't match.
 template <typename Sample>
@@ -130,7 +132,8 @@ std::optional<PrintFit> FitPrint(const cv::Mat &gray, cv::Point2d start,
       const double dy = y + 0.5 - corner.y;
       for (int x = left; x <= right; ++x) {
         const double dx = x + 0.5 - corner.x;
-        const std::optional<PrintSample> print = sample(dx, dy);
+        const std::optional<PrintSample> print =
+            sample(cv::Point(x, y), Eigen::Vector2d(dx, dy));
         if (!print.has_value()) continue;
         const std::array<double, kAll> terms = {print->slope_x,
                                                 print->slope_y,
