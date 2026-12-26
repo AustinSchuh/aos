@@ -1,0 +1,134 @@
+include "frc/vision/calibration.fbs";
+include "frc/vision/calibration/calibration_status.fbs";
+
+// The page runs a session by sending Command messages on /calibration, through
+// robot_server.  calibration_server answers there with a Status, a small live
+// summary, and a Session, which has everything.
+namespace frc.vision.calibration;
+
+enum CommandAction : ubyte {
+  // Starts a session on `camera`.  This uses `board`, or the last board used on
+  // that camera, and `target_captures`, or the last target.
+  START = 0,
+  // Switches to `board`.  This is refused if there are captures of another
+  // board.
+  SET_BOARD = 1,
+  // Sets how many captures to aim for to `target_captures`, from
+  // Status.least_to_save to Status.max_captures.
+  SET_TARGET = 2,
+  // Saves `board` under `board_name`, replacing any board of that name.
+  SAVE_BOARD = 3,
+  // Deletes the saved board named `board_name`.
+  DELETE_BOARD = 4,
+  // Captures the next frame with a pose, even if it wouldn't be captured
+  // automatically.
+  CAPTURE = 5,
+  // Drops the last capture.
+  UNDO = 6,
+  // Drops the captures whose indices are in `drop`, counting from 0.
+  DROP = 7,
+  // Solves for the intrinsics from the captures.  This needs at least
+  // Status.least_to_solve.
+  SOLVE = 8,
+  // Saves the solved calibration.  This is refused if it fails validation, or
+  // if it's from fewer than Status.least_to_save captures, unless `force` is
+  // set.
+  SAVE = 9,
+  // Both of these end the session.  vision_server then stops
+  // calibration_server, and starts the AprilTag detectors again.
+  FINISH = 10,
+  CANCEL = 11,
+  // Sets the physical camera's ID to `camera_id` (YY-NN).  New calibrations are
+  // filed under it.
+  SET_CAMERA_ID = 12,
+  // Asks for a different pose, somewhere else in the image.
+  SKIP_TARGET = 13,
+  // Stops capturing, and runs `checks` on new frames.  They check the camera's
+  // current calibration, and also the solved one if `validate_solved` is set.
+  // Earlier measurements are cleared.
+  VALIDATE = 14,
+  // Goes back to capturing.  The measurements stay in the Session.
+  STOP_VALIDATING = 15,
+  // Zips the captures' images, for robot_server to serve at
+  // Session.images_download_path.  The zip also has a description of the board,
+  // and the calibrate_images command to calibrate from the images.
+  EXPORT_IMAGES = 16,
+  // Sets the camera's lens and sensor to `lens`.
+  SET_LENS = 17,
+  // Focusing: sets how big the focus targets printed.  print_a_mm and
+  // print_b_mm are the measured lengths of marks A and B.  They are 150 if the
+  // print is the right size.
+  SET_PRINT_SCALE = 18,
+  // Focusing: forgets the least blur seen on each sheet.
+  RESET_BEST = 19,
+  // Focusing: saves `focus_record` for the camera.
+  SAVE_FOCUS = 20,
+  // Tuning: tries the settings in `tuning`.
+  SET_TUNING = 21,
+  // Tuning: streams raw images if `raw` is set, and processed ones if not.
+  SET_TUNING_RAW = 22,
+  // Tuning: each of these solves for one setting.  The first three use the tags
+  // in view, and FIT_COLOR uses the captured chart.  SOLVE_GAIN sets the
+  // highest analog gain that the tags allow.
+  SOLVE_GAIN = 23,
+  SOLVE_WHITE_BALANCE = 24,
+  SOLVE_WHITE_LEVEL = 25,
+  FIT_COLOR = 26,
+  // Tuning: captures the color chart in view, or forgets the captured one.
+  CAPTURE_CHART = 27,
+  FORGET_CHART = 28,
+  // Tuning: measures the black level and read noise, with the lens covered, or
+  // goes back to the default black level of 42.
+  MEASURE_BLACK = 29,
+  FORGET_BLACK = 30,
+  // Tuning: measures the processed images over 200 frames.
+  VERIFY = 31,
+  // Tuning: saves the settings on the robot.  The shutter and gain are the
+  // robot's, and the rest are the camera's.
+  SAVE_TUNING = 32,
+  // Tuning: solves for the gain, the white balance and the white level, one
+  // after another.  It also solves for the color matrix if a chart is captured.
+  AUTO_TUNE = 33,
+  // Stores the solved calibration and the session's camera_id in the camera's
+  // flash, through camera_reader.  This replaces whatever is stored there.
+  // It's refused for the same reasons as SAVE, unless `force` is set.
+  // Status.flash_state says how it went.
+  FLASH = 34,
+  // Keeps `page_state` with the session.  See Session.page_state.
+  SET_PAGE_STATE = 35,
+  // Starts capturing, after a START with `hold`.
+  COLLECT = 36,
+}
+
+table Command {
+  // The session this is for, from Session.session_id.  With START, this is the
+  // new session's ID.
+  session_id:string (id: 0);
+  action:CommandAction (id: 1);
+  camera:int (id: 2);
+  board:BoardSpec (id: 3);
+  board_name:string (id: 4);
+  target_captures:int (id: 5);
+  drop:[int] (id: 6);
+  force:bool (id: 7);
+  camera_id:string (id: 8);
+  checks:[ValidationCheck] (id: 9);
+  validate_solved:bool (id: 10);
+  lens:LensSpec (id: 11);
+  // With START: focuses instead of calibrating.
+  focus:bool (id: 12);
+  print_a_mm:double (id: 13);
+  print_b_mm:double (id: 14);
+  focus_record:FocusRecord (id: 15);
+  // With START: tunes instead of calibrating.
+  tune:bool (id: 16);
+  tuning:TuningSettings (id: 17);
+  raw:bool (id: 18);
+  // With SET_PAGE_STATE.
+  page_state:string (id: 19);
+  // With START: captures nothing until COLLECT, so that the board and camera
+  // can be entered first.
+  hold:bool (id: 20);
+}
+
+root_type Command;

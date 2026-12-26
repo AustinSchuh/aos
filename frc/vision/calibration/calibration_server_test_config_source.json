@@ -1,0 +1,71 @@
+{
+  "channels": [
+    {
+      "name": "/constants",
+      "type": "frc.vision.CameraConstants",
+      "max_size": 4096,
+      "frequency": 1
+    },
+    {
+      "name": "/camera0/gray",
+      "type": "frc.vision.CameraImage",
+      "max_size": 4172800,
+      "frequency": 125,
+      "channel_storage_duration": 100000000
+    },
+    {
+      "name": "/camera0",
+      "type": "frc.vision.CameraImage",
+      "max_size": 8400000,
+      "frequency": 125,
+      "channel_storage_duration": 100000000
+    },
+    {
+      "name": "/camera0",
+      "type": "frc.vision.CameraStreamSettings",
+      "max_size": 2048,
+      "frequency": 20
+    },
+    {
+      "name": "/camera0",
+      "type": "frc.vision.CameraStatus",
+      "max_size": 4096,
+      "frequency": 20
+    },
+    {
+      "name": "/camera0",
+      "type": "frc.vision.StoreCameraInfo",
+      "max_size": 4096,
+      "frequency": 20
+    },
+    {
+      "name": "/camera0/calibration",
+      "type": "foxglove.ImageAnnotations",
+      "max_size": 65536,
+      "frequency": 60
+    },
+    {
+      "name": "/calibration",
+      "type": "frc.vision.calibration.Command",
+      "max_size": 2048,
+      "frequency": 20,
+      "num_senders": 2
+    },
+    {
+      "name": "/calibration",
+      "type": "frc.vision.calibration.Status",
+      "max_size": 16384,
+      "frequency": 60
+    },
+    {
+      "name": "/calibration",
+      "type": "frc.vision.calibration.Session",
+      "max_size": 262144,
+      "frequency": 2,
+      "channel_storage_duration": 1000000000
+    }
+  ],
+  "imports": [
+    "../../../aos/events/aos.json"
+  ]
+}

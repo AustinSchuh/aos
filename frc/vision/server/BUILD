@@ -11,6 +11,15 @@ rust_library(
         "session.rs",
     ],
     crate_name = "vision_server",
+    test_data = ["//frc/vision/calibration:calibration_server_test_config"],
+    test_deps = [
+        "//aos:flatbuffers_rs",
+        "//aos:test_init_rs",
+        "//aos/events:event_loop_c_rs",
+        "//aos/events:simulated_event_loop_rs",
+        "//aos/testing:path_rs",
+        "@crate_index//:futures",
+    ],
     deps = [
         "//aos:configuration_rs",
         "//aos:configuration_rust_fbs",

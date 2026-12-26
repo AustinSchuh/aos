@@ -285,7 +285,8 @@ TEST_F(TuningTest, FitsColorMatrixLeavingWhitesAlone) {
     reference.push_back(linear);
     weights.push_back(p >= 18 ? 4 : 1);
   }
-  // Scale the patches so that the white one's green matches.
+  // Scale the patches so that the white one's green matches, like TuningSession
+  // does.
   const double k = reference[18][1] / camera[18][1];
   for (auto &c : camera) {
     for (double &v : c) v *= k;

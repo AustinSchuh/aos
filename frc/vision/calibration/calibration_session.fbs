@@ -1,0 +1,240 @@
+include "frc/vision/calibration.fbs";
+include "frc/vision/calibration/calibration_status.fbs";
+
+// The page runs a session by sending Command messages on /calibration, through
+// robot_server.  calibration_server answers there with a Status, a small live
+// summary, and a Session, which has everything.  See calibration_command.fbs
+// and calibration_status.fbs.
+namespace frc.vision.calibration;
+
+struct Corner {
+  // In pixels.  The lens's distortion hasn't been removed.
+  x:float;
+  y:float;
+  // The number of this inner corner on the board.
+  id:short;
+}
+
+// A corner's error after a solve, in hundredths of a pixel.  This is the
+// observed position minus the projected one, and is limited to +-327 px.
+struct Residual {
+  dx:short;
+  dy:short;
+}
+
+table Capture {
+  // When the image was taken.
+  monotonic_timestamp_ns:int64 (id: 0);
+  corners:[Corner] (id: 1);
+  // The board's pose, from board to camera, using the lens as it was known when
+  // this was captured.  The rotation is angle-axis, and the translation is in
+  // meters.
+  rvec:[double] (id: 2);
+  tvec:[double] (id: 3);
+  // The mean uncertainty just after this was captured, in pixels.  See
+  // Status.uncertainty_px.
+  uncertainty_px:double (id: 4);
+}
+
+table CaptureResiduals {
+  // In the order of the capture's corners.
+  residuals:[Residual] (id: 0);
+}
+
+// How far off a solve could be.  This is measured by solving random halves of
+// its captures and comparing the results.  See split_check.h.
+table SplitCheck {
+  // How many captures were split, and how many times.  Later captures aren't
+  // included.
+  captures:int (id: 0);
+  splits:int (id: 1);
+  // How far off the lens could be at the middle of each cell of a grid over the
+  // image, in pixels.  9 times out of 10, it's less than this.  Cell (x, y) is
+  // map_px[y * grid_x + x], and cell (0, 0) is in the image's upper left corner.
+  map_px:[float] (id: 2);
+  // How many cells there are across the image, and how many there are down it.
+  grid_x:int (id: 3);
+  grid_y:int (id: 4);
+  // The RMS of map_px over all of the cells.
+  mean_px:double (id: 5);
+  // The RMS of map_px over the tenth of the cells with the biggest errors.
+  worst_px:double (id: 6);
+  // The standard deviations of the board's bend and stretch.  See
+  // Solve.board_bend_mm and Solve.board_stretch_mm.  The stretch is absent if
+  // some of the halves couldn't measure it.
+  bend_sigma_mm:double (id: 7);
+  stretch_sigma_mm:double = null (id: 8);
+}
+
+table Solve {
+  calibration:CameraCalibration (id: 0);
+  // The RMS reprojection error over every corner, and over each capture's
+  // corners, in pixels.
+  reprojection_error:double (id: 1);
+  capture_errors:[double] (id: 2);
+  // Each corner's error.  Absent if the Session would be too big to send with
+  // them.
+  residuals:[CaptureResiduals] (id: 3);
+  // Whether it passes ValidateCalibration() for the image's size, and why not.
+  valid:bool (id: 4);
+  validation_error:string (id: 5);
+  // Where it was saved on the robot, and the URL path where robot_server serves
+  // a copy.  Empty until it's saved.
+  saved_path:string (id: 6);
+  download_path:string (id: 7);
+  // How many captures it was solved from.  Later captures aren't included.
+  captures:int (id: 8);
+  // Why the last solve failed, if it did.
+  error:string (id: 9);
+  // How far from flat the board is, as solved, in millimeters.  This is the
+  // depth between its nearest and farthest corners.
+  board_bend_mm:double (id: 10);
+  // How much taller the board is than it should be, as solved, in millimeters.
+  // Absent until there are captures of it both upright and on its side.
+  board_stretch_mm:double = null (id: 11);
+  // The shape of the board, as solved.  Its depth in millimeters is a
+  // quadratic, and these are the coefficients of x * x, x * y and y * y.  x and
+  // y go from -1/2 to 1/2 across and down the board.  See BoardBend.
+  board_bend_terms_mm:[double] (id: 12);
+  split_check:SplitCheck (id: 13);
+}
+
+table SavedBoard {
+  name:string (id: 0);
+  board:BoardSpec (id: 1);
+  // One of the built-in presets, which can't be deleted.
+  preset:bool (id: 2);
+}
+
+// What a check measured, over all of the frames so far.
+table CheckResult {
+  check:ValidationCheck (id: 0);
+  // What was measured and its units, like "corner error, px".
+  measure:string (id: 1);
+  // How many measurements there are.  One frame can have several.
+  frames:int (id: 2);
+  median:double (id: 3);
+  worst:double (id: 4);
+  // The mean in each cell of a grid over the image, row by row.  Negative where
+  // nothing was measured.
+  columns:int (id: 5);
+  rows:int (id: 6);
+  means:[float] (id: 7);
+}
+
+// What validation measured for one calibration.
+table LensValidation {
+  // "solved" for the solve, and "current" for the camera's calibration.  That
+  // one is "starting guess" if the camera doesn't have a calibration.
+  name:string (id: 0);
+  results:[CheckResult] (id: 1);
+  // With TWO_TAG: the pair of AprilTags seen the most, and the median distance
+  // between them.
+  tag_ids:[int] (id: 2);
+  tag_distance_m:double (id: 3);
+}
+
+// The whole session.  It's sent right after each command.  Other changes are
+// sent at most once a second.
+table Session {
+  session_id:string (id: 0);
+  state:SessionState (id: 1);
+  camera:int (id: 2);
+  // The physical camera's ID (YY-NN), which calibrations are filed under.
+  camera_id:string (id: 3);
+  image_width:int (id: 4);
+  image_height:int (id: 5);
+  board:BoardSpec (id: 6);
+  // The URL path where robot_server serves a picture of the board to print.
+  board_image_path:string (id: 7);
+  boards:[SavedBoard] (id: 8);
+  target_captures:int (id: 9);
+  captures:[Capture] (id: 10);
+  // The camera's calibration when the session started.  This is the one in the
+  // camera's flash if there is one, like the detector uses.  Otherwise it's
+  // from /constants.  Absent if there is neither.
+  current:CameraCalibration (id: 11);
+  solve:Solve (id: 12);
+  // How far off a ray through each part of the image could be if we solved now,
+  // in pixels.  The map is a grid of uncertainty_grid_x by uncertainty_grid_y
+  // cells over the image, row by row.  uncertainty_px is its mean.  See
+  // LensEstimate.
+  uncertainty_map:[float] (id: 13);
+  uncertainty_grid_x:int (id: 14);
+  uncertainty_grid_y:int (id: 15);
+  uncertainty_px:double (id: 16);
+  // What validation measured, for each calibration checked.
+  validation:[LensValidation] (id: 17);
+  checks:[ValidationCheck] (id: 18);
+  // The URL path where robot_server serves the zip from the last EXPORT_IMAGES,
+  // and how many images are in it.
+  images_download_path:string (id: 19);
+  images_exported:int (id: 20);
+  // The camera's lens and sensor, as entered.
+  lens:LensSpec (id: 21);
+  // The focal length from LensEstimate, in pixels.
+  estimated_focal_px:double (id: 22);
+  // The field of view from LensEstimate, in degrees, including distortion.
+  // This is across the middle of the image, and from corner to corner.
+  estimated_fov_h_deg:double (id: 23);
+  estimated_fov_d_deg:double (id: 24);
+  // How big the focus targets printed, across and down, as a fraction of the
+  // right size.
+  print_across:double (id: 25);
+  print_down:double (id: 26);
+  // The camera's last focus record.
+  focus:FocusRecord (id: 27);
+  // The page's own state, as JSON that only the page reads.  It has the step
+  // that the page is on, the steps that are done, and what has been entered and
+  // recorded.
+  //
+  // This is kept here, and not in each browser, so that every page shows the
+  // same thing.  A page opened later continues from where the session is.
+  // Empty until a page sets it, and START clears it.
+  page_state:string (id: 28);
+}
+
+table CameraBoard {
+  camera:int (id: 0);
+  board:BoardSpec (id: 1);
+}
+
+table CameraLensSpec {
+  camera:int (id: 0);
+  lens:LensSpec (id: 1);
+}
+
+// What calibration_server saves on the robot between sessions.
+table BoardStore {
+  // The boards that people saved.  The presets aren't included.
+  boards:[SavedBoard] (id: 0);
+  // The last board used on each camera.
+  last_boards:[CameraBoard] (id: 1);
+  target_captures:int (id: 2);
+  // Each camera's lens.
+  lenses:[CameraLensSpec] (id: 3);
+  // How big the focus targets printed.  See Session.print_across.
+  print_across:double (id: 4);
+  print_down:double (id: 5);
+  // Each camera's last focus record.
+  focus_records:[CameraFocusRecord] (id: 6);
+  // The highest analog gain that each tuned camera can use.  All of the robot's
+  // cameras share one gain, so it's kept under all of these.
+  gain_limits:[CameraGainLimit] (id: 7);
+  // Unused.  Some older files have it, from when the page could draw the
+  // board's axes.
+  axes:bool = true (id: 8);
+}
+
+table CameraGainLimit {
+  camera:int (id: 0);
+  // The code for register R0x3060.  See TuningSettings.analog_gain_code.
+  code:int (id: 1);
+}
+
+table CameraFocusRecord {
+  camera:int (id: 0);
+  record:FocusRecord (id: 1);
+}
+
+root_type Session;

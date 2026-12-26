@@ -460,6 +460,55 @@
       "type": "frc.orin.HardwareStats",
       "source_node": "orin",
       "frequency": 1
+    },
+    {
+      "name": "/camera0/calibration",
+      "type": "foxglove.ImageAnnotations",
+      "source_node": "orin",
+      "max_size": 65536,
+      "frequency": 60
+    },
+    {
+      "name": "/camera1/calibration",
+      "type": "foxglove.ImageAnnotations",
+      "source_node": "orin",
+      "max_size": 65536,
+      "frequency": 60
+    },
+    {
+      "name": "/camera2/calibration",
+      "type": "foxglove.ImageAnnotations",
+      "source_node": "orin",
+      "max_size": 65536,
+      "frequency": 60
+    },
+    {
+      "name": "/camera3/calibration",
+      "type": "foxglove.ImageAnnotations",
+      "source_node": "orin",
+      "max_size": 65536,
+      "frequency": 60
+    },
+    {
+      "name": "/calibration",
+      "type": "frc.vision.calibration.Command",
+      "source_node": "orin",
+      "max_size": 2048,
+      "frequency": 20
+    },
+    {
+      "name": "/calibration",
+      "type": "frc.vision.calibration.Status",
+      "source_node": "orin",
+      "max_size": 16384,
+      "frequency": 60
+    },
+    {
+      "name": "/calibration",
+      "type": "frc.vision.calibration.Session",
+      "source_node": "orin",
+      "max_size": 262144,
+      "frequency": 2
     }
   ],
   "applications": [
@@ -535,6 +584,11 @@
     },
     {
       "name": "camera_streamer",
+      "nodes": ["orin"]
+    },
+    {
+      "name": "calibration_server",
+      "autostart": false,
       "nodes": ["orin"]
     },
     {
@@ -693,11 +747,13 @@
     },
     {
       "name": "robot_server",
+      "executable_name": "vision_server",
       "user": "root",
       "args": [
         "--user=pi",
         "--proxy=/cameras/ws=ws://127.0.0.1:1190",
-        "--sendable-channels=/camera_settings:frc.vision.CameraStreamSettings,/robot_setup:frc.vision.RobotSetup"
+        "--sendable-channels=/camera_settings:frc.vision.CameraStreamSettings,/robot_setup:frc.vision.RobotSetup",
+        "--calibration-stops=apriltag_detector0,apriltag_detector1,apriltag_detector2,apriltag_detector3,field_side_exposure_adjuster,image_logger"
       ],
       "nodes": ["orin"]
     },
