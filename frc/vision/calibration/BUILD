@@ -514,3 +514,39 @@ cc_test(
         "//third_party:opencv",
     ],
 )
+
+cc_library(
+    name = "next_target",
+    srcs = ["next_target.cc"],
+    hdrs = ["next_target.h"],
+    target_compatible_with = ["@platforms//os:linux"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":board_pose",
+        ":lens_estimate",
+        "//frc/orin:distortion",
+        "//frc/vision/util:charuco_board",
+        "//frc/vision/util:vision_util_lib",
+        "//third_party:opencv",
+        "@eigen",
+    ],
+)
+
+cc_test(
+    name = "next_target_test",
+    srcs = ["next_target_test.cc"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":board_pose",
+        ":intrinsics_solver",
+        ":lens_estimate",
+        ":next_target",
+        ":simulated_views",
+        ":split_check",
+        "//aos/testing:googletest",
+        "//frc/vision/util:charuco_board",
+        "//frc/vision/util:to_eigen",
+        "//third_party:opencv",
+        "@com_google_absl//absl/log:absl_log",
+    ],
+)
