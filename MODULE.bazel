@@ -652,6 +652,26 @@ use_repo(cypress, "cypress_toolchains")
 
 register_toolchains("@cypress_toolchains//:all")
 
+# Headless Chromium, for the web pages' end-to-end tests.  This is the revision
+# which rules_cypress pins.
+http_archive(
+    name = "chrome_linux",
+    build_file_content = """
+filegroup(
+    name = "all",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
+
+exports_files(["chrome"])
+""",
+    sha256 = "4de54f43b2fc4812b9fad4145e44df6ed3063969174a8883ea42ed4c1ee58301",
+    strip_prefix = "chrome-linux",
+    urls = [
+        "https://www.googleapis.com/download/storage/v1/b/chromium-browser-snapshots/o/Linux_x64%2F1264932%2Fchrome-linux.zip?alt=media",
+    ],
+)
+
 bazel_dep(name = "toolchains_llvm", version = "1.13.0", dev_dependency = True)
 
 # Past 1.13.0 for "Resolve module map paths from the execroot" (#958), without
