@@ -1,0 +1,57 @@
+<section class="card camera-settings">
+  <h2>Exposure and gain</h2>
+  <div class="setting-row">
+    <label for="exposure">Exposure</label>
+    <input
+      id="exposure"
+      type="range"
+      min="0"
+      [max]="steps"
+      [value]="slider"
+      [disabled]="!known || auto"
+      (input)="slide($event)"
+    />
+    <span class="setting-value">{{ exposureText }}</span>
+    <label class="setting-auto" *ngIf="!robot.kayeton">
+      <input
+        type="checkbox"
+        [checked]="known && auto"
+        [disabled]="!known"
+        (change)="setAuto($event)"
+      />
+      Auto
+    </label>
+  </div>
+  <div class="setting-row">
+    <label for="gain">{{ robot.kayeton ? 'Analog gain' : 'Gain' }}</label>
+    <input
+      id="gain"
+      type="number"
+      [min]="robot.kayeton ? 1 : 0"
+      [max]="robot.kayeton ? mostGain : null"
+      [step]="robot.kayeton ? 'any' : 1"
+      [value]="gain ?? ''"
+      [disabled]="!known"
+      placeholder="driver default"
+      (change)="setGain($event)"
+    />
+  </div>
+  <p class="error" *ngIf="robot.settingsError">{{ robot.settingsError }}</p>
+  <ng-container *ngIf="robot.ownSettingsPath as path; else fromConstants">
+    <p class="own">
+      Not checked in yet.
+      <a [href]="path" download="camera_settings.json">Download these</a>
+      to check in, or
+      <button type="button" class="link" (click)="useConstants()">
+        go back
+      </button>
+      to {{ defaults }}.
+    </p>
+  </ng-container>
+  <ng-template #fromConstants>
+    <p class="source">As checked in: {{ defaults }}.</p>
+  </ng-template>
+  <p class="source">
+    For every camera. Saved on the robot, so it holds across deploys.
+  </p>
+</section>

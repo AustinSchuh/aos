@@ -1,0 +1,1559 @@
+<!-- AprilTag 36h11 ID 1, as it prints, with its white margin, black border and bits. -->
+<svg class="defs" aria-hidden="true">
+  <symbol id="apriltag" viewBox="0 0 10 10">
+    <rect width="10" height="10" class="sheet-paper"></rect>
+    <rect x="1" y="1" width="8" height="8" class="sheet-ink"></rect>
+    <path
+      class="sheet-paper"
+      d="M2 2h2v1h-2zM5 2h2v1h-2zM3 3h1v1h-1zM5 3h3v1h-3zM2 4h4v1h-4zM3 5h2v1h-2zM2 6h1v1h-1zM4 6h2v1h-2zM7 6h1v1h-1zM4 7h1v1h-1zM7 7h1v1h-1z"
+    ></path>
+  </symbol>
+</svg>
+
+<ng-template #printTags>
+  <div class="tune-print">
+    <svg class="tag-thumb" viewBox="0 0 10 10" aria-hidden="true">
+      <use href="#apriltag"></use>
+    </svg>
+    <label>
+      Print tags, 36h11 IDs
+      <input type="text" [(ngModel)]="printIds" placeholder="3, 7 or 1-4" />
+    </label>
+    <a *ngFor="let s of printSheets" [href]="s.url" [attr.download]="s.file">
+      Tag {{ s.id }}
+    </a>
+  </div>
+</ng-template>
+
+<section class="card tune-start" *ngIf="!running">
+  <h2>Camera Exposure</h2>
+  <p>Sets up the camera's picture from AprilTags it sees.</p>
+  <div class="row">
+    <label>
+      Camera
+      <select [ngModel]="cameraChoice" (ngModelChange)="camera = +$event">
+        <option *ngFor="let c of cameras" [ngValue]="c">Camera {{ c }}</option>
+      </select>
+    </label>
+    <button
+      type="button"
+      class="primary"
+      (click)="start()"
+      [disabled]="calibration.busy || cameraChoice === null || calibration.running"
+    >
+      Start tuning
+    </button>
+  </div>
+  <p class="warn" *ngIf="calibration.error">{{ calibration.error }}</p>
+  <ng-container *ngTemplateOutlet="printTags"></ng-container>
+</section>
+
+<div class="step-layout" *ngIf="running && calibration.status as status">
+  <div class="rail">
+    <ol class="step-rail">
+      <li *ngFor="let s of steps">
+        <button
+          type="button"
+          [class.on]="step === s.key"
+          [class.done]="done.has(s.key)"
+          (click)="go(s.key)"
+        >
+          {{ s.name }}
+          <small *ngIf="s.sub">{{ s.sub }}</small>
+        </button>
+      </li>
+      <li class="rail-hint">Click any step to go to it.</li>
+    </ol>
+    <session-buttons
+      [busy]="calibration.busy"
+      [saved]="tuning?.saved ?? false"
+      [canSave]="tuning !== null"
+      [finished]="step === 'verify' && (tuning?.saved ?? false)"
+      [loses]="tuning && !tuning.saved ? 'Your changes are not saved yet.' : ''"
+      (save)="save()"
+      (quit)="end()"
+    ></session-buttons>
+  </div>
+
+  <section class="card tune-live">
+    <div class="calibrate-head">
+      <h2>Tuning camera {{ status.camera }}</h2>
+      <span class="spacer"></span>
+      <button
+        type="button"
+        (click)="auto()"
+        [disabled]="calibration.busy || !tuning?.tags?.length"
+        [title]="plain ? 'Sets the gain for you' : 'Sets the gain, white balance and white level for you'"
+      >
+        Auto
+      </button>
+    </div>
+    <camera-tile
+      *ngIf="step !== 'shutter'"
+      [camera]="status.camera"
+      [stream]="stream(status.camera)"
+      [stoppedMs]="stoppedMs(status.camera)"
+      [line]="
+        (plain ? '' : tuning?.raw ? 'Raw · ' : 'Processed · ') +
+        (tuning?.tags?.length ?? 0) +
+        ' tags'
+      "
+    ></camera-tile>
+    <div class="shutter-calc" *ngIf="step === 'shutter' && tuning">
+      <p
+        class="guidance"
+        [class.ok]="blurPx <= smearOkPx"
+        [class.warn]="blurPx > smearOkPx"
+      >
+        {{ blurPx <= smearOkPx ? 'Good. Tags stay sharp while the robot drives.'
+        : 'Too much smear. Use a shorter shutter.' }}
+      </p>
+      <p class="guidance-why">
+        This is a calculator. Type in how your robot drives, and it works out
+        how much a tag smears in the picture. Keep the smear under {{ smearOkPx
+        }} pixels.
+      </p>
+      <div class="calc-inputs">
+        <fieldset>
+          <legend>1. Your robot</legend>
+          <label>
+            Fastest speed while it looks at tags, m/s
+            <input
+              type="number"
+              min="0"
+              step="0.5"
+              [ngModel]="speedMps"
+              (ngModelChange)="speedMps = $event; publish()"
+            />
+          </label>
+          <label>
+            Distance to the closest tag, m
+            <input
+              type="number"
+              min="0.5"
+              step="0.5"
+              [ngModel]="distanceM"
+              (ngModelChange)="distanceM = $event; publish()"
+            />
+          </label>
+        </fieldset>
+        <fieldset>
+          <legend>2. The shutter</legend>
+          <label>
+            Time the shutter is open, ms
+            <input
+              id="shutter-ms"
+              type="number"
+              min="0.1"
+              max="16"
+              step="0.1"
+              [ngModel]="shutterMs"
+              (change)="setShutterMs(+$any($event.target).value)"
+            />
+          </label>
+          <button
+            type="button"
+            class="primary"
+            *ngIf="longestShutterMs !== null && longestShutterMs !== shutterMs"
+            (click)="setShutterMs(longestShutterMs)"
+            [disabled]="calibration.busy"
+          >
+            Use {{ longestShutterMs }} ms
+          </button>
+          <span class="source" *ngIf="longestShutterMs !== null">
+            {{ longestShutterMs }} ms is the longest that keeps the smear under
+            {{ smearOkPx }} pixels.
+          </span>
+          <span class="source">
+            At competitions, 1 to 1.5 ms or shorter is typical for crisp images.
+          </span>
+        </fieldset>
+      </div>
+      <div class="calc-answer">
+        <div class="readout">
+          <div>
+            <span
+              class="value"
+              [class.ok]="blurPx <= smearOkPx"
+              [class.bad]="blurPx > smearOkPx"
+            >
+              {{ blurPx | number: '1.1-1' }} px
+            </span>
+            <span class="label">smear, aim for under {{ smearOkPx }} px</span>
+          </div>
+        </div>
+        <svg
+          viewBox="0 0 300 150"
+          role="img"
+          aria-label="The closest tag as the camera sees it: held still, and smeared sideways as the robot drives"
+        >
+          <use href="#apriltag" x="20" y="4" width="110" height="110"></use>
+          <use
+            *ngFor="let k of smearCopies"
+            href="#apriltag"
+            [attr.x]="170 + 11 * smearModules * (k / (smearCopies.length - 1) - 0.5)"
+            y="4"
+            width="110"
+            height="110"
+            [attr.opacity]="1 / (k + 1)"
+          ></use>
+          <text x="75" y="136" class="hp-label">robot parked</text>
+          <text x="225" y="136" class="hp-label">robot driving</text>
+        </svg>
+      </div>
+      <p class="source">
+        Uses this lens's focal length, {{ focal.px | number: '1.0-0' }} px, {{
+        focal.from }}.
+      </p>
+    </div>
+    <isp-strip *ngIf="!plain" [at]="step"></isp-strip>
+    <p class="warn" *ngIf="calibration.error || status.error">
+      {{ calibration.error || status.error }}
+    </p>
+    <help-box
+      *ngIf="!plain"
+      title="How a camera makes a picture"
+      [extra]="true"
+    >
+      <p>
+        Each pixel on the sensor turns light into electric charge. The sensor
+        amplifies that charge and digitizes it. The image signal processor, or
+        <b>ISP</b>, then turns those raw numbers into a color picture. Each step
+        on this page sets one stage.
+      </p>
+      <dl class="hp-terms">
+        <dt>Shutter</dt>
+        <dd>
+          The exposure time: how long each pixel collects charge. Twice the time
+          gives twice the signal, and twice the motion blur. This is a global
+          shutter, so every pixel is exposed at the same moment.
+        </dd>
+        <dt>Analog gain</dt>
+        <dd>
+          Amplifies the voltage from each pixel before the analog to digital
+          converter, or <b>ADC</b>. The ADC turns it into a 10 bit number, 0 to
+          1023. That number is linear: twice the light reads twice as far above
+          black.
+        </dd>
+        <dt>Black level</dt>
+        <dd>
+          The sensor adds a fixed offset, about 42, so that noise near black
+          doesn't get cut off at 0. It has to be subtracted before anything is
+          multiplied.
+        </dd>
+        <dt>White balance</dt>
+        <dd>
+          Each pixel sits under a red, green or blue filter, in a repeating grid
+          called a Bayer pattern. Red and blue get their own digital gains, so
+          that a white object reads the same in all three under this light.
+        </dd>
+        <dt>Color</dt>
+        <dd>
+          The two missing colors at each pixel are filled in from its neighbors,
+          which is called demosaicing. A 3 × 3 matrix then converts the sensor's
+          red, green and blue to standard sRGB, since its filters don't match
+          the ones a screen uses.
+        </dd>
+        <dt>White level</dt>
+        <dd>
+          The linear value that becomes 255, full white. Lowering it is digital
+          gain: it scales signal and noise together. The sRGB tone curve is
+          applied here too, and the result is rounded to 8 bits. The curve
+          spends more of those 256 levels on the shadows.
+        </dd>
+        <dt>Sharpen, denoise</dt>
+        <dd>
+          Filters that mix each pixel with its neighbors. Denoising blurs fine
+          detail, and sharpening overshoots at edges. Both can shift the edges
+          that tag corners are measured from.
+        </dd>
+        <dt>JPEG</dt>
+        <dd>
+          Compresses each frame to fit over USB. It's lossy, and it keeps less
+          detail in color than in brightness. The robot finds tags in the
+          decoded brightness.
+        </dd>
+      </dl>
+      <h3>Why the order matters</h3>
+      <p>
+        Two kinds of <b>noise</b> matter most. <b>Shot noise</b> comes from
+        light itself and grows as the square root of the signal, so four times
+        the light has half the noise compared to the signal.
+        <b>Read noise</b> is added by the electronics, and shows most in the
+        dark.
+      </p>
+      <p>
+        Only more light improves shot noise. So use the longest shutter that
+        doesn't smear. Then add analog gain, which lifts the signal above the
+        noise the ADC adds. Digital gain comes last because it can't improve
+        either one.
+      </p>
+      <p>
+        A pixel that reaches the top of the ADC's range <b>clips</b>, and
+        nothing later can recover it. That's why tag white is set to about {{
+        gainTarget | percent: '1.0-0' }} of the range, not 100%.
+      </p>
+      <p>
+        Each stage works on the one before it. If you change the shutter or
+        gain, redo the steps that follow.
+      </p>
+    </help-box>
+  </section>
+
+  <section class="card tune-step" *ngIf="tuning as t">
+    <!-- Tags -->
+    <ng-container *ngIf="step === 'tags'">
+      <div class="calibrate-head">
+        <h2>Tags</h2>
+      </div>
+      <p
+        class="guidance"
+        [class.warn]="t.tags.length === 0"
+        [class.ok]="t.tags.length > 0"
+      >
+        {{ t.tags.length === 0 ? 'Put two or three tags where this camera will
+        see them.' : t.tags.length + (t.tags.length === 1 ? ' tag' : ' tags') +
+        ' found.' }}
+      </p>
+      <ng-container *ngIf="t.tags.length === 0">
+        <ng-container *ngTemplateOutlet="printTags"></ng-container>
+      </ng-container>
+      <table class="tune-table" *ngIf="t.tags.length > 0">
+        <tr>
+          <th>Tag</th>
+          <th>Size</th>
+          <th>White</th>
+        </tr>
+        <tr *ngFor="let tag of t.tags; trackBy: trackTag">
+          <td>{{ tag.id }}</td>
+          <td>{{ tag.sidePx | number: '1.0-0' }} px</td>
+          <td>
+            {{ plain ? (tag.white[0].mean | number: '1.0-0') : (whiteOf(tag) |
+            percent: '1.0-0') }}
+          </td>
+        </tr>
+      </table>
+      <help-box title="How to do this">
+        <ol class="hp-steps">
+          <li>
+            Print two or three tags at Actual size, one per page. Leave the
+            white edge around them.
+          </li>
+          <li>
+            Put them where the camera would see tags on the field, in the same
+            kind of light.
+          </li>
+          <li>When the page finds them, press Next.</li>
+        </ol>
+        <figure>
+          <svg
+            viewBox="0 0 280 124"
+            role="img"
+            aria-label="A tag, with the band of its white margin and the band of its black border that are measured"
+          >
+            <use href="#apriltag" x="10" y="2" width="120" height="120"></use>
+            <path
+              class="hp-ring white"
+              fill-rule="evenodd"
+              d="M13.4 5.4h113.2v113.2h-113.2zM19.2 11.2h101.6v101.6h-101.6z"
+            ></path>
+            <path
+              class="hp-ring black"
+              fill-rule="evenodd"
+              d="M24.9 16.9h90.2v90.2h-90.2zM32.6 24.6h74.8v74.8h-74.8z"
+            ></path>
+            <path d="M126 8L160 30" class="hp-dim"></path>
+            <text x="164" y="34" class="hp-label start">white margin</text>
+            <path d="M112 40L160 70" class="hp-dim"></path>
+            <text x="164" y="74" class="hp-label start">black border</text>
+          </svg>
+          <figcaption>
+            A tag has very white white and very black black. The page measures
+            the two colored bands in this drawing and uses them to set up the
+            camera.
+          </figcaption>
+        </figure>
+        <dl class="hp-terms">
+          <dt>Size</dt>
+          <dd>How wide the tag looks in the picture, in pixels.</dd>
+          <dt>White</dt>
+          <dd>
+            How bright its white part is. 100% is the most the sensor can
+            measure. You'll set this on the Analog gain step.
+          </dd>
+        </dl>
+      </help-box>
+    </ng-container>
+
+    <!-- Shutter -->
+    <ng-container *ngIf="step === 'shutter'">
+      <div class="calibrate-head">
+        <h2>Shutter</h2>
+      </div>
+      <help-box title="What this step is for">
+        <p>
+          The camera isn't instant. It collects light for a few thousandths of a
+          second while the shutter is open. If the robot is driving, everything
+          in the picture slides a little during that time. That slide is called
+          smear.
+        </p>
+        <figure>
+          <svg
+            viewBox="0 0 280 110"
+            role="img"
+            aria-label="A tag held still is sharp; moving while the shutter is open, it smears sideways"
+          >
+            <use href="#apriltag" x="20" y="8" width="70" height="70"></use>
+            <filter
+              id="hp-motion-blur"
+              x="-20%"
+              y="0"
+              width="140%"
+              height="100%"
+            >
+              <feGaussianBlur stdDeviation="5 0"></feGaussianBlur>
+            </filter>
+            <use
+              href="#apriltag"
+              x="180"
+              y="8"
+              width="70"
+              height="70"
+              filter="url(#hp-motion-blur)"
+            ></use>
+            <path d="M150 92h80M224 88l6 4-6 4" class="hp-dim"></path>
+            <text x="55" y="100" class="hp-label">still: sharp</text>
+            <text x="190" y="106" class="hp-label warn">moving: smeared</text>
+          </svg>
+          <figcaption>
+            Smeared edges make it hard to tell exactly where a tag's corners
+            are.
+          </figcaption>
+        </figure>
+        <h3>Why under 2 pixels?</h3>
+        <p>
+          The robot works out where it is from the corners of tags. It can still
+          find a corner well if it smears by a pixel or two. Past that, the
+          corner's position gets less certain, and so does the robot's. Far away
+          tags can disappear completely.
+        </p>
+        <h3>Why not make it super short?</h3>
+        <p>
+          A shorter shutter collects less light, so the picture gets darker and
+          more speckled. Use the longest time that keeps the smear under 2
+          pixels.
+        </p>
+        <p>All the cameras on the robot share one shutter setting.</p>
+        <h3>If tags show up two or three times</h3>
+        <figure>
+          <svg
+            viewBox="0 0 280 110"
+            role="img"
+            aria-label="A stacked frame shows a moving tag three times, ghosted, instead of one smear"
+          >
+            <use
+              href="#apriltag"
+              x="72"
+              y="16"
+              width="56"
+              height="56"
+              opacity="0.45"
+            ></use>
+            <use
+              href="#apriltag"
+              x="112"
+              y="16"
+              width="56"
+              height="56"
+              opacity="0.45"
+            ></use>
+            <use
+              href="#apriltag"
+              x="152"
+              y="16"
+              width="56"
+              height="56"
+              opacity="0.45"
+            ></use>
+            <text x="140" y="104" class="hp-label warn">
+              stacked: three ghosts
+            </text>
+          </svg>
+          <figcaption>
+            When it's short on light, some cameras take a few pictures and add
+            them together. This is called frame stacking. A moving tag then
+            leaves ghosts, and the robot can't read it.
+          </figcaption>
+        </figure>
+        <p>
+          On the next step you can see the camera again. Wave a tag in front of
+          it. If you see ghosts, come back here and make the shutter shorter,
+          then make up for it with more gain.
+        </p>
+      </help-box>
+    </ng-container>
+
+    <!-- Gain, for a camera which only has a shutter and a gain -->
+    <ng-container *ngIf="step === 'gain' && plain">
+      <div class="calibrate-head">
+        <h2>Gain</h2>
+      </div>
+      <p
+        class="guidance"
+        [class.ok]="plainGainState.kind === 'ok'"
+        [class.warn]="plainGainState.kind === 'warn'"
+      >
+        {{ plainGainState.say }}
+      </p>
+      <p class="guidance-why">{{ plainGainState.why }}</p>
+      <div class="readout">
+        <div>
+          <span class="value"
+            >{{ plainWhite === null ? '–' : (plainWhite | number: '1.0-0')
+            }}</span
+          >
+          <span class="label">tag white, aim for {{ whiteOut }}</span>
+        </div>
+        <div>
+          <span class="value">{{ t.settings.gain }}</span>
+          <span class="label">gain, {{ t.gainMin }} to {{ t.gainMax }}</span>
+        </div>
+      </div>
+      <input
+        id="plain-gain"
+        class="plain-gain"
+        type="range"
+        aria-label="Gain"
+        step="1"
+        [min]="t.gainMin"
+        [max]="t.gainMax"
+        [value]="t.settings.gain"
+        (change)="setPlainGain(+$any($event.target).value)"
+      />
+      <help-box title="What this step is for">
+        <p>
+          Gain makes the picture brighter by boosting the sensor's signal. It
+          also makes it grainier, so use no more than you need.
+        </p>
+        <p>
+          <b>Set from the tags</b> tries a few gains until the white part of a
+          tag looks right. It takes a few seconds. Use the slider only if you
+          want to adjust it yourself.
+        </p>
+        <h3>What is tag white?</h3>
+        <p>
+          How bright the white edge of the brightest tag is in the picture, from
+          0 for black to 255 for the brightest it can be. Around {{ whiteOut }}
+          is bright and clear, with room left for a sunnier spot on the field.
+        </p>
+        <h3>If it's still too dark</h3>
+        <p>
+          Add more light, or go back to the Shutter step and leave the shutter
+          open longer.
+        </p>
+        <h3>If you have more than one camera</h3>
+        <p>They all share one shutter and gain.</p>
+      </help-box>
+    </ng-container>
+
+    <!-- Analog gain, for a KAYETON camera -->
+    <ng-container *ngIf="step === 'gain' && !plain">
+      <div class="calibrate-head">
+        <h2>Analog gain</h2>
+      </div>
+      <p
+        class="guidance"
+        [class.ok]="gainState.kind === 'ok'"
+        [class.warn]="gainState.kind === 'warn'"
+      >
+        {{ gainState.say }}
+      </p>
+      <p class="guidance-why">{{ gainState.why }}</p>
+      <div
+        class="fill-gauge"
+        role="img"
+        [attr.aria-label]="'Tag white is at ' + (whiteUse | percent: '1.0-0') + ', aim for ' + (gainTarget | percent: '1.0-0')"
+      >
+        <div class="fill-zones">
+          <span class="dark">too dark</span>
+          <span class="good">good</span>
+          <span class="bright">too bright</span>
+        </div>
+        <div
+          class="fill-needle"
+          *ngIf="t.tags.length > 0"
+          [style.left.%]="100 * whiteUse"
+        >
+          <b>{{ whiteUse | percent: '1.0-0' }}</b>
+        </div>
+      </div>
+      <svg
+        class="tune-histogram"
+        viewBox="0 0 640 128"
+        *ngIf="bars as b"
+        role="img"
+        aria-label="The tags' black borders and white margins, raw, by brightness, in red, green and blue"
+      >
+        <line class="axis" x1="0" y1="100" x2="640" y2="100"></line>
+        <line
+          class="target"
+          [attr.x1]="rawX(targetRaw)"
+          [attr.x2]="rawX(targetRaw)"
+          y1="0"
+          y2="100"
+        ></line>
+        <line
+          class="clip"
+          [attr.x1]="rawX(saturatedRaw)"
+          [attr.x2]="rawX(saturatedRaw)"
+          y1="0"
+          y2="100"
+        ></line>
+        <polyline class="red" [attr.points]="line(b.red)"></polyline>
+        <polyline class="green" [attr.points]="line(b.green)"></polyline>
+        <polyline class="blue" [attr.points]="line(b.blue)"></polyline>
+        <text x="2" y="122">dark</text>
+        <text
+          class="target-label"
+          [attr.x]="rawX(targetRaw)"
+          y="122"
+          text-anchor="middle"
+        >
+          {{ gainTarget | percent: '1.0-0' }}
+        </text>
+        <text class="clip-label" x="638" y="122" text-anchor="end">clips</text>
+      </svg>
+      <p class="legend" *ngIf="bars">
+        <span class="key red"></span>red <span class="key green"></span>green
+        <span class="key blue"></span>blue
+      </p>
+      <div class="row tune-gain">
+        <button
+          type="button"
+          (click)="stepGain(-1)"
+          [disabled]="calibration.busy || t.settings.analogGainCode <= 0"
+        >
+          Darker
+        </button>
+        <span class="tune-big"
+          >{{ gain(t.settings.analogGainCode) | number: '1.2-2' }}×</span
+        >
+        <button
+          type="button"
+          (click)="stepGain(1)"
+          [disabled]="calibration.busy || gainAtMost"
+        >
+          Brighter
+        </button>
+      </div>
+      <help-box title="What this step is for">
+        <p>
+          Gain makes the picture brighter by boosting the sensor's signal. The
+          number shows how much: 4× is four times as bright as 1×.
+        </p>
+        <p>
+          <b>Set from the tags</b> picks the right gain for you. Use Darker and
+          Brighter only if you want to adjust it yourself.
+        </p>
+        <h3>What does 70% mean?</h3>
+        <p>
+          Think of the sensor as a glass and light as water. At 100% the glass
+          is full. Any more spills over, and everything that bright turns the
+          same solid white.
+        </p>
+        <p>
+          The bar shows how full the glass is for the white part of a tag.
+          Around 70% is bright and clear, with room left for a sunnier spot on
+          the field.
+        </p>
+        <h3>What does the graph show?</h3>
+        <p>
+          It counts how many spots on the tags are at each brightness. The bump
+          on the left is the black border. The bump on the right is the white
+          edge. The white bump should end near the dashed line and stay away
+          from the red one.
+        </p>
+        <h3>If it's still too dark</h3>
+        <p>
+          The gain only goes up to {{ gain(63) | number: '1.0-0' }}×. If that
+          isn't enough, add more light, or go back to the Shutter step and leave
+          the shutter open longer.
+        </p>
+        <h3>If you have more than one camera</h3>
+        <p>
+          They all share one gain. The camera that sees the brightest tags
+          decides how high it can go, so the others may end up a bit darker.
+          That's OK.
+        </p>
+      </help-box>
+    </ng-container>
+
+    <!-- Black level -->
+    <ng-container *ngIf="step === 'black'">
+      <div class="calibrate-head">
+        <h2>Black level</h2>
+      </div>
+      <p
+        class="guidance"
+        [class.ok]="t.blackMeasured && !blackTooBright"
+        [class.warn]="blackTooBright"
+      >
+        {{ blackTooBright ? 'Some light is getting in. Block it all and measure
+        again.' : t.blackMeasured ? 'Measured. Uncover the lens.' : 'Block every
+        bit of light from the lens, then press Measure.' }}
+      </p>
+      <p class="guidance-why">
+        {{ blackTooBright ? 'Most cameras read about ' + defaultBlack + ' in
+        total darkness.' : t.blackMeasured ? 'Then press Next.' : "Your hand
+        isn't enough: light leaks through. Most cameras don't need this step."
+        }}
+      </p>
+      <div class="readout">
+        <div>
+          <span class="value">{{ t.black | number: '1.0-0' }}</span>
+          <span class="label">
+            {{ t.blackMeasured ? 'black level, measured' : 'black level,
+            typical' }}
+          </span>
+        </div>
+        <div *ngIf="t.blackMeasured">
+          <span class="value">{{ t.readNoise | number: '1.2-2' }}</span>
+          <span class="label">speckle</span>
+        </div>
+      </div>
+      <div class="row">
+        <button
+          type="button"
+          (click)="action('MEASURE_BLACK')"
+          [disabled]="calibration.busy"
+        >
+          Measure
+        </button>
+        <button
+          type="button"
+          (click)="action('FORGET_BLACK')"
+          [disabled]="calibration.busy || !t.blackMeasured"
+        >
+          Go back to {{ defaultBlack }}
+        </button>
+      </div>
+      <help-box title="How to do this">
+        <ol class="hp-steps">
+          <li>
+            Put the lens cap on, or press the lens into black cloth or foam and
+            wrap it tightly. Turn off the room lights if you can.
+          </li>
+          <li>
+            The picture should be completely black. If you see a glow, light is
+            getting in.
+          </li>
+          <li>Press Measure, then uncover the lens.</li>
+        </ol>
+        <figure>
+          <svg
+            viewBox="0 0 280 92"
+            role="img"
+            aria-label="With the lens covered the sensor reads a little above zero: its black level. Brightness is measured up from there"
+          >
+            <defs>
+              <linearGradient id="hp-raw-ramp">
+                <stop offset="0" stop-color="#000"></stop>
+                <stop offset="1" stop-color="#fff"></stop>
+              </linearGradient>
+            </defs>
+            <rect
+              x="10"
+              y="28"
+              width="260"
+              height="22"
+              fill="url(#hp-raw-ramp)"
+            ></rect>
+            <path d="M32 22v34" class="hp-limit"></path>
+            <text x="10" y="70" class="hp-label start">0</text>
+            <text x="26" y="86" class="hp-label warn start">
+              black, about 42
+            </text>
+            <text x="270" y="70" class="hp-label end">1023</text>
+            <path d="M36 20H266M260 16l6 4-6 4" class="hp-dim"></path>
+            <text x="150" y="12" class="hp-label">
+              light, measured from black
+            </text>
+          </svg>
+          <figcaption>
+            You'd expect the sensor to read 0 in total darkness, but it reads
+            about 42. The camera needs to know that number so it can subtract
+            it.
+          </figcaption>
+        </figure>
+        <p>
+          42 is right for most of these cameras, so it's fine to skip this step.
+          If you measure with light getting in, the number comes out too high,
+          and that's worse than skipping.
+        </p>
+        <dl class="hp-terms">
+          <dt>Speckle</dt>
+          <dd>
+            How much the reading jumps around in the dark. Lower is better. More
+            gain makes it bigger.
+          </dd>
+        </dl>
+      </help-box>
+    </ng-container>
+
+    <!-- White balance -->
+    <ng-container *ngIf="step === 'wb'">
+      <div class="calibrate-head">
+        <h2>White balance</h2>
+      </div>
+      <p
+        class="guidance"
+        [class.ok]="neutral"
+        [class.warn]="cast !== null && !neutral"
+      >
+        {{ cast === null ? "The camera can't see a tag." : neutral ? 'Good.
+        White looks white.' : 'White looks tinted. Press Set from the tags.' }}
+      </p>
+      <div class="readout tune-cast" *ngIf="cast as c">
+        <div>
+          <span class="swatch big" [style.background]="castColor"></span>
+          <span class="label">how white looks</span>
+        </div>
+        <div>
+          <span class="value">{{ c.red | number: '1.3-3' }}</span>
+          <span class="label">red, aim for 1</span>
+        </div>
+        <div>
+          <span class="value">{{ c.blue | number: '1.3-3' }}</span>
+          <span class="label">blue, aim for 1</span>
+        </div>
+      </div>
+      <div class="row">
+        <label>
+          Red
+          <input
+            type="number"
+            min="1"
+            max="511"
+            [ngModel]="t.settings.whiteBalance[0]"
+            (change)="setBalance(0, +$any($event.target).value)"
+          />
+        </label>
+        <label>
+          Green
+          <input
+            type="number"
+            [ngModel]="t.settings.whiteBalance[1]"
+            disabled
+          />
+        </label>
+        <label>
+          Blue
+          <input
+            type="number"
+            min="1"
+            max="511"
+            [ngModel]="t.settings.whiteBalance[2]"
+            (change)="setBalance(2, +$any($event.target).value)"
+          />
+        </label>
+        <button
+          type="button"
+          (click)="identity()"
+          [disabled]="calibration.busy"
+        >
+          Reset
+        </button>
+      </div>
+      <help-box title="What this step is for">
+        <p>
+          Lights have a color, even when your eyes don't notice. Indoor lights
+          are often a little orange, and that makes white paper look orange to a
+          camera.
+        </p>
+        <figure>
+          <svg
+            viewBox="0 0 280 96"
+            role="img"
+            aria-label="Under warm light a tag's white looks orange to the sensor; balanced, it's neutral"
+          >
+            <rect
+              x="30"
+              y="8"
+              width="70"
+              height="56"
+              rx="4"
+              class="hp-warm"
+            ></rect>
+            <rect
+              x="180"
+              y="8"
+              width="70"
+              height="56"
+              rx="4"
+              class="hp-paper"
+            ></rect>
+            <path d="M116 36h48M158 32l6 4-6 4" class="hp-dim"></path>
+            <text x="65" y="82" class="hp-label">as the sensor sees it</text>
+            <text x="215" y="82" class="hp-label ok">balanced</text>
+          </svg>
+          <figcaption>
+            White balance turns red and blue up or down until the white part of
+            a tag really looks white.
+          </figcaption>
+        </figure>
+        <ol class="hp-steps">
+          <li>Make sure the camera can see a tag.</li>
+          <li>Press Set from the tags.</li>
+          <li>Red and blue should both read very close to 1.</li>
+        </ol>
+        <dl class="hp-terms">
+          <dt>Red, Blue</dt>
+          <dd>
+            How bright each color is compared to green. If blue reads 0.5,
+            there's half as much blue as there should be.
+          </dd>
+          <dt>The boxes</dt>
+          <dd>
+            How much each color is boosted. 64 means no change, 128 means
+            doubled.
+          </dd>
+          <dt>Reset</dt>
+          <dd>Turns white balance off, so you can see what it was fixing.</dd>
+        </dl>
+        <p>Each camera has its own white balance.</p>
+      </help-box>
+    </ng-container>
+
+    <!-- Color -->
+    <ng-container *ngIf="step === 'color'">
+      <div class="calibrate-head">
+        <h2>Color</h2>
+      </div>
+      <p
+        class="guidance"
+        [class.ok]="colorState.kind === 'ok'"
+        [class.warn]="colorState.kind === 'warn'"
+      >
+        {{ colorState.say }}
+      </p>
+      <p class="guidance-why">{{ colorState.why }}</p>
+      <div class="readout" *ngIf="meanDeltaE !== null">
+        <div>
+          <span
+            class="value"
+            [class.ok]="colorState.kind === 'ok'"
+            [class.bad]="deltaEWord(meanDeltaE) === 'off'"
+          >
+            {{ meanDeltaE | number: '1.1-1' }}
+          </span>
+          <span class="label">average color error, aim for under 6</span>
+        </div>
+      </div>
+      <div class="row">
+        <button
+          type="button"
+          [class.primary]="!t.chartCaptured"
+          (click)="captureChart()"
+          [disabled]="calibration.busy || lookingForChart"
+        >
+          {{ t.chartCaptured ? 'Capture again' : 'Capture the chart' }}
+        </button>
+        <button
+          type="button"
+          [class.primary]="t.chartCaptured && !t.settings.colorMatrix"
+          (click)="action('FIT_COLOR')"
+          [disabled]="calibration.busy || !t.chartCaptured"
+        >
+          Fix the colors
+        </button>
+        <button
+          type="button"
+          (click)="factoryMatrix()"
+          [disabled]="calibration.busy"
+        >
+          Use factory colors
+        </button>
+        <button
+          type="button"
+          (click)="forgetChart()"
+          [disabled]="calibration.busy || !t.chartCaptured"
+        >
+          Forget the chart
+        </button>
+      </div>
+      <div class="tune-chart" *ngIf="t.chartError.length === 24">
+        <div
+          class="patch"
+          *ngFor="let reference of checker; let i = index"
+          [style.background]="rgb(reference)"
+          [title]="'ΔE ' + (t.chartError[i] | number: '1.1-1')"
+        >
+          <span [class]="deltaEWord(t.chartError[i]!)"
+            >{{ t.chartError[i] | number: '1.0-0' }}</span
+          >
+        </div>
+      </div>
+      <p class="guidance-why" *ngIf="meanDeltaE !== null">
+        The number on each square is how far off that color is. Under 3 is hard
+        to see. Over 6 is easy to see.
+      </p>
+      <help-box title="How to do this">
+        <p>
+          This step is optional. It needs a color chart: a card with 24 squares
+          of known colors, sold as a ColorChecker. Without one, press Next.
+          AprilTags are black and white, so the robot finds them just as well
+          either way.
+        </p>
+        <figure>
+          <svg
+            viewBox="0 0 280 120"
+            role="img"
+            aria-label="A 24 patch color chart: four rows of six known colors"
+          >
+            <rect
+              x="40"
+              y="4"
+              width="200"
+              height="112"
+              rx="6"
+              class="hp-chart-card"
+            ></rect>
+            <rect
+              *ngFor="let c of checker; let i = index"
+              [attr.x]="48 + (i % 6) * 32"
+              [attr.y]="12 + ((i - (i % 6)) / 6) * 26"
+              width="26"
+              height="20"
+              rx="2"
+              [attr.fill]="rgb(c)"
+            ></rect>
+          </svg>
+          <figcaption>
+            The page knows the true color of every square. It compares them with
+            what the camera sees.
+          </figcaption>
+        </figure>
+        <ol class="hp-steps">
+          <li>
+            Hold the chart flat toward the camera, close enough to fill about a
+            third of the picture. Avoid shiny reflections.
+          </li>
+          <li>Press Capture the chart. You can put it away after that.</li>
+          <li>Press Fix the colors. The color error should go down.</li>
+        </ol>
+        <h3>Is my number good?</h3>
+        <dl class="hp-terms">
+          <dt>Under 3</dt>
+          <dd>Great. You'd have a hard time seeing any difference.</dd>
+          <dt>3 to 6</dt>
+          <dd>Good. A small difference if you look closely.</dd>
+          <dt>Over 6</dt>
+          <dd>
+            Not good. Try again with even light, no glare, and white balance set
+            first.
+          </dd>
+        </dl>
+        <p>
+          Good colors help people watching the video, and any code that looks
+          for colored game pieces.
+        </p>
+        <p>
+          <b>Use factory colors</b> goes back to the settings the sensor's maker
+          picked.
+        </p>
+      </help-box>
+    </ng-container>
+
+    <!-- White level -->
+    <ng-container *ngIf="step === 'wl'">
+      <div class="calibrate-head">
+        <h2>White level</h2>
+      </div>
+      <p
+        class="guidance"
+        [class.ok]="whiteLevelOk"
+        [class.warn]="whiteOutNow !== null && !whiteLevelOk"
+      >
+        {{ whiteOutNow === null ? "The camera can't see a tag." : whiteLevelOk ?
+        'Good. The picture is bright enough.' : whiteOutNow > whiteOut ? 'Too
+        bright. Press Set from the tags.' : 'Too dark. Press Set from the tags.'
+        }}
+      </p>
+      <p class="guidance-why">
+        Tag white is at
+        <b class="white-now"
+          >{{ whiteOutNow !== null ? (whiteOutNow | number: '1.0-0') : '–' }}</b
+        >. Aim for {{ whiteOut }}. The brightest a picture can be is 255.
+      </p>
+      <svg
+        class="tune-ramp"
+        viewBox="0 0 300 46"
+        role="img"
+        aria-label="Where tag white comes out, from 0 to 255, and where it should"
+      >
+        <defs>
+          <linearGradient id="tune-gray-ramp">
+            <stop offset="0" stop-color="#000"></stop>
+            <stop offset="1" stop-color="#fff"></stop>
+          </linearGradient>
+        </defs>
+        <rect
+          x="0"
+          y="8"
+          width="300"
+          height="16"
+          fill="url(#tune-gray-ramp)"
+        ></rect>
+        <line
+          class="aim"
+          [attr.x1]="rampX(whiteOut)"
+          [attr.x2]="rampX(whiteOut)"
+          y1="2"
+          y2="30"
+        ></line>
+        <path
+          *ngIf="whiteOutNow !== null"
+          class="now"
+          [class.ok]="whiteLevelOk"
+          [attr.d]="'M' + rampX(whiteOutNow) + ' 26l-5 8h10z'"
+        ></path>
+        <text x="0" y="44">0</text>
+        <text [attr.x]="rampX(whiteOut)" y="44" text-anchor="middle">
+          {{ whiteOut }}
+        </text>
+        <text x="300" y="44" text-anchor="end">255</text>
+      </svg>
+      <div class="row">
+        <label>
+          White level
+          <input
+            type="number"
+            min="50"
+            max="8000"
+            step="10"
+            [ngModel]="whole(t.settings.whiteLevel)"
+            (change)="setWhiteLevel(+$any($event.target).value)"
+          />
+        </label>
+      </div>
+      <help-box title="What this step is for">
+        <p>
+          This sets how bright the finished picture is. In a picture, 0 is black
+          and 255 is the brightest white there is.
+        </p>
+        <figure>
+          <svg
+            viewBox="0 0 280 80"
+            role="img"
+            aria-label="Brightness from 0 to 255 in the camera's picture: tag white at 205, with room above for brighter things"
+          >
+            <defs>
+              <linearGradient id="hp-gray-ramp">
+                <stop offset="0" stop-color="#000"></stop>
+                <stop offset="1" stop-color="#fff"></stop>
+              </linearGradient>
+            </defs>
+            <rect
+              x="10"
+              y="28"
+              width="260"
+              height="22"
+              fill="url(#hp-gray-ramp)"
+            ></rect>
+            <path d="M219 20v36" class="hp-limit"></path>
+            <text x="213" y="16" class="hp-label warn end">tag white</text>
+            <path d="M222 20H270M222 17v6M270 17v6" class="hp-dim"></path>
+            <text x="246" y="14" class="hp-label">room</text>
+            <text x="10" y="72" class="hp-label start">0</text>
+            <text x="219" y="72" class="hp-label warn">205</text>
+            <text x="270" y="72" class="hp-label end">255</text>
+          </svg>
+          <figcaption>
+            The white part of a tag should be bright, but not all the way at the
+            top. 205 leaves room for brighter things, like a lit sign.
+          </figcaption>
+        </figure>
+        <ol class="hp-steps">
+          <li>Make sure the camera can see a tag.</li>
+          <li>
+            Press Set from the tags. The arrow should land on the dashed line.
+          </li>
+        </ol>
+        <p>
+          If you type a number yourself, a <b>lower</b> white level makes the
+          picture brighter. It's the sensor reading that turns into full white.
+        </p>
+        <h3>How is this different from gain?</h3>
+        <p>
+          Gain boosts the signal inside the sensor. This just multiplies the
+          numbers afterward, so it makes the speckles brighter too. That's why
+          you set the gain first.
+        </p>
+        <p>Each camera has its own white level.</p>
+      </help-box>
+    </ng-container>
+
+    <!-- Sharpen and denoise -->
+    <ng-container *ngIf="step === 'filters'">
+      <div class="calibrate-head">
+        <h2>Sharpen and denoise</h2>
+      </div>
+      <p class="guidance" [class.ok]="filtersOff" [class.warn]="!filtersOff">
+        {{ filtersOff ? 'Good. Both are off. Press Next.' : 'Turn both off. The
+        robot finds tags better without them.' }}
+      </p>
+      <div class="row">
+        <label>
+          Denoise
+          <select
+            [ngModel]="t.settings.noiseFilter"
+            (ngModelChange)="setNoiseFilter(+$event)"
+          >
+            <option *ngFor="let n of noiseFilters" [ngValue]="n.value">
+              {{ n.name }}
+            </option>
+          </select>
+        </label>
+        <label>
+          Sharpen, 0 means off
+          <input
+            type="number"
+            min="0"
+            max="255"
+            [ngModel]="t.settings.sharpness"
+            (change)="setSharpness(+$any($event.target).value)"
+          />
+        </label>
+      </div>
+      <help-box title="What these do">
+        <p>
+          Photo cameras use these to make pictures look nicer to people. The
+          robot cares about finding the exact edges of a tag, and both of these
+          move edges a little. Leave them off.
+        </p>
+        <figure>
+          <svg
+            viewBox="0 0 280 110"
+            role="img"
+            aria-label="A row of pixels across a tag edge: sharpened, the dark side gets darker and the bright side brighter, halos beside the edge"
+          >
+            <rect x="80" y="14" width="18" height="24" fill="#2d2d2d"></rect>
+            <rect x="98" y="14" width="18" height="24" fill="#2d2d2d"></rect>
+            <rect x="116" y="14" width="18" height="24" fill="#2d2d2d"></rect>
+            <rect x="134" y="14" width="18" height="24" fill="#323232"></rect>
+            <rect x="152" y="14" width="18" height="24" fill="#5a5a5a"></rect>
+            <rect x="170" y="14" width="18" height="24" fill="#a0a0a0"></rect>
+            <rect x="188" y="14" width="18" height="24" fill="#c8c8c8"></rect>
+            <rect x="206" y="14" width="18" height="24" fill="#cdcdcd"></rect>
+            <rect x="224" y="14" width="18" height="24" fill="#cdcdcd"></rect>
+            <rect x="242" y="14" width="18" height="24" fill="#cdcdcd"></rect>
+            <text x="72" y="30" class="hp-label end">as seen</text>
+            <rect x="80" y="54" width="18" height="24" fill="#2d2d2d"></rect>
+            <rect x="98" y="54" width="18" height="24" fill="#2d2d2d"></rect>
+            <rect x="116" y="54" width="18" height="24" fill="#282828"></rect>
+            <rect x="134" y="54" width="18" height="24" fill="#0f0f0f"></rect>
+            <rect x="152" y="54" width="18" height="24" fill="#3c3c3c"></rect>
+            <rect x="170" y="54" width="18" height="24" fill="#bebebe"></rect>
+            <rect x="188" y="54" width="18" height="24" fill="#ebebeb"></rect>
+            <rect x="206" y="54" width="18" height="24" fill="#d2d2d2"></rect>
+            <rect x="224" y="54" width="18" height="24" fill="#cdcdcd"></rect>
+            <rect x="242" y="54" width="18" height="24" fill="#cdcdcd"></rect>
+            <text x="72" y="70" class="hp-label end">sharpened</text>
+            <path d="M143 80v6" class="hp-dim"></path>
+            <text x="143" y="100" class="hp-label warn">halo</text>
+            <path d="M197 80v6" class="hp-dim"></path>
+            <text x="197" y="100" class="hp-label warn">halo</text>
+          </svg>
+          <figcaption>
+            <b>Sharpen</b> makes edges stand out by making the dark side darker
+            and the bright side brighter. That adds fake outlines called halos.
+          </figcaption>
+        </figure>
+        <figure>
+          <svg
+            viewBox="0 0 280 110"
+            role="img"
+            aria-label="A flat gray patch with fine grain, and the same patch denoised, its grain turned into blotches"
+          >
+            <rect x="20" y="8" width="11" height="11" fill="#7a7a7a"></rect>
+            <rect x="31" y="8" width="11" height="11" fill="#8b8b8b"></rect>
+            <rect x="42" y="8" width="11" height="11" fill="#7b7b7b"></rect>
+            <rect x="53" y="8" width="11" height="11" fill="#797979"></rect>
+            <rect x="64" y="8" width="11" height="11" fill="#6c6c6c"></rect>
+            <rect x="75" y="8" width="11" height="11" fill="#7b7b7b"></rect>
+            <rect x="86" y="8" width="11" height="11" fill="#989898"></rect>
+            <rect x="97" y="8" width="11" height="11" fill="#898989"></rect>
+            <rect x="108" y="8" width="11" height="11" fill="#979797"></rect>
+            <rect x="119" y="8" width="11" height="11" fill="#858585"></rect>
+            <rect x="20" y="19" width="11" height="11" fill="#898989"></rect>
+            <rect x="31" y="19" width="11" height="11" fill="#848484"></rect>
+            <rect x="42" y="19" width="11" height="11" fill="#5b5b5b"></rect>
+            <rect x="53" y="19" width="11" height="11" fill="#939393"></rect>
+            <rect x="64" y="19" width="11" height="11" fill="#8b8b8b"></rect>
+            <rect x="75" y="19" width="11" height="11" fill="#8b8b8b"></rect>
+            <rect x="86" y="19" width="11" height="11" fill="#5b5b5b"></rect>
+            <rect x="97" y="19" width="11" height="11" fill="#5a5a5a"></rect>
+            <rect x="108" y="19" width="11" height="11" fill="#6c6c6c"></rect>
+            <rect x="119" y="19" width="11" height="11" fill="#767676"></rect>
+            <rect x="20" y="30" width="11" height="11" fill="#878787"></rect>
+            <rect x="31" y="30" width="11" height="11" fill="#7f7f7f"></rect>
+            <rect x="42" y="30" width="11" height="11" fill="#8b8b8b"></rect>
+            <rect x="53" y="30" width="11" height="11" fill="#727272"></rect>
+            <rect x="64" y="30" width="11" height="11" fill="#878787"></rect>
+            <rect x="75" y="30" width="11" height="11" fill="#898989"></rect>
+            <rect x="86" y="30" width="11" height="11" fill="#717171"></rect>
+            <rect x="97" y="30" width="11" height="11" fill="#a6a6a6"></rect>
+            <rect x="108" y="30" width="11" height="11" fill="#8c8c8c"></rect>
+            <rect x="119" y="30" width="11" height="11" fill="#9a9a9a"></rect>
+            <rect x="20" y="41" width="11" height="11" fill="#727272"></rect>
+            <rect x="31" y="41" width="11" height="11" fill="#707070"></rect>
+            <rect x="42" y="41" width="11" height="11" fill="#787878"></rect>
+            <rect x="53" y="41" width="11" height="11" fill="#7e7e7e"></rect>
+            <rect x="64" y="41" width="11" height="11" fill="#8e8e8e"></rect>
+            <rect x="75" y="41" width="11" height="11" fill="#858585"></rect>
+            <rect x="86" y="41" width="11" height="11" fill="#767676"></rect>
+            <rect x="97" y="41" width="11" height="11" fill="#6b6b6b"></rect>
+            <rect x="108" y="41" width="11" height="11" fill="#757575"></rect>
+            <rect x="119" y="41" width="11" height="11" fill="#9b9b9b"></rect>
+            <rect x="20" y="52" width="11" height="11" fill="#6e6e6e"></rect>
+            <rect x="31" y="52" width="11" height="11" fill="#858585"></rect>
+            <rect x="42" y="52" width="11" height="11" fill="#898989"></rect>
+            <rect x="53" y="52" width="11" height="11" fill="#5f5f5f"></rect>
+            <rect x="64" y="52" width="11" height="11" fill="#818181"></rect>
+            <rect x="75" y="52" width="11" height="11" fill="#9d9d9d"></rect>
+            <rect x="86" y="52" width="11" height="11" fill="#545454"></rect>
+            <rect x="97" y="52" width="11" height="11" fill="#797979"></rect>
+            <rect x="108" y="52" width="11" height="11" fill="#7e7e7e"></rect>
+            <rect x="119" y="52" width="11" height="11" fill="#6e6e6e"></rect>
+            <rect x="20" y="63" width="11" height="11" fill="#8b8b8b"></rect>
+            <rect x="31" y="63" width="11" height="11" fill="#7f7f7f"></rect>
+            <rect x="42" y="63" width="11" height="11" fill="#606060"></rect>
+            <rect x="53" y="63" width="11" height="11" fill="#929292"></rect>
+            <rect x="64" y="63" width="11" height="11" fill="#8f8f8f"></rect>
+            <rect x="75" y="63" width="11" height="11" fill="#959595"></rect>
+            <rect x="86" y="63" width="11" height="11" fill="#a0a0a0"></rect>
+            <rect x="97" y="63" width="11" height="11" fill="#888888"></rect>
+            <rect x="108" y="63" width="11" height="11" fill="#838383"></rect>
+            <rect x="119" y="63" width="11" height="11" fill="#636363"></rect>
+            <rect x="20" y="74" width="11" height="11" fill="#8e8e8e"></rect>
+            <rect x="31" y="74" width="11" height="11" fill="#737373"></rect>
+            <rect x="42" y="74" width="11" height="11" fill="#767676"></rect>
+            <rect x="53" y="74" width="11" height="11" fill="#646464"></rect>
+            <rect x="64" y="74" width="11" height="11" fill="#6b6b6b"></rect>
+            <rect x="75" y="74" width="11" height="11" fill="#747474"></rect>
+            <rect x="86" y="74" width="11" height="11" fill="#9c9c9c"></rect>
+            <rect x="97" y="74" width="11" height="11" fill="#535353"></rect>
+            <rect x="108" y="74" width="11" height="11" fill="#606060"></rect>
+            <rect x="119" y="74" width="11" height="11" fill="#858585"></rect>
+            <text x="75" y="104" class="hp-label">noise: fine grain</text>
+            <rect x="150" y="8" width="11" height="11" fill="#858585"></rect>
+            <rect x="161" y="8" width="11" height="11" fill="#7b7b7b"></rect>
+            <rect x="172" y="8" width="11" height="11" fill="#7d7d7d"></rect>
+            <rect x="183" y="8" width="11" height="11" fill="#707070"></rect>
+            <rect x="194" y="8" width="11" height="11" fill="#7b7b7b"></rect>
+            <rect x="205" y="8" width="11" height="11" fill="#7c7c7c"></rect>
+            <rect x="216" y="8" width="11" height="11" fill="#7f7f7f"></rect>
+            <rect x="227" y="8" width="11" height="11" fill="#848484"></rect>
+            <rect x="238" y="8" width="11" height="11" fill="#828282"></rect>
+            <rect x="249" y="8" width="11" height="11" fill="#868686"></rect>
+            <rect x="150" y="19" width="11" height="11" fill="#888888"></rect>
+            <rect x="161" y="19" width="11" height="11" fill="#7f7f7f"></rect>
+            <rect x="172" y="19" width="11" height="11" fill="#7c7c7c"></rect>
+            <rect x="183" y="19" width="11" height="11" fill="#787878"></rect>
+            <rect x="194" y="19" width="11" height="11" fill="#828282"></rect>
+            <rect x="205" y="19" width="11" height="11" fill="#7d7d7d"></rect>
+            <rect x="216" y="19" width="11" height="11" fill="#7f7f7f"></rect>
+            <rect x="227" y="19" width="11" height="11" fill="#7f7f7f"></rect>
+            <rect x="238" y="19" width="11" height="11" fill="#8a8a8a"></rect>
+            <rect x="249" y="19" width="11" height="11" fill="#8d8d8d"></rect>
+            <rect x="150" y="30" width="11" height="11" fill="#7e7e7e"></rect>
+            <rect x="161" y="30" width="11" height="11" fill="#767676"></rect>
+            <rect x="172" y="30" width="11" height="11" fill="#767676"></rect>
+            <rect x="183" y="30" width="11" height="11" fill="#808080"></rect>
+            <rect x="194" y="30" width="11" height="11" fill="#8d8d8d"></rect>
+            <rect x="205" y="30" width="11" height="11" fill="#7f7f7f"></rect>
+            <rect x="216" y="30" width="11" height="11" fill="#737373"></rect>
+            <rect x="227" y="30" width="11" height="11" fill="#696969"></rect>
+            <rect x="238" y="30" width="11" height="11" fill="#818181"></rect>
+            <rect x="249" y="30" width="11" height="11" fill="#8f8f8f"></rect>
+            <rect x="150" y="41" width="11" height="11" fill="#727272"></rect>
+            <rect x="161" y="41" width="11" height="11" fill="#7b7b7b"></rect>
+            <rect x="172" y="41" width="11" height="11" fill="#757575"></rect>
+            <rect x="183" y="41" width="11" height="11" fill="#7d7d7d"></rect>
+            <rect x="194" y="41" width="11" height="11" fill="#838383"></rect>
+            <rect x="205" y="41" width="11" height="11" fill="#7f7f7f"></rect>
+            <rect x="216" y="41" width="11" height="11" fill="#7c7c7c"></rect>
+            <rect x="227" y="41" width="11" height="11" fill="#727272"></rect>
+            <rect x="238" y="41" width="11" height="11" fill="#8a8a8a"></rect>
+            <rect x="249" y="41" width="11" height="11" fill="#8f8f8f"></rect>
+            <rect x="150" y="52" width="11" height="11" fill="#747474"></rect>
+            <rect x="161" y="52" width="11" height="11" fill="#727272"></rect>
+            <rect x="172" y="52" width="11" height="11" fill="#737373"></rect>
+            <rect x="183" y="52" width="11" height="11" fill="#7c7c7c"></rect>
+            <rect x="194" y="52" width="11" height="11" fill="#8f8f8f"></rect>
+            <rect x="205" y="52" width="11" height="11" fill="#8e8e8e"></rect>
+            <rect x="216" y="52" width="11" height="11" fill="#838383"></rect>
+            <rect x="227" y="52" width="11" height="11" fill="#747474"></rect>
+            <rect x="238" y="52" width="11" height="11" fill="#757575"></rect>
+            <rect x="249" y="52" width="11" height="11" fill="#757575"></rect>
+            <rect x="150" y="63" width="11" height="11" fill="#818181"></rect>
+            <rect x="161" y="63" width="11" height="11" fill="#787878"></rect>
+            <rect x="172" y="63" width="11" height="11" fill="#6d6d6d"></rect>
+            <rect x="183" y="63" width="11" height="11" fill="#6e6e6e"></rect>
+            <rect x="194" y="63" width="11" height="11" fill="#7e7e7e"></rect>
+            <rect x="205" y="63" width="11" height="11" fill="#8b8b8b"></rect>
+            <rect x="216" y="63" width="11" height="11" fill="#828282"></rect>
+            <rect x="227" y="63" width="11" height="11" fill="#737373"></rect>
+            <rect x="238" y="63" width="11" height="11" fill="#666666"></rect>
+            <rect x="249" y="63" width="11" height="11" fill="#666666"></rect>
+            <rect x="150" y="74" width="11" height="11" fill="#8b8b8b"></rect>
+            <rect x="161" y="74" width="11" height="11" fill="#777777"></rect>
+            <rect x="172" y="74" width="11" height="11" fill="#666666"></rect>
+            <rect x="183" y="74" width="11" height="11" fill="#666666"></rect>
+            <rect x="194" y="74" width="11" height="11" fill="#717171"></rect>
+            <rect x="205" y="74" width="11" height="11" fill="#8d8d8d"></rect>
+            <rect x="216" y="74" width="11" height="11" fill="#818181"></rect>
+            <rect x="227" y="74" width="11" height="11" fill="#747474"></rect>
+            <rect x="238" y="74" width="11" height="11" fill="#5c5c5c"></rect>
+            <rect x="249" y="74" width="11" height="11" fill="#6a6a6a"></rect>
+            <text x="205" y="104" class="hp-label">denoised: blotches</text>
+          </svg>
+          <figcaption>
+            <b>Denoise</b> smooths out speckles by blending each pixel with the
+            ones around it. The speckles turn into blotches, which can bend an
+            edge.
+          </figcaption>
+        </figure>
+      </help-box>
+    </ng-container>
+
+    <!-- Verify -->
+    <ng-container *ngIf="step === 'verify'">
+      <div class="calibrate-head">
+        <h2>Verify</h2>
+      </div>
+      <p class="guidance" [class.ok]="t.saved">
+        {{ measuring ? 'Checking the picture. Keep the tags still.' : t.saved ?
+        "Saved. You're done with this camera." : 'Done checking. Press Save,
+        under the steps.' }}
+      </p>
+      <p class="guidance-why" *ngIf="t.saved && !measuring">
+        Press Done, under the steps.
+      </p>
+      <div class="verify-progress" *ngIf="measuring">
+        <progress
+          max="200"
+          [value]="t.verify?.frames ?? 0"
+          aria-label="Pictures checked"
+        ></progress>
+        <span>{{ verifyDone | percent: '1.0-0' }}</span>
+      </div>
+      <dl class="tune-verify" *ngIf="!measuring && t.verify as v">
+        <dt>Tags found</dt>
+        <dd>{{ v.detections | number: '1.1-1' }}</dd>
+        <dt>Corner wobble</dt>
+        <dd>{{ v.jitterPx | number: '1.3-3' }} px</dd>
+        <dt>Clearness</dt>
+        <dd>{{ v.contrastToNoise | number: '1.0-0' }}</dd>
+        <dt>Tag white</dt>
+        <dd [class.warn]="whiteOff(v.tagWhite)">
+          <span class="swatch" [style.background]="rgb(v.tagWhite)"></span>
+          {{ v.tagWhite[0] | number: '1.0-0' }}<ng-container *ngIf="!plain"
+            >, {{ v.tagWhite[1] | number: '1.0-0' }}, {{ v.tagWhite[2] | number:
+            '1.0-0' }}</ng-container
+          >
+        </dd>
+      </dl>
+      <h3>Settings</h3>
+      <dl class="tune-settings">
+        <dt>Shutter</dt>
+        <dd>{{ shutterText(t.settings.shutterUs) }}</dd>
+        <ng-container *ngIf="plain">
+          <dt>Gain</dt>
+          <dd>{{ t.settings.gain }}</dd>
+        </ng-container>
+        <ng-container *ngIf="!plain">
+          <dt>Analog gain</dt>
+          <dd>{{ gain(t.settings.analogGainCode) | number: '1.2-2' }}×</dd>
+          <dt>White balance</dt>
+          <dd>{{ t.settings.whiteBalance.join(', ') }}</dd>
+          <dt>White level</dt>
+          <dd>{{ t.settings.whiteLevel | number: '1.0-0' }}</dd>
+          <dt>Color</dt>
+          <dd>{{ t.settings.colorMatrix ? 'fitted' : 'factory' }}</dd>
+          <dt>Denoise, sharpen</dt>
+          <dd>
+            {{ noiseName }}, {{ t.settings.sharpness === 0 ? 'off' :
+            t.settings.sharpness }}
+          </dd>
+        </ng-container>
+      </dl>
+      <div class="row">
+        <button
+          type="button"
+          (click)="action('VERIFY')"
+          [disabled]="calibration.busy || measuring"
+        >
+          Check again
+        </button>
+      </div>
+      <help-box title="What this step is for">
+        <p>
+          This checks your settings on 200 finished pictures, the same kind the
+          robot uses. Keep the tags and the camera still until the bar is full.
+        </p>
+        <dl class="hp-terms">
+          <dt>Tags found</dt>
+          <dd>
+            How many tags it finds in each picture. It should match how many are
+            there.
+          </dd>
+          <dt>Corner wobble</dt>
+          <dd>
+            How much a tag's corners seem to move when nothing is moving. Lower
+            is better.
+          </dd>
+          <dt>Clearness</dt>
+          <dd>
+            How well black and white stand out from the speckles. Higher is
+            better.
+          </dd>
+          <dt>Tag white</dt>
+          <dd>
+            {{ plain ? 'How bright the white part of a tag is. It' : 'The red,
+            green and blue in the white part of a tag. All three' }} should be
+            close to {{ whiteOut }}.
+          </dd>
+        </dl>
+        <h3>What Save does</h3>
+        <p>
+          The shutter and gain are saved for every camera.
+          <ng-container *ngIf="!plain"
+            >The rest is saved just for this one.</ng-container
+          >
+          The robot keeps them even when you deploy new code. You can download
+          them from the Settings tab to add to your code.
+        </p>
+      </help-box>
+    </ng-container>
+
+    <div class="tune-next" *ngIf="nextStep || fromTags">
+      <button
+        type="button"
+        *ngIf="fromTags as set"
+        (click)="set()"
+        [disabled]="calibration.busy || t.tags.length === 0"
+      >
+        Set from the tags
+      </button>
+      <button
+        type="button"
+        class="primary"
+        *ngIf="nextStep as after"
+        (click)="next()"
+      >
+        Next: {{ after.name }}
+      </button>
+    </div>
+  </section>
+</div>

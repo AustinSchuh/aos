@@ -1,0 +1,93 @@
+<section
+  class="card camera-calibration"
+  *ngFor="let camera of shown; trackBy: byNumber"
+>
+  <div class="calibrate-head">
+    <h2>
+      Camera {{ camera }}
+      <span class="card-id">{{ modelText(camera) }}</span>
+    </h2>
+  </div>
+  <!-- Keep this line when it's empty, so that the tables line up between cameras. -->
+  <p class="in-use" [class.warn]="useText(camera)?.warn">
+    {{ useText(camera)?.text ?? '&nbsp;' }}
+  </p>
+  <p class="warn" *ngIf="flashes.get(camera)?.error as error">
+    Couldn't read the camera's flash: {{ error }}
+  </p>
+  <table *ngIf="columns(camera) as cols" [class.two]="cols.length > 1">
+    <tr>
+      <th></th>
+      <th *ngFor="let col of cols; trackBy: byIndex" [class.used]="col.used">
+        {{ col.title }}<small *ngIf="col.used">in use</small>
+      </th>
+    </tr>
+    <tr
+      *ngFor="let row of rows(cols); trackBy: byIndex"
+      [class.differs]="row.differs"
+    >
+      <th>{{ row.name }}</th>
+      <td
+        *ngFor="let cell of row.cells; trackBy: byIndex"
+        [class.warn]="cell.warn"
+      >
+        {{ cell.text }}
+      </td>
+    </tr>
+    <tr *ngIf="position(camera) as p">
+      <th>Position</th>
+      <td
+        *ngFor="let col of cols; trackBy: byIndex"
+        [class.warn]="col.checkedIn && !p.set"
+      >
+        {{ col.checkedIn ? (p.set ? 'Set' : 'Not set up') : '–' }}
+      </td>
+    </tr>
+  </table>
+  <ng-container *ngIf="mapped(camera) as lens">
+    <h3>Distortion map</h3>
+    <distortion-map
+      [lens]="lens"
+      [width]="size(lens)[0]"
+      [height]="size(lens)[1]"
+      [scaleMax]="distortionScale"
+    ></distortion-map>
+  </ng-container>
+  <help-box [compact]="true" title="About camera calibrations">
+    <p>
+      No lens is perfect: every one bends the picture a little. A camera's
+      <b>calibration</b> describes exactly how, so the robot can correct for it.
+      You make one on the Intrinsics tab.
+    </p>
+    <p>
+      It can be stored in two places. <b>Checked in</b> means it's in the
+      robot's code. <b>In the camera</b> means it's stored inside the camera, so
+      it follows the camera if you move it to another robot. If both have one,
+      the robot uses the one in the camera. Only KAYETON cameras can store one.
+    </p>
+    <p>
+      A yellow row means the two places don't match. If you didn't expect that,
+      save and check in the newer one.
+    </p>
+    <dl class="hp-terms">
+      <dt>Position</dt>
+      <dd>
+        Where the camera is on the robot. Without it, the robot can't use this
+        camera to find itself on the field.
+      </dd>
+      <dt>Focal, center</dt>
+      <dd>
+        How zoomed in the lens is, and which pixel is at its exact center.
+      </dd>
+      <dt>View</dt>
+      <dd>How wide and how tall an area the camera sees, in degrees.</dd>
+      <dt>Error</dt>
+      <dd>How well the calibration fits, in pixels. Lower is better.</dd>
+      <dt>Distortion map</dt>
+      <dd>
+        How far the lens moves each part of the picture from where a perfect
+        lens would put it.
+      </dd>
+    </dl>
+  </help-box>
+</section>

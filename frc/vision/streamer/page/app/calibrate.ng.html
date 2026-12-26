@@ -1,0 +1,1071 @@
+<section class="card calibrate-start" *ngIf="!running">
+  <h2>Camera Intrinsics</h2>
+  <p>
+    Measures the lens's focal length, center and distortion, from a ChArUco
+    board you hold up to the camera.
+  </p>
+  <div class="row">
+    <label>
+      Camera
+      <select [ngModel]="cameraChoice" (ngModelChange)="camera = +$event">
+        <option *ngFor="let c of cameras" [ngValue]="c">Camera {{ c }}</option>
+      </select>
+    </label>
+    <button
+      type="button"
+      class="primary"
+      (click)="start()"
+      [disabled]="
+        calibration.busy ||
+        cameraChoice === null ||
+        calibration.focusing ||
+        calibration.tuning
+      "
+    >
+      Start calibrating
+    </button>
+  </div>
+  <p class="warn" *ngIf="calibration.error">{{ calibration.error }}</p>
+</section>
+
+<div
+  class="step-layout calibrate-layout"
+  [class.no-video]="!showsVideo"
+  *ngIf="running && calibration.status as status"
+>
+  <div class="rail">
+    <ol class="step-rail">
+      <li *ngFor="let s of steps">
+        <button
+          type="button"
+          [class.on]="step === s.key"
+          [class.done]="isDone(s.key)"
+          (click)="go(s.key)"
+        >
+          {{ s.name }}
+          <small *ngIf="s.sub">{{ s.sub }}</small>
+        </button>
+      </li>
+      <li class="rail-hint">Click any step to go to it.</li>
+    </ol>
+    <session-buttons
+      [busy]="calibration.busy"
+      [saved]="saved"
+      [canSave]="canSave"
+      [wait]="saveWait"
+      [saveLabel]="status.cameraHasFlash ? 'Save to the robot' : 'Save'"
+      [savedLabel]="status.cameraHasFlash ? 'Saved to the robot' : 'Saved'"
+      [hasFlash]="status.cameraHasFlash"
+      [flashing]="status.flashState === 'FLASHING'"
+      [flashed]="flashed"
+      [flashError]="status.flashState === 'FAILED' ? status.flashError : ''"
+      [stored]="storedText"
+      [finished]="kept"
+      [loses]="leavingLoses"
+      (save)="save()"
+      (flash)="flash()"
+      (quit)="finish()"
+    ></session-buttons>
+  </div>
+
+  <!-- What to do on the Board and Camera steps.  It goes in the step's own card, because those
+       steps have no live view to put it above. -->
+  <ng-template #whatToDo>
+    <p class="guidance">{{ guidance.say }}</p>
+    <p class="guidance-why">{{ guidance.why }}</p>
+    <p class="warn" *ngIf="calibration.error || status.error">
+      {{ calibration.error || status.error }}
+    </p>
+  </ng-template>
+
+  <section class="card calibrate-live" *ngIf="showsVideo">
+    <div class="calibrate-head">
+      <h2>Calibrating camera {{ status.camera }}</h2>
+      <span class="spacer"></span>
+      <label
+        class="mirror-toggle"
+        title="Show how to tilt and turn the board, and how near to hold it"
+        *ngIf="step === 'capture'"
+      >
+        <input
+          type="checkbox"
+          id="show-level"
+          [ngModel]="level"
+          (ngModelChange)="setLevel($event)"
+        />
+        Level
+      </label>
+      <label
+        class="mirror-toggle"
+        title="Show the camera as a mirror does, so moving the board right moves it right on the screen"
+      >
+        <input
+          type="checkbox"
+          [ngModel]="mirror"
+          (ngModelChange)="setMirror($event)"
+        />
+        Mirror
+      </label>
+    </div>
+    <!-- This is large, because it is read from across the room while holding the board. -->
+    <div class="from-afar">
+      <p
+        class="guidance"
+        [class.long]="guidance.say.length > 26"
+        [class.ok]="calibration.justCaptured !== null"
+        [class.hold]="
+          calibration.justCaptured === null && status.onTarget >= onTarget
+        "
+      >
+        {{ guidance.say }}
+      </p>
+      <p class="guidance-why" [class.warn]="light !== null">
+        {{ light ?? guidance.why }}
+      </p>
+      <div
+        class="capture-count"
+        [class.done]="finished(status)"
+        *ngIf="step === 'capture'"
+      >
+        <b>{{ status.captures }}</b> {{ progressText(status) }}
+        <progress
+          [max]="captureGoal(status)"
+          [value]="status.captures"
+          aria-label="Captures"
+        ></progress>
+      </div>
+    </div>
+    <camera-tile
+      [class.mirrored]="mirror"
+      [class.captured]="calibration.justCaptured !== null"
+      [class.still]="collecting && status.still"
+      [class.moving]="collecting && !status.still && status.corners > 0"
+      [camera]="status.camera"
+      [stream]="stream(status.camera)"
+      [stoppedMs]="stoppedMs(status.camera)"
+      [line]="status.corners + ' corners'"
+      [style.aspect-ratio]="liveAspect"
+      (mousemove)="moveOverVideo($event)"
+      (mouseleave)="hover = null"
+    >
+      <tilt-level
+        *ngIf="level && step === 'capture' && collecting"
+        [status]="status"
+        [width]="session?.imageWidth || 1456"
+        [height]="session?.imageHeight || 1088"
+        [mirrored]="mirror"
+      ></tilt-level>
+      <span
+        class="hover-px"
+        *ngIf="hover as h"
+        [style.left.px]="h.x"
+        [style.top.px]="h.y"
+      >
+        {{ h.text }}
+      </span>
+    </camera-tile>
+    <div class="overlay-legend" *ngIf="!status.holding">
+      <span>
+        <span class="line target"></span>
+        hold the board here
+      </span>
+      <span>
+        <span class="line"></span>
+        your board
+      </span>
+      <span *ngIf="status.dim > 0">
+        <span class="line badly-lit"></span>
+        too dark
+      </span>
+      <span
+        class="motion"
+        *ngIf="collecting && status.corners > 0"
+        [class.still]="status.still"
+      >
+        {{ status.still ? 'Still' : 'Moving' }}
+      </span>
+    </div>
+    <p class="warn" *ngIf="calibration.error || status.error">
+      {{ calibration.error || status.error }}
+    </p>
+  </section>
+
+  <ng-container [ngSwitch]="step">
+    <section class="card calibrate-step" *ngSwitchCase="'capture'">
+      <div class="calibrate-head">
+        <h2>Capture</h2>
+      </div>
+      <div class="readout">
+        <div>
+          <span class="value">{{ status.captures }}</span>
+          <span class="label">{{ progressText(status) }}</span>
+        </div>
+        <div>
+          <span class="value">{{ pixels(status.uncertaintyPx) }}</span>
+          <span class="label">typical error so far</span>
+        </div>
+        <div>
+          <span
+            class="value"
+            [class.ok]="
+              status.worstUncertaintyPx !== null &&
+              status.worstUncertaintyPx <= status.goodPx
+            "
+          >
+            {{ pixels(status.worstUncertaintyPx) }}
+          </span>
+          <span class="label">worst spots, done at {{ status.goodPx }}</span>
+        </div>
+        <div>
+          <span
+            class="value gain"
+            [class.helps]="
+              status.viewGain !== null && status.viewGain >= status.minGain
+            "
+            [class.useless]="
+              status.viewGain === null || status.viewGain < status.minGain
+            "
+          >
+            {{ gain(status.viewGain) }}
+          </span>
+          <span class="label">this pose would help</span>
+        </div>
+        <div *ngIf="status.inFocusNearM !== null">
+          <span
+            class="value"
+            [class.too-close]="
+              status.verdict === 'TOO_CLOSE' || status.verdict === 'TOO_FAR'
+            "
+          >
+            {{ status.nearestM !== null ? (status.nearestM | number: '1.1-1') +
+            ' m' : '–' }}
+          </span>
+          <span class="label">
+            nearest, in focus {{ status.inFocusNearM | number: '1.1-1' }} m to
+            {{ status.inFocusFarM !== null ? (status.inFocusFarM | number:
+            '1.1-1') + ' m' : '∞' }}
+          </span>
+        </div>
+      </div>
+      <div
+        class="scale"
+        role="img"
+        [attr.aria-label]="
+          'Error in the worst spots, ' + pixels(status.worstUncertaintyPx) + ', on a scale to 0.1 px'
+        "
+      >
+        <div class="scale-track"></div>
+        <div class="scale-mark above" [style.left.%]="100 * meter(goodPx)">
+          <span>done, {{ goodPx }} px</span>
+        </div>
+        <div class="scale-mark" [style.left.%]="100 * meter(overkillPx)">
+          <span>overkill, {{ overkillPx }} px</span>
+        </div>
+        <div
+          class="scale-needle"
+          *ngIf="status.worstUncertaintyPx !== null"
+          [style.left.%]="100 * meter(status.worstUncertaintyPx)"
+        ></div>
+      </div>
+      <samples-view
+        *ngIf="session as session"
+        class="capture-map"
+        [captures]="captures"
+        [width]="session.imageWidth"
+        [height]="session.imageHeight"
+        [uncertainty]="session.uncertaintyMap"
+        [gridX]="session.gridX"
+        [gridY]="session.gridY"
+        [target]="status.targetOutline"
+        [board]="status.boardOutline"
+        [residuals]="residuals"
+        [selected]="selected"
+        [mirrored]="mirror"
+        (pick)="pick($event)"
+      ></samples-view>
+      <div class="row step-next" *ngIf="isDone('capture')">
+        <button type="button" class="primary" (click)="go('solve')">
+          Next: Result
+        </button>
+      </div>
+      <p
+        class="solve-state"
+        [class.ok]="solveState.kind === 'ok'"
+        [class.warn]="solveState.kind === 'warn'"
+        [class.source]="solveState.kind === 'pending'"
+      >
+        {{ solveState.text }}
+      </p>
+      <div class="row">
+        <span class="spacer"></span>
+        <button
+          type="button"
+          (click)="skip()"
+          [disabled]="calibration.busy || !status.targetOutline"
+          title="Ask for a pose somewhere else, for one that can't be reached"
+        >
+          Skip this outline
+        </button>
+        <button
+          type="button"
+          (click)="capture()"
+          [disabled]="calibration.busy || status.state === 'SOLVING'"
+          title="Capture the next frame the board is found in, whatever it would add"
+        >
+          Capture now
+        </button>
+        <button
+          type="button"
+          (click)="undo()"
+          [disabled]="calibration.busy || status.captures === 0"
+        >
+          Undo
+        </button>
+      </div>
+      <help-box title="How to do this">
+        <ol class="hp-steps">
+          <li>
+            Match your board to the yellow shape on the screen. Your board's own
+            edge is drawn in blue, so line up the two.
+          </li>
+          <li>
+            Use the level to get the tilt, turn and distance right. Yellow is
+            the target, and orange is your board. The bubble floats to the side
+            of the board that needs to go back. The marker on the rim shows how
+            far the board is turned. The bar shows how near it is, with red
+            where it's too close to be sharp. Each mark turns white when it's
+            there.
+          </li>
+          <li>Hold still. The page takes the picture by itself.</li>
+          <li>
+            Move to the next outline, and keep going until the page says it's
+            done. You can go on after that if you want it better.
+          </li>
+        </ol>
+        <p>
+          Each capture teaches the page how this lens bends the picture. You
+          don't have to match the outline perfectly, but tilt the board the way
+          it asks: the tilt tells the most. If that's the best you can do, hold
+          still for 2 seconds and it takes it. The outline stays until you've
+          been there, or you skip it. Near the picture's corners, part of the
+          board goes out of view. That's fine.
+        </p>
+        <p>
+          If the board gets dark, the camera brightens by itself. Give it a
+          second. If too much of it is still dark, the page waits for you to fix
+          the light. It helps to have the light behind the camera, shining on
+          the board. Corners in the dark are marked in orange. A few are fine.
+        </p>
+        <h3>Tilt the board</h3>
+        <figure>
+          <svg
+            viewBox="0 0 280 124"
+            role="img"
+            aria-label="A board square to the camera, and the same board tilted, its far side smaller"
+          >
+            <rect x="20" y="24" width="90" height="68" class="hp-paper"></rect>
+            <path
+              class="hp-ink"
+              d="M20.0 24.0L35.0 24.0L35.0 41.0L20.0 41.0ZM50.0 24.0L65.0 24.0L65.0 41.0L50.0 41.0ZM80.0 24.0L95.0 24.0L95.0 41.0L80.0 41.0ZM35.0 41.0L50.0 41.0L50.0 58.0L35.0 58.0ZM65.0 41.0L80.0 41.0L80.0 58.0L65.0 58.0ZM95.0 41.0L110.0 41.0L110.0 58.0L95.0 58.0ZM20.0 58.0L35.0 58.0L35.0 75.0L20.0 75.0ZM50.0 58.0L65.0 58.0L65.0 75.0L50.0 75.0ZM80.0 58.0L95.0 58.0L95.0 75.0L80.0 75.0ZM35.0 75.0L50.0 75.0L50.0 92.0L35.0 92.0ZM65.0 75.0L80.0 75.0L80.0 92.0L65.0 92.0ZM95.0 75.0L110.0 75.0L110.0 92.0L95.0 92.0Z"
+            ></path>
+            <path d="M170 14L255 30L255 86L170 102Z" class="hp-paper"></path>
+            <path
+              class="hp-ink"
+              d="M170.0 14.0L190.3 17.8L190.3 37.9L170.0 36.0ZM207.4 21.0L221.9 23.8L221.9 40.9L207.4 39.5ZM234.5 26.1L245.4 28.2L245.4 43.1L234.5 42.1ZM190.3 37.9L207.4 39.5L207.4 58.0L190.3 58.0ZM221.9 40.9L234.5 42.1L234.5 58.0L221.9 58.0ZM245.4 43.1L255.0 44.0L255.0 58.0L245.4 58.0ZM170.0 58.0L190.3 58.0L190.3 78.1L170.0 80.0ZM207.4 58.0L221.9 58.0L221.9 75.1L207.4 76.5ZM234.5 58.0L245.4 58.0L245.4 72.9L234.5 73.9ZM190.3 78.1L207.4 76.5L207.4 95.0L190.3 98.2ZM221.9 75.1L234.5 73.9L234.5 89.9L221.9 92.2ZM245.4 72.9L255.0 72.0L255.0 86.0L245.4 87.8Z"
+            ></path>
+            <text x="65" y="114" class="hp-label warn">square: can't tell</text>
+            <text x="212" y="120" class="hp-label ok">tilted: measures it</text>
+          </svg>
+          <figcaption>
+            Held flat, a big board far away looks the same as a small board up
+            close. Tilting it lets the page tell them apart. Tilt it up to 45°,
+            in every direction.
+          </figcaption>
+        </figure>
+        <h3>Turn it on its side</h3>
+        <p>
+          For some captures, the page asks for the board on its side, a quarter
+          turn either way. If the board is a tiny bit longer than it should be,
+          that shows it's the board and not the camera.
+        </p>
+        <h3>Reach the edges</h3>
+        <figure>
+          <svg
+            viewBox="0 0 280 130"
+            role="img"
+            aria-label="The camera's picture with boards held in each corner, along each edge and in the middle"
+          >
+            <rect x="30" y="6" width="220" height="110" class="hp-frame"></rect>
+            <rect
+              x="36"
+              y="12"
+              width="44"
+              height="30"
+              class="hp-board-at"
+            ></rect>
+            <rect
+              x="200"
+              y="12"
+              width="44"
+              height="30"
+              class="hp-board-at"
+            ></rect>
+            <rect
+              x="36"
+              y="80"
+              width="44"
+              height="30"
+              class="hp-board-at"
+            ></rect>
+            <rect
+              x="200"
+              y="80"
+              width="44"
+              height="30"
+              class="hp-board-at"
+            ></rect>
+            <rect
+              x="118"
+              y="12"
+              width="44"
+              height="30"
+              class="hp-board-at"
+            ></rect>
+            <rect
+              x="118"
+              y="80"
+              width="44"
+              height="30"
+              class="hp-board-at"
+            ></rect>
+            <rect
+              x="105"
+              y="36"
+              width="70"
+              height="50"
+              class="hp-board-at"
+            ></rect>
+            <text x="140" y="128" class="hp-label">corners and edges too</text>
+          </svg>
+          <figcaption>
+            A lens bends the picture most near the edges and corners, so make
+            sure the board visits all of them, both near and far.
+          </figcaption>
+        </figure>
+        <h3>What the numbers mean</h3>
+        <dl class="hp-terms">
+          <dt>Typical error</dt>
+          <dd>
+            How far off the calibration could be right now, in pixels. It goes
+            down as you capture more. Hover over the map or the video to see it
+            for one spot.
+          </dd>
+          <dt>Worst spots</dt>
+          <dd>
+            The same, for the parts of the picture it knows least about. It's
+            done when this reaches {{ goodPx }} px. Going lower takes many more
+            captures for little gain.
+          </dd>
+          <dt>Pose would help</dt>
+          <dd>
+            How much the error would drop if it captured the board where it is
+            now. Green means it's worth it.
+          </dd>
+          <dt>Nearest</dt>
+          <dd>
+            How far away the closest corner of the board is. If it's too close
+            or too far to be sharp, it won't be captured.
+          </dd>
+        </dl>
+        <h3>The buttons</h3>
+        <dl class="hp-terms">
+          <dt>Skip this outline</dt>
+          <dd>Asks for a different spot, if you can't reach this one.</dd>
+          <dt>Capture now</dt>
+          <dd>Takes a picture right away, even if it won't help much.</dd>
+          <dt>Undo</dt>
+          <dd>Removes the last capture.</dd>
+        </dl>
+      </help-box>
+    </section>
+
+    <ng-container *ngSwitchCase="'board'">
+      <section class="card calibrate-step" *ngIf="session as session">
+        <div class="calibrate-head">
+          <h2>Calibrating camera {{ status.camera }}</h2>
+        </div>
+        <ng-container *ngTemplateOutlet="whatToDo"></ng-container>
+        <ul class="board-list">
+          <li *ngFor="let saved of session.boards">
+            <button
+              type="button"
+              class="board-pick"
+              [class.on]="using(saved)"
+              (click)="choose(saved)"
+              [disabled]="!canChangeBoard"
+            >
+              {{ saved.name }}
+            </button>
+            <button
+              type="button"
+              class="link"
+              *ngIf="!saved.preset"
+              (click)="deleteBoard(saved.name)"
+            >
+              Delete
+            </button>
+          </li>
+        </ul>
+        <h3>Its measurements</h3>
+        <ng-container *ngIf="board as form">
+          <!-- Changes are applied as soon as a field loses focus. -->
+          <div class="board-form" (change)="applyBoard()">
+            <label>
+              Squares across
+              <input
+                type="number"
+                min="3"
+                [(ngModel)]="form.squaresX"
+                [disabled]="!canChangeBoard"
+              />
+            </label>
+            <label>
+              Squares down
+              <input
+                type="number"
+                min="3"
+                [(ngModel)]="form.squaresY"
+                [disabled]="!canChangeBoard"
+              />
+            </label>
+            <label>
+              Square, mm
+              <input
+                type="number"
+                step="0.01"
+                [(ngModel)]="form.squareMm"
+                [disabled]="!canChangeBoard"
+              />
+            </label>
+            <label>
+              Marker, mm
+              <input
+                type="number"
+                step="0.01"
+                [(ngModel)]="form.markerMm"
+                [disabled]="!canChangeBoard"
+              />
+            </label>
+            <label>
+              Dictionary
+              <select
+                [(ngModel)]="form.dictionary"
+                [disabled]="!canChangeBoard"
+              >
+                <option *ngFor="let d of dictionaries" [value]="d">
+                  {{ d }}
+                </option>
+              </select>
+            </label>
+          </div>
+          <p class="warn" *ngIf="boardProblem">{{ boardProblem }}</p>
+          <p class="source" *ngIf="!canChangeBoard">
+            Undo the captures to change the board.
+          </p>
+          <div class="row">
+            <input placeholder="Name it" [(ngModel)]="boardName" />
+            <button
+              type="button"
+              (click)="saveBoard()"
+              [disabled]="!boardName.trim() || !!boardProblem"
+            >
+              Save board
+            </button>
+          </div>
+        </ng-container>
+        <div class="board-picture" *ngIf="session.boardImagePath">
+          <img [src]="session.boardImagePath" alt="The board, to print" />
+          <div class="row">
+            <span>{{ boardSize }}</span>
+            <span class="spacer"></span>
+            <button type="button" (click)="printBoard()">Print at 100%</button>
+          </div>
+        </div>
+        <div class="row step-next">
+          <button
+            type="button"
+            class="primary"
+            (click)="nextFromBoard()"
+            [disabled]="calibration.busy || !!boardProblem"
+          >
+            Next: Camera
+          </button>
+        </div>
+        <help-box title="What this step is for">
+          <p>
+            The page measures the lens by looking at a board it knows the exact
+            size of. Tell it which board you're holding.
+          </p>
+          <figure>
+            <img
+              *ngIf="session.boardImagePath"
+              class="hp-board-image"
+              [src]="session.boardImagePath"
+              alt="The board"
+            />
+            <figcaption>
+              It's a checkerboard with a small pattern in each white square. The
+              patterns tell the page which square is which, even when part of
+              the board is out of the picture.
+            </figcaption>
+          </figure>
+          <figure>
+            <svg
+              viewBox="0 0 280 120"
+              role="img"
+              aria-label="Square: one checker square's side. Marker: the black marker's side, inside a white square"
+            >
+              <rect
+                x="70"
+                y="10"
+                width="140"
+                height="80"
+                class="hp-paper"
+              ></rect>
+              <rect x="70" y="10" width="70" height="40" class="hp-ink"></rect>
+              <rect x="140" y="50" width="70" height="40" class="hp-ink"></rect>
+              <rect x="155" y="14" width="40" height="32" class="hp-ink"></rect>
+              <rect x="163" y="22" width="8" height="8" class="hp-paper"></rect>
+              <rect x="179" y="30" width="8" height="8" class="hp-paper"></rect>
+              <path d="M70 100h70M70 96v8M140 96v8" class="hp-dim"></path>
+              <text x="105" y="116" class="hp-label">square</text>
+              <path d="M155 4h40M155 0v8M195 0v8" class="hp-dim"></path>
+              <text x="232" y="8" class="hp-label">marker</text>
+            </svg>
+            <figcaption>
+              Measure one black square and one of the small patterns, called
+              markers. Use calipers if you have them: printers often change the
+              size a little.
+            </figcaption>
+          </figure>
+          <dl class="hp-terms">
+            <dt>Dictionary</dt>
+            <dd>
+              Which set of patterns the board uses. It's usually printed on the
+              board's edge.
+            </dd>
+            <dt>Save board</dt>
+            <dd>Remembers it by name, so you can pick it next time.</dd>
+          </dl>
+          <p>
+            You can't change boards halfway through. Undo your captures first.
+          </p>
+        </help-box>
+      </section>
+    </ng-container>
+
+    <ng-container *ngSwitchCase="'camera'">
+      <div class="calibrate-step step-stack" *ngIf="session as session">
+        <section class="card lens-summary">
+          <h2>Lens parameters</h2>
+          <dl *ngIf="session.lens as lens; else noLens">
+            <dt>Sensor</dt>
+            <dd>
+              {{ lens.sensor || 'Other' }}, {{ lens.pixelPitchUm }} µm pixels
+            </dd>
+            <dt>Focal length</dt>
+            <dd>{{ lens.focalLengthMm }} mm</dd>
+            <dt>f-number</dt>
+            <dd>{{ lens.fNumber }}</dd>
+            <dt>Allowable Blur</dt>
+            <dd>{{ lens.blurPx }} px</dd>
+            <dt>Focus Distance</dt>
+            <dd>
+              {{ lens.focusM > 0 ? (lens.focusM | number: '1.2-2') + ' m' : '∞'
+              }}
+            </dd>
+            <ng-container *ngIf="status.inFocusNearM !== null">
+              <dt>In focus</dt>
+              <dd>
+                {{ status.inFocusNearM | number: '1.2-2' }} m to {{
+                status.inFocusFarM !== null ? (status.inFocusFarM | number:
+                '1.2-2') + ' m' : '∞' }}
+              </dd>
+            </ng-container>
+          </dl>
+          <ng-template #noLens>
+            <p class="warn">
+              This camera's lens isn't known yet. Focus it on the Focus tab
+              first, so blurry captures can be skipped.
+            </p>
+          </ng-template>
+        </section>
+        <section class="card">
+          <div class="calibrate-head">
+            <h2>Camera {{ status.camera }}</h2>
+          </div>
+          <ng-container *ngTemplateOutlet="whatToDo"></ng-container>
+          <div class="row">
+            <label>
+              Camera ID, YY-NN
+              <input
+                id="camera-id"
+                placeholder="26-03"
+                [ngModel]="cameraId"
+                (ngModelChange)="cameraId = $event.trim()"
+                (change)="saveCameraId()"
+              />
+            </label>
+          </div>
+          <div class="row">
+            <label>
+              Fewest captures
+              <input
+                type="number"
+                [min]="leastToSave"
+                max="500"
+                [ngModel]="session.targetCaptures"
+                (ngModelChange)="targetCaptures = +$event"
+                (change)="saveTarget()"
+              />
+            </label>
+          </div>
+          <p
+            class="source"
+            *ngIf="cameraIdValid && cameraId === status.storedCameraId"
+          >
+            Read from the camera.
+          </p>
+          <p class="source" *ngIf="!cameraIdValid">
+            {{ cameraId ? 'An ID is two numbers, like 26-03.' : "Without an ID
+            you can still capture, but you'll need one to save." }}
+          </p>
+          <div class="row step-next">
+            <button
+              type="button"
+              class="primary"
+              (click)="nextFromCamera()"
+              [disabled]="calibration.busy"
+            >
+              Next: Start capturing
+            </button>
+          </div>
+          <help-box title="What these are for">
+            <dl class="hp-terms">
+              <dt>Camera ID</dt>
+              <dd>
+                The number on the camera's label, like 26-03. It keeps each
+                calibration with the right camera. If it's stored in the camera,
+                it's filled in for you.
+              </dd>
+              <dt>Fewest captures</dt>
+              <dd>
+                The fewest pictures to take. The page keeps going until the
+                error is low enough too.
+              </dd>
+              <dt>Lens parameters</dt>
+              <dd>
+                These come from the Focus tab, where you entered them. They tell
+                the page how near and far the board can be and still be sharp.
+                To change them, go back to Focus.
+              </dd>
+            </dl>
+          </help-box>
+        </section>
+      </div>
+    </ng-container>
+
+    <ng-container *ngSwitchCase="'solve'">
+      <section
+        class="card calibrate-solve calibrate-step"
+        *ngIf="session?.solve as solve; else unsolved"
+      >
+        <div class="calibrate-head">
+          <h2>Result</h2>
+        </div>
+        <p
+          class="guidance"
+          [class.ok]="result.kind === 'ok'"
+          [class.warn]="result.kind === 'warn'"
+        >
+          {{ result.say }}
+        </p>
+        <p class="guidance-why">{{ result.why }}</p>
+        <ng-container *ngIf="solve.calibration as lens">
+          <label
+            *ngIf="solveCurrent && (!solve.valid || moreToSave > 0)"
+            class="inline"
+          >
+            <input
+              type="checkbox"
+              [ngModel]="force"
+              (ngModelChange)="force = $event; publish()"
+            />
+            Let me save it anyway
+          </label>
+          <p *ngIf="solve.downloadPath">
+            <a class="button" [href]="solve.downloadPath" download
+              >Download the file</a
+            >
+          </p>
+          <p class="source" *ngIf="solve.downloadPath">
+            Add it to frc/vision/constants, and to constants.jinja2.json.
+          </p>
+          <table class="result-table">
+            <tr>
+              <th></th>
+              <th *ngIf="session?.current">In use now</th>
+              <th>New</th>
+            </tr>
+            <tr>
+              <th>Made</th>
+              <td *ngIf="session?.current as now">
+                {{ now.date ? (now.date | date: 'MMM d, h:mm a') : '–' }}
+              </td>
+              <td>
+                {{ lens.date ? (lens.date | date: 'MMM d, h:mm a') : '–' }}
+              </td>
+            </tr>
+            <tr>
+              <th>Error, px</th>
+              <td *ngIf="session?.current as now">
+                {{ now.reprojectionError !== null ? (now.reprojectionError |
+                number: '1.2-2') : '–' }}
+              </td>
+              <td>{{ solve.reprojectionError | number: '1.2-2' }}</td>
+            </tr>
+            <tr>
+              <th>Focal, px</th>
+              <td *ngIf="session?.current as now">
+                {{ now.fx | number: '1.1-1' }}, {{ now.fy | number: '1.1-1' }}
+              </td>
+              <td>
+                {{ lens.fx | number: '1.1-1' }}, {{ lens.fy | number: '1.1-1' }}
+              </td>
+            </tr>
+            <tr>
+              <th>Center, px</th>
+              <td *ngIf="session?.current as now">
+                {{ now.cx | number: '1.1-1' }}, {{ now.cy | number: '1.1-1' }}
+              </td>
+              <td>
+                {{ lens.cx | number: '1.1-1' }}, {{ lens.cy | number: '1.1-1' }}
+              </td>
+            </tr>
+          </table>
+          <h3>How far off it could be</h3>
+          <ng-container *ngIf="solve.splitCheck as check; else noCheck">
+            <div class="readout">
+              <div>
+                <span class="value"
+                  >{{ check.meanPx | number: '1.2-2' }} px</span
+                >
+                <span class="label">typical</span>
+              </div>
+              <div>
+                <span class="value"
+                  >{{ check.worstPx | number: '1.2-2' }} px</span
+                >
+                <span class="label">worst spots</span>
+              </div>
+            </div>
+            <samples-view
+              class="split-map"
+              [captures]="[]"
+              [width]="session!.imageWidth"
+              [height]="session!.imageHeight"
+              [uncertainty]="check.map"
+              [gridX]="check.gridX"
+              [gridY]="check.gridY"
+              [mirrored]="mirror"
+            ></samples-view>
+            <p class="source">
+              9 times in 10, it's closer than this. From {{ check.splits }}
+              random splits of {{ check.captures }} captures.
+            </p>
+          </ng-container>
+          <ng-template #noCheck>
+            <p class="source">
+              {{ status.captures < leastToSplit ? 'Measured from ' +
+              leastToSplit + ' captures on. You have ' + status.captures + '.' :
+              'Measuring…' }}
+            </p>
+          </ng-template>
+
+          <h3>Your board's shape</h3>
+          <svg
+            class="board-shape"
+            *ngIf="session?.board as board"
+            [attr.viewBox]="'0 0 ' + board.squaresX + ' ' + board.squaresY"
+            role="img"
+            [attr.aria-label]="'The board from the front, by depth. ' + shapeWords"
+          >
+            <rect
+              *ngFor="let c of shape"
+              [attr.x]="c.x"
+              [attr.y]="c.y"
+              width="1.02"
+              height="1.02"
+              [attr.fill]="c.color"
+            ></rect>
+            <text
+              *ngFor="let c of shapeLabels"
+              [attr.x]="c.x === 0 ? 0.25 : c.x === board.squaresX - 1 ? board.squaresX - 0.25 : c.x + 0.5"
+              [attr.y]="c.y + 0.75"
+              [attr.text-anchor]="c.x === 0 ? 'start' : c.x === board.squaresX - 1 ? 'end' : 'middle'"
+            >
+              {{ c.mm > 0 ? '+' : '' }}{{ c.mm | number: '1.2-2' }}
+            </text>
+          </svg>
+          <p class="source board-key">
+            <span class="swatch" style="background: #f08a3c"></span>farther back
+            <span class="swatch" style="background: #4ea1ff"></span>closer, in
+            mm
+          </p>
+          <table class="result-table">
+            <tr>
+              <th>Bend</th>
+              <td>
+                {{ solve.boardBendMm | number: '1.2-2' }}{{ solve.splitCheck ? '
+                ± ' + (solve.splitCheck.bendSigmaMm | number: '1.2-2') : '' }}
+                mm. {{ shapeWords }}
+              </td>
+            </tr>
+            <tr>
+              <th>Height</th>
+              <td *ngIf="solve.boardStretchMm !== null; else noHeight">
+                {{ solve.boardStretchMm > 0 ? '+' : '' }}{{ solve.boardStretchMm
+                | number: '1.2-2' }}{{ solve.splitCheck &&
+                solve.splitCheck.stretchSigmaMm !== null ? ' ± ' +
+                (solve.splitCheck.stretchSigmaMm | number: '1.2-2') : '' }} mm
+                from what it should be
+              </td>
+              <ng-template #noHeight>
+                <td>Not known until it's been captured on its side too.</td>
+              </ng-template>
+            </tr>
+          </table>
+          <p class="source">Both are corrected for.</p>
+
+          <h3>For calibrating on a computer</h3>
+          <div class="row">
+            <button
+              type="button"
+              (click)="exportImages()"
+              [disabled]="calibration.busy || captures.length === 0"
+            >
+              Export the images
+            </button>
+            <a
+              *ngIf="session!.imagesDownloadPath"
+              [href]="session!.imagesDownloadPath"
+              download
+            >
+              Download {{ session!.imagesExported }} images (zip)
+            </a>
+            <span
+              class="source"
+              *ngIf="
+                session!.imagesDownloadPath &&
+                session!.imagesExported !== captures.length
+              "
+            >
+              The captures have changed since: export again.
+            </span>
+          </div>
+        </ng-container>
+        <help-box title="What this step is for">
+          <p>
+            The page has worked out how your lens bends the picture. It tells
+            you here if it's good enough to save. If you've calibrated this
+            camera before, the new numbers should be close to the old ones,
+            within a few pixels.
+          </p>
+          <figure>
+            <svg
+              viewBox="0 0 280 110"
+              role="img"
+              aria-label="Close up on a corner: where it was found, and where the solved lens puts it, a little apart"
+            >
+              <rect
+                x="30"
+                y="10"
+                width="160"
+                height="90"
+                class="hp-paper"
+              ></rect>
+              <rect x="30" y="10" width="80" height="45" class="hp-ink"></rect>
+              <rect x="110" y="55" width="80" height="45" class="hp-ink"></rect>
+              <circle cx="110" cy="55" r="5" class="hp-corner"></circle>
+              <path d="M120 41l12 12M132 41l-12 12" class="hp-cross"></path>
+              <path d="M133 44L206 32M114 60L206 80" class="hp-dim"></path>
+              <text x="210" y="36" class="hp-label warn start">the solve</text>
+              <text x="210" y="84" class="hp-label start">found</text>
+            </svg>
+            <figcaption>
+              <b>Error</b> is how far apart, on average, the corners really are
+              from where the calibration says they should be. Lower is better.
+            </figcaption>
+          </figure>
+          <dl class="hp-terms">
+            <dt>Focal length</dt>
+            <dd>
+              How zoomed in the lens is, in pixels, across and down. The two
+              should be nearly the same.
+            </dd>
+            <dt>Center</dt>
+            <dd>
+              The pixel at the exact center of the lens. It should be close to
+              the middle of the picture.
+            </dd>
+            <dt>How far off it could be</dt>
+            <dd>
+              The page splits your captures into two random halves, works out
+              the lens from each, and compares them. It does that many times.
+              The closer they agree, the surer the answer. More captures bring
+              it down. It can't see a mistake that's in every capture, like the
+              wrong square size.
+            </dd>
+            <dt>Board bend</dt>
+            <dd>
+              How far your board is from perfectly flat. The page measures it
+              and corrects for it. Under 1 mm is normal.
+            </dd>
+            <dt>Board height</dt>
+            <dd>
+              How much taller or shorter the board is than it should be. It
+              shows up once you have captures with the board on its side.
+            </dd>
+            <dt>Export the images</dt>
+            <dd>
+              Saves your captured pictures, to calibrate on a computer instead.
+            </dd>
+          </dl>
+          <ng-container *ngIf="status.cameraHasFlash">
+            <h3>Save and flash: do both</h3>
+            <p>
+              <b>Save</b> makes a file for you to download and add to the
+              robot's code. <b>Flash</b> stores it inside the camera itself, so
+              it works on any robot you plug the camera into.
+            </p>
+          </ng-container>
+          <ng-container *ngIf="!status.cameraHasFlash">
+            <h3>What Save does</h3>
+            <p>
+              It makes a file for you to download and add to the robot's code.
+            </p>
+          </ng-container>
+        </help-box>
+      </section>
+      <ng-template #unsolved>
+        <section class="card calibrate-step">
+          <h2>Result</h2>
+          <p class="source">
+            Nothing solved yet. It solves by itself each time the captures
+            change, from 4 on.
+          </p>
+        </section>
+      </ng-template>
+    </ng-container>
+  </ng-container>
+</div>
