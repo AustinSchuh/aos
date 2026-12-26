@@ -19,6 +19,22 @@ namespace frc::vision {
 // constraints.  Each corner gives 2.
 inline constexpr int kMinCharucoCorners = 15;
 
+// The board is too dark where its white is less than this much brighter than
+// its black, in gray levels.  Corners found there are about twice as far off.
+inline constexpr int kDimRange = 50;
+
+// How a small part of the board is lit.
+//   kFair: White is at least kDimRange brighter than black.
+//   kDim: There is less contrast than that, because it's dark.
+//   kGlare: There is less contrast than that, because a reflection has washed
+//           out the black.
+enum class LightAround { kFair, kDim, kGlare };
+
+// Returns how the board is lit around `at`, a place in `gray`, which has one
+// channel.  This looks up to `square` away from `at` in x and y, which is the
+// size of one of the board's squares in the image, in pixels.
+LightAround LightAt(const cv::Mat &gray, cv::Point2f at, double square);
+
 struct CharucoDetection {
   struct Pose {
     cv::Vec3d rvec;
@@ -30,6 +46,18 @@ struct CharucoDetection {
   // The board's pose, board to camera.  This is empty if there weren't enough
   // corners, or if none fits them.
   std::optional<Pose> pose;
+  // Where the dim corners are in the image, in pixels, and how many corners
+  // have a glare on them.  See LightAround.  These are only filled in if
+  // there is a pose.
+  //
+  // They cover all of the corners that the pose puts in the image, even ones
+  // that weren't found.  Corners within about a square of the image's edge are
+  // left out.
+  //
+  // They are separate because the fixes are different.  More light helps a dim
+  // corner.  With a glare, the board has to move.
+  std::vector<cv::Point2f> dim;
+  int glare = 0;
 };
 
 // Finds `board` in `gray`, which has one channel.

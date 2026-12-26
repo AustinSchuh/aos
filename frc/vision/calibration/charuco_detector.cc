@@ -14,6 +14,41 @@
 
 namespace frc::vision {
 
+LightAround LightAt(const cv::Mat &gray, cv::Point2f at, double square) {
+  // The patch around a corner has both the board's white and its black in it.
+  // So take the 90th percentile of the patch's gray levels as white, and the
+  // 10th as black.  Those aren't affected by a few stray pixels, like the
+  // minimum and maximum would be.  Then compare how far apart they are.
+  const int half = std::max(3, static_cast<int>(std::lround(square)));
+  const cv::Rect box = cv::Rect(cvFloor(at.x) - half, cvFloor(at.y) - half,
+                                2 * half + 1, 2 * half + 1) &
+                       cv::Rect(0, 0, gray.cols, gray.rows);
+  if (box.empty()) return LightAround::kFair;
+  // Only look at every `step`th pixel.  That's plenty when the squares are big.
+  const int step = std::max(1, half / 10);
+  std::vector<uint8_t> levels;
+  for (int y = box.y; y < box.y + box.height; y += step) {
+    const uint8_t *row = gray.ptr<uint8_t>(y);
+    for (int x = box.x; x < box.x + box.width; x += step) {
+      levels.push_back(row[x]);
+    }
+  }
+  // Returns the gray level that `part` of the pixels are at or below.  For
+  // example, 0.9 gives the 90th percentile.  This doesn't need all of the
+  // levels sorted.  nth_element puts only the one at `nth` where sorting would.
+  const auto level = [&](double part) -> int {
+    const auto nth =
+        levels.begin() + static_cast<int>(part * (levels.size() - 1));
+    std::nth_element(levels.begin(), nth, levels.end());
+    return *nth;
+  };
+  const int white = level(0.9), black = level(0.1);
+  if (white - black >= kDimRange) return LightAround::kFair;
+  // The board's black is only this bright when light is reflecting off of it.
+  constexpr int kGlareBlack = 128;
+  return black >= kGlareBlack ? LightAround::kGlare : LightAround::kDim;
+}
+
 namespace {
 
 // Estimates where the board's inner corners are, from the markers that were
@@ -126,10 +161,34 @@ CharucoCapture DropOutOfLine(const calibration::BoardSpecT &board,
   return kept;
 }
 
-// Finds the board's pose from `detection`'s corners, and stores it in
-// `detection`.  Does nothing if there are fewer than `min_corners` corners.
-void FindPose(const calibration::BoardSpecT &board, const CameraLens &lens,
-              int min_corners, CharucoDetection *detection) {
+// Returns the size of the board's squares in the image, in pixels.  This is the
+// median distance between corners that are next to each other in a row.
+// `across` is how many corners a full row has.  Returns 0 if no corners are
+// next to each other.
+double SquarePx(const CharucoCapture &capture, int across) {
+  std::map<int, cv::Point2f> at;
+  for (size_t k = 0; k < capture.ids.size(); ++k) {
+    at[capture.ids[k]] = capture.corners[k];
+  }
+  std::vector<double> sides;
+  for (const auto &[id, p] : at) {
+    const auto next = at.find(id + 1);
+    if (id % across != across - 1 && next != at.end()) {
+      sides.push_back(cv::norm(next->second - p));
+    }
+  }
+  if (sides.empty()) return 0;
+  std::nth_element(sides.begin(), sides.begin() + sides.size() / 2,
+                   sides.end());
+  return sides[sides.size() / 2];
+}
+
+// Finds the board's pose from `detection`'s corners, and checks how the board
+// is lit.  Stores both in `detection`.  Does nothing if there are fewer than
+// `min_corners` corners.
+void FindPose(const calibration::BoardSpecT &board, const cv::Mat &gray,
+              const CameraLens &lens, int min_corners,
+              CharucoDetection *detection) {
   if (static_cast<int>(detection->capture.ids.size()) < min_corners) return;
   const std::vector<cv::Point3f> all = ChessboardCorners(board);
   std::vector<cv::Point3f> object;
@@ -141,6 +200,25 @@ void FindPose(const calibration::BoardSpecT &board, const CameraLens &lens,
     return;
   }
   detection->pose = pose;
+  // Check the light at every corner that the pose puts in the image, even if it
+  // wasn't found.  Skip the corners within a square of the image's edge,
+  // because part of what's around them is outside of the image.
+  const double square = SquarePx(detection->capture, board.squares_x - 1);
+  const cv::Rect2d in(square, square, gray.cols - 2 * square,
+                      gray.rows - 2 * square);
+  for (const cv::Point2f &p : lens.Project(all, pose.rvec, pose.tvec)) {
+    if (!in.contains(cv::Point2d(p))) continue;
+    switch (LightAt(gray, p, square)) {
+      case LightAround::kFair:
+        break;
+      case LightAround::kDim:
+        detection->dim.push_back(p);
+        break;
+      case LightAround::kGlare:
+        ++detection->glare;
+        break;
+    }
+  }
 }
 
 CharucoDetection Detect(const calibration::BoardSpecT &board,
@@ -152,7 +230,7 @@ CharucoDetection Detect(const calibration::BoardSpecT &board,
   // 2. Estimate where the inner corners are, from the markers' outlines.
   // 3. Locate each corner precisely with CornerMatcher.  It also finds the
   //    corners that don't have any markers which were read near them.
-  // 4. Find the board's pose.
+  // 4. Find the board's pose, and check the light.
   const cv::Ptr<cv::aruco::DetectorParameters> parameters =
       cv::makePtr<cv::aruco::DetectorParameters>();
   parameters->cornerRefinementMethod = cv::aruco::CORNER_REFINE_CONTOUR;
@@ -185,7 +263,7 @@ CharucoDetection Detect(const calibration::BoardSpecT &board,
     detection.capture = matcher.FindAll(gray, detection.capture);
     detection.capture = DropOutOfLine(board, detection.capture);
   }
-  FindPose(board, lens, min_corners, &detection);
+  FindPose(board, gray, lens, min_corners, &detection);
   return detection;
 }
 

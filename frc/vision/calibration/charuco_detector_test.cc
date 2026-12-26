@@ -131,6 +131,54 @@ TEST(CharucoDetectorTest, NoCornerIsLeftWhereItWasGuessed) {
   EXPECT_LT(worst, 1.25);
 }
 
+// No corner is dim when the board is lit evenly.  With a shadow over half of
+// the board, all of the corners are still found and none are dim.  When that
+// half is nearly black, its corners are dim.
+TEST(CharucoDetectorTest, SaysWhichCornersAreDim) {
+  const calibration::BoardSpecT board = DefaultBoard();
+  const cv::Vec3d rvec(0.2, 0.15, 0.0);
+  cv::Mat R;
+  cv::Rodrigues(rvec, R);
+  const cv::Mat t =
+      cv::Mat(cv::Vec3d(0, 0, 0.9)) - R * cv::Mat(cv::Vec3d(0.28, 0.18, 0.0));
+  cv::setRNGSeed(2);
+  const Rendered rendered =
+      Degrade(Render(board, rvec, cv::Vec3d(t), 4), 0.8, 1.0);
+  const auto detect = [&](const cv::Mat &image) {
+    return DetectCharuco(
+        board, image,
+        CameraLens{.camera_matrix = CameraMatrix(),
+                   .dist_coeffs = cv::Mat::zeros(5, 1, CV_64F),
+                   .distortion_model = calibration::DistortionModel::OPENCV});
+  };
+  // Returns the image with everything to the right of `x` scaled to `right`
+  // times as bright.
+  const auto shade = [&](int x, double right) {
+    cv::Mat image = rendered.image.clone();
+    cv::Mat shaded = image(cv::Rect(x, 0, image.cols - x, image.rows));
+    shaded.convertTo(shaded, CV_8U, right);
+    return image;
+  };
+  EXPECT_EQ(detect(rendered.image).dim.size(), 0u);
+  EXPECT_EQ(detect(rendered.image).capture.ids.size(), 104u);
+
+  // Put the edge of the shadow through the middle column of corners.
+  const int x = std::lround(rendered.truth[4 * 13 + 6].x);
+  const CharucoDetection shadow = detect(shade(x, 0.6));
+  EXPECT_EQ(shadow.dim.size(), 0u);
+  EXPECT_EQ(shadow.capture.ids.size(), 104u);
+  for (size_t k = 0; k < shadow.capture.ids.size(); ++k) {
+    // This includes the corners on the edge of the shadow.
+    EXPECT_LT(cv::norm(shadow.capture.corners[k] -
+                       rendered.truth[shadow.capture.ids[k]]),
+              0.25);
+  }
+
+  const CharucoDetection dark = detect(shade(x, 0.08));
+  EXPECT_GT(dark.dim.size(), 10u);
+  for (const cv::Point2f &p : dark.dim) EXPECT_GT(p.x, x - 30);
+}
+
 // A frame that OpenCV throws on is treated like one without a board, instead of
 // ending the program.  Here, it throws because the image is the wrong type.
 TEST(CharucoDetectorTest, SkipsAFrameOpenCvThrowsOn) {
