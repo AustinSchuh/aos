@@ -418,3 +418,60 @@ cc_test(
         "@com_google_absl//absl/log:absl_log",
     ],
 )
+
+cc_library(
+    name = "board_pose",
+    srcs = ["board_pose.cc"],
+    hdrs = ["board_pose.h"],
+    target_compatible_with = ["@platforms//os:linux"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//frc/vision/util:charuco_board",
+        "//frc/vision/util:to_eigen",
+        "//frc/vision/util:vision_util_lib",
+        "//third_party:opencv",
+        "@eigen",
+    ],
+)
+
+cc_library(
+    name = "simulated_views",
+    testonly = True,
+    hdrs = ["simulated_views.h"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":board_pose",
+        "//frc/vision/util:charuco_board",
+        "//frc/vision/util:vision_util_lib",
+        "//third_party:opencv",
+        "@eigen",
+    ],
+)
+
+cc_test(
+    name = "board_pose_test",
+    srcs = ["board_pose_test.cc"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":board_pose",
+        ":simulated_views",
+        "//aos/testing:googletest",
+        "//third_party:opencv",
+    ],
+)
+
+cc_library(
+    name = "focus_range",
+    srcs = ["focus_range.cc"],
+    hdrs = ["focus_range.h"],
+    visibility = ["//visibility:public"],
+)
+
+cc_test(
+    name = "focus_range_test",
+    srcs = ["focus_range_test.cc"],
+    deps = [
+        ":focus_range",
+        "//aos/testing:googletest",
+    ],
+)
