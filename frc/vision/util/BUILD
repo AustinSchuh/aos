@@ -28,6 +28,17 @@ cc_test(
 )
 
 cc_library(
+    name = "to_eigen",
+    hdrs = ["to_eigen.h"],
+    target_compatible_with = ["@platforms//os:linux"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//third_party:opencv",
+        "@eigen",
+    ],
+)
+
+cc_library(
     name = "print_fit",
     hdrs = ["print_fit.h"],
     visibility = ["//visibility:public"],

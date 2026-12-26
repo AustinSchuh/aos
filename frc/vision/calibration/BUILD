@@ -53,6 +53,51 @@ cc_library(
 )
 
 cc_library(
+    name = "projection",
+    hdrs = ["projection.h"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//frc/vision:calibration_fbs",
+        "@ceres-solver//:ceres",
+        "@eigen",
+    ],
+)
+
+cc_library(
+    name = "intrinsics_solver",
+    srcs = ["intrinsics_solver.cc"],
+    hdrs = ["intrinsics_solver.h"],
+    target_compatible_with = ["@platforms//os:linux"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":projection",
+        "//aos/util:status",
+        "//frc/vision:calibration_fbs",
+        "//frc/vision/util:charuco_board",
+        "//frc/vision/util:to_eigen",
+        "//frc/vision/util:vision_util_lib",
+        "//third_party:opencv",
+        "@ceres-solver//:ceres",
+        "@com_google_absl//absl/log:absl_log",
+        "@com_google_absl//absl/strings",
+        "@eigen",
+    ],
+)
+
+cc_test(
+    name = "intrinsics_solver_test",
+    srcs = ["intrinsics_solver_test.cc"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":intrinsics_solver",
+        "//aos/testing:googletest",
+        "//frc/vision/util:charuco_board",
+        "//third_party:opencv",
+        "@com_google_absl//absl/log:absl_log",
+    ],
+)
+
+cc_library(
     name = "intrinsics_calibration_lib",
     srcs = [
         "intrinsics_calibration_lib.cc",
