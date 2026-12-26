@@ -1,0 +1,139 @@
+#ifndef FRC_VISION_UTIL_CORNER_MATCHING_H_
+#define FRC_VISION_UTIL_CORNER_MATCHING_H_
+
+#include <array>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <utility>
+#include <vector>
+
+#include "Eigen/Dense"
+#include "opencv2/core.hpp"
+
+#include "frc/vision/calibration_generated.h"
+#include "frc/vision/util/charuco_board.h"
+
+namespace frc::vision {
+
+// Fits the homography that maps each point in `from` to the matching point in
+// `to`, by linear least squares.  `from` should be a few units around the
+// origin, like board squares; it isn't rescaled.
+//
+// Returns nullopt with fewer than 4 points, or if they are all on a line.
+std::optional<cv::Matx33d> FitHomography(const std::vector<cv::Point2f> &from,
+                                         const std::vector<cv::Point2f> &to);
+
+// An inner corner's column and row on the board, from 0.
+using CornerPlace = std::pair<int, int>;
+// Where corners are in the image, in pixels.
+using CornersByPlace = std::map<CornerPlace, cv::Point2f>;
+
+// Fits a homography to the 5x5 patch of corners centered on `place`.  It maps
+// board squares to image pixels, with `place` as the origin.  So (0, 0) maps to
+// the corner at `place`, and (1, 0) maps to the next corner to its right.
+//
+// Lens distortion curves the board, so one homography can't fit all of it.  In
+// a patch this small the curve is negligible, so this doesn't need to know the
+// lens.
+//
+// Corners in the patch that aren't in `corners` are skipped.  `exclude_place`
+// skips the center one too.  Use it to predict a corner from only its
+// neighbors, to check where that corner was detected.
+//
+// Returns nullopt with fewer than 5 corners, or if they are all in one row or
+// column.
+std::optional<cv::Matx33d> FitLocalHomography(const CornersByPlace &corners,
+                                              CornerPlace place,
+                                              bool exclude_place);
+
+// Locates a ChArUco board's inner corners by template matching.
+//
+// We know what the board looks like, so we can draw the patch around any
+// corner.  To locate a corner, we warp its patch the way the camera sees it,
+// and then slide the patch until it lines up with the image.
+//
+// The patch includes parts of the markers next to the corner, not just the
+// edges of the squares.  That gives it more to line up when the squares are
+// only a few pixels wide, and when part of the patch is outside the image.
+//
+// Pixel coordinates are measured from the upper left corner of the first pixel.
+// See intrinsics in calibration.fbs.
+class CornerMatcher {
+ public:
+  explicit CornerMatcher(const calibration::BoardSpecT &board);
+
+  struct Match {
+    cv::Point2f corner;
+    // The correlation between the patch and the image.  1 is a perfect match.
+    double likeness = 0;
+  };
+
+  // Locates corner `id` in `gray`, starting from the guess `at`.
+  // `squares_to_image` is the homography around the corner, from
+  // FitLocalHomography.  It is only used to warp the patch.  Where it puts the
+  // corner is ignored.
+  //
+  // Returns nullopt if the patch doesn't match the image, or if it only matches
+  // too far from `at`.
+  std::optional<Match> Find(const cv::Mat &gray, int id, cv::Point2f at,
+                            const cv::Matx33d &squares_to_image) const;
+
+  // Improves the corners detected so far, and finds the ones that were missed.
+  //
+  // First, each corner in `detected` is located again with Find(), and dropped
+  // if that fails.  Then this looks for the neighbors of those corners, then
+  // for the neighbors of any it finds, until it finds no more.
+  //
+  // Returns all of the corners, sorted by id.
+  CharucoCapture FindAll(const cv::Mat &gray,
+                         const CharucoCapture &detected) const;
+
+  // Checks that the corners in `capture` have the right ids, by comparing the
+  // markers between them to the image.  A checkerboard looks the same when it's
+  // shifted by a square or two, so every corner can match with the wrong id.
+  // The markers won't match then.
+  //
+  // Returns the 10th percentile of the markers' correlations.  1 is a perfect
+  // match, and shifted ids give about 0.  Returns 0 if no marker has all four
+  // of the corners around it.
+  double MarkerLikeness(const cv::Mat &gray,
+                        const CharucoCapture &capture) const;
+
+ private:
+  // How to fit the patch.  This is defined in the .cc.
+  struct LocateOptions;
+  // Locates corner `id` in `gray`, starting from the guess `at`.  The columns
+  // of `sides` are the sides of a square there in the image, across and down,
+  // in pixels.
+  //
+  // `map` says which point on the board each pixel of the patch sees.
+  template <typename Map>
+  std::optional<Match> Locate(const cv::Mat &gray, int id, cv::Point2f at,
+                              const Eigen::Matrix2d &sides, const Map &map,
+                              const LocateOptions &options) const;
+
+  // The number of columns and rows of inner corners.
+  int nx_, ny_;
+  // A drawing of the board, kPrintPx pixels to a square.
+  cv::Mat print_;
+  // A blurred copy of print_, to match how blurry the image is.
+  struct Blurred {
+    // Set once `print` is made, which is the first time it's needed.
+    std::once_flag once;
+    // Three channels of floats: brightness, and its x and y gradients.
+    cv::Mat print;
+  };
+  static constexpr int kBlurs = 8;
+  // Returns the copy with the blur nearest to `sigma`, a standard deviation in
+  // print_'s pixels.
+  const cv::Mat &BlurredPrint(double sigma) const;
+  std::unique_ptr<std::array<Blurred, kBlurs>> blurred_;
+  // Half the width of a marker without its black border, in squares.
+  double marker_reach_;
+};
+
+}  // namespace frc::vision
+
+#endif  // FRC_VISION_UTIL_CORNER_MATCHING_H_

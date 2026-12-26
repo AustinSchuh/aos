@@ -452,6 +452,41 @@ extrinsics as you calibrate (see below).
    $ aos_starter status
    ```
 
+## Where a Pixel Is
+
+Everywhere in our code, places in an image are measured from the upper left
+corner of its first pixel. That pixel covers 0 to 1, so its middle is at
+(0.5, 0.5). Calibration files (`cx` and `cy`), `CameraLens`, `CornerMatcher`
+and the AprilTag detector all agree on it.
+
+[`calibration.fbs`](calibration.fbs) defines it. Anything that finds places in an
+image another way has to shift them where they're found, and say so there.
+
+The other common convention puts (0, 0) at the middle of the first pixel. Mixing
+the two moves `cx` and `cy` by half a pixel, which turns every tag by about
+0.026 degrees each way with a 1110 pixel focal length: 2 mm at 5 m. **The
+reprojection error can't show it**, since the solve moves `cx` and `cy` to make
+up for it.
+
+|                                                                                                                             | (0, 0) is a pixel's                                             |
+| --------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| Our code, and calibration files                                                                                             | upper left corner                                               |
+| The AprilTag library, and our GPU detector                                                                                  | upper left corner                                               |
+| OpenCV functions that read or write pixels: `remap`, `warpPerspective`, `undistort`, `cornerSubPix`, `calcOpticalFlowPyrLK` | middle                                                          |
+| OpenCV 4.6 `detectMarkers` corners                                                                                          | middle, but the upper left corner with `CORNER_REFINE_APRILTAG` |
+| OpenCV 4.6 `interpolateCornersCharuco` and `detectCharucoDiamond` corners                                                   | upper left corner                                               |
+
+The OpenCV 4.6 rows for corners were measured on a drawn board. Measure them
+again before counting on another version.
+
+- `projectPoints`, `solvePnP` and `undistortPoints` never look at pixels, so
+  they work in either, as long as the points and the camera matrix match.
+- Where our code calls an OpenCV function that reads pixels, shift by 0.5 right
+  there, and say why. Don't shift calibrations when saving or loading them.
+- If two tools disagree by a steady 0.5 pixels, it's this, not a bug in one of
+  them. `CornerMatchingTest.MeasuresFromWhereAprilTagDoes` checks that finding a
+  board and finding a tag still agree.
+
 ## Intrinsics Calibration
 
 Intrinsics calibration runs on the Orin. It first collects 50 images of the

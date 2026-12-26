@@ -28,6 +28,44 @@ cc_test(
 )
 
 cc_library(
+    name = "print_fit",
+    hdrs = ["print_fit.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//third_party:opencv",
+        "@eigen",
+    ],
+)
+
+cc_library(
+    name = "corner_matching",
+    srcs = ["corner_matching.cc"],
+    hdrs = ["corner_matching.h"],
+    target_compatible_with = ["@platforms//os:linux"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":charuco_board",
+        ":print_fit",
+        "//frc/vision:calibration_fbs",
+        "//third_party:opencv",
+        "@eigen",
+    ],
+)
+
+cc_test(
+    name = "corner_matching_test",
+    srcs = ["corner_matching_test.cc"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":charuco_board",
+        ":corner_matching",
+        "//aos/testing:googletest",
+        "//third_party:opencv",
+        "//third_party/apriltag",
+    ],
+)
+
+cc_library(
     name = "charuco_lib",
     srcs = [
         "charuco_lib.cc",

@@ -60,6 +60,15 @@ struct BoardMarker {
 
 std::vector<BoardMarker> BoardMarkers(const calibration::BoardSpecT &spec);
 
+// The inner corners that were found in one image of a board: their ids, and
+// where each one is in the image, in pixels from the upper left corner of the
+// first pixel.  See calibration.fbs.  The lens's distortion is still in them,
+// because that's what an intrinsics calibration needs.
+struct CharucoCapture {
+  std::vector<int> ids;
+  std::vector<cv::Point2f> corners;
+};
+
 // The board as printed, edge to edge, `square_px` pixels a square: inner corner
 // (i, j), from 1, is at (i, j) * square_px - 0.5.
 cv::Mat DrawBoard(const calibration::BoardSpecT &spec, int square_px);
