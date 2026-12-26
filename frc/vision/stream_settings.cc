@@ -45,6 +45,27 @@ flatbuffers::Offset<TimePerFrame> MergeFramePeriod(
   return builder.Finish();
 }
 
+// Returns whether any field is set in `k`, which may be null.  If
+// `count_exposure_and_gain` is false, shutter_us and analog_gain don't count.
+bool SetsAny(const KayetonIspSettings *k, bool count_exposure_and_gain) {
+  if (k == nullptr) return false;
+  const flatbuffers::Table *table =
+      reinterpret_cast<const flatbuffers::Table *>(k);
+  const flatbuffers::TypeTable *type =
+      KayetonIspSettings::MiniReflectTypeTable();
+  for (size_t i = 0; i < type->num_elems; ++i) {
+    const flatbuffers::voffset_t field =
+        flatbuffers::FieldIndexToOffset(static_cast<flatbuffers::voffset_t>(i));
+    if (!count_exposure_and_gain &&
+        (field == KayetonIspSettings::VT_SHUTTER_US ||
+         field == KayetonIspSettings::VT_ANALOG_GAIN)) {
+      continue;
+    }
+    if (table->CheckField(field)) return true;
+  }
+  return false;
+}
+
 bool SetsToneCurve(const KayetonIspSettings &k) {
   return k.has_linear_tone_gain() || k.has_gamma_table() ||
          k.has_srgb_tone_gain() || k.has_srgb_white_level();
@@ -52,7 +73,7 @@ bool SetsToneCurve(const KayetonIspSettings &k) {
 
 flatbuffers::Offset<KayetonIspSettings> MergeKayeton(
     const KayetonIspSettings *defaults, const KayetonIspSettings *over,
-    flatbuffers::FlatBufferBuilder *fbb) {
+    bool keep_exposure_and_gain, flatbuffers::FlatBufferBuilder *fbb) {
   // Take all of the tone curve's fields from the same table.
   const KayetonIspSettings *tone =
       over != nullptr && SetsToneCurve(*over)           ? over
@@ -72,9 +93,14 @@ flatbuffers::Offset<KayetonIspSettings> MergeKayeton(
   const KayetonIspSettings *color_matrix =
       pick([](const KayetonIspSettings &k) { return k.has_color_matrix(); });
   const KayetonIspSettings *shutter_us =
-      pick([](const KayetonIspSettings &k) { return k.has_shutter_us(); });
+      keep_exposure_and_gain
+          ? pick([](const KayetonIspSettings &k) { return k.has_shutter_us(); })
+          : nullptr;
   const KayetonIspSettings *analog_gain =
-      pick([](const KayetonIspSettings &k) { return k.has_analog_gain(); });
+      keep_exposure_and_gain ? pick([](const KayetonIspSettings &k) {
+        return k.has_analog_gain();
+      })
+                             : nullptr;
   const KayetonIspSettings *digital_gain =
       pick([](const KayetonIspSettings &k) { return k.has_digital_gain(); });
   const KayetonIspSettings *color_double_gain = pick(
@@ -152,9 +178,11 @@ namespace {
 // Merges `over` over `defaults`.  See MergeStreamSettings.
 //
 // If `keep_exposure_and_gain` is false, exposure_100us and gain are left out.
+// If `keep_kayetons` is false, the KAYETON shutter_us and analog_gain are left
+// out.
 aos::FlatbufferDetachedBuffer<CameraStreamSettings> Merge(
     const CameraStreamSettings *defaults, const CameraStreamSettings *over,
-    bool keep_exposure_and_gain) {
+    bool keep_exposure_and_gain, bool keep_kayetons = true) {
   flatbuffers::FlatBufferBuilder fbb;
   // Keep fields which are set to 0.
   fbb.ForceDefaults(true);
@@ -184,12 +212,14 @@ aos::FlatbufferDetachedBuffer<CameraStreamSettings> Merge(
                 defaults != nullptr ? defaults->frame_period() : nullptr,
                 over != nullptr ? over->frame_period() : nullptr, &fbb)
           : flatbuffers::Offset<TimePerFrame>();
-  const bool kayeton = (defaults != nullptr && defaults->has_kayeton()) ||
-                       (over != nullptr && over->has_kayeton());
+  const bool kayeton =
+      (defaults != nullptr && SetsAny(defaults->kayeton(), keep_kayetons)) ||
+      (over != nullptr && SetsAny(over->kayeton(), keep_kayetons));
   const auto kayeton_offset =
       kayeton
           ? MergeKayeton(defaults != nullptr ? defaults->kayeton() : nullptr,
-                         over != nullptr ? over->kayeton() : nullptr, &fbb)
+                         over != nullptr ? over->kayeton() : nullptr,
+                         keep_kayetons, &fbb)
           : flatbuffers::Offset<KayetonIspSettings>();
 
   S::Builder builder(fbb);
@@ -222,6 +252,12 @@ aos::FlatbufferDetachedBuffer<CameraStreamSettings> MergeStreamSettings(
 aos::FlatbufferDetachedBuffer<CameraStreamSettings> WithoutExposureAndGain(
     const CameraStreamSettings *settings) {
   return Merge(settings, nullptr, /*keep_exposure_and_gain=*/false);
+}
+
+aos::FlatbufferDetachedBuffer<CameraStreamSettings> WithoutAnyExposureOrGain(
+    const CameraStreamSettings *settings) {
+  return Merge(settings, nullptr, /*keep_exposure_and_gain=*/false,
+               /*keep_kayetons=*/false);
 }
 
 aos::FlatbufferDetachedBuffer<CameraStreamSettings> StreamSettingsFor(

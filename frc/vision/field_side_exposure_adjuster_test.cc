@@ -251,8 +251,10 @@ TEST_F(ExposureAdjusterTest, SendsEachCameraItsOwn) {
 
 // The settings which the Exposure tab saved are sent, merged over the
 // constants.  The robot's go to every camera, and each camera's only go to that
-// camera.  They are also written out to check in.  Forgetting the page's
-// exposure keeps them.
+// camera.  They are also written out to check in.
+//
+// The page can change the saved shutter and gain.  Forgetting those keeps the
+// rest of the saved settings.
 TEST_F(ExposureAdjusterTest, SendsWhatTheTuneTabSaved) {
   SendConstants();
   WriteSettingsFile(R"json({
@@ -291,18 +293,32 @@ TEST_F(ExposureAdjusterTest, SendsWhatTheTuneTabSaved) {
       per_camera.message().camera_stream_settings()->Get(0)->camera_number(),
       1);
 
-  // Set the page's exposure, and then forget it.  The rest of the tuning is
-  // kept.
-  SetFromPage(25, std::nullopt);
+  // The page's shutter replaces the tuned one, and is saved.
+  {
+    auto builder = page_sender_.MakeBuilder();
+    builder.CheckOk(builder.Send(aos::JsonToFlatbuffer<CameraStreamSettings>(
+        R"json({"kayeton": {"shutter_us": 2500}})json", builder.fbb())));
+  }
   RunFor(std::chrono::milliseconds(10));
   ASSERT_TRUE(camera1_.Fetch());
-  EXPECT_EQ(camera1_->exposure_100us(), 25u);
+  EXPECT_EQ(camera1_->kayeton()->shutter_us(), 2500u);
+  EXPECT_FLOAT_EQ(camera1_->kayeton()->analog_gain(), 4.0f);
+  EXPECT_EQ(camera1_->kayeton()->white_balance()->blue(), 166);
+  Start();
+  RunFor(std::chrono::milliseconds(1500));
+  ASSERT_TRUE(camera0_.Fetch());
+  EXPECT_EQ(camera0_->kayeton()->shutter_us(), 2500u);
+  // Forgetting it keeps the rest of the tuning.
   SetFromPage(std::nullopt, std::nullopt);
   RunFor(std::chrono::milliseconds(10));
   ASSERT_TRUE(std::filesystem::exists(settings_file_));
   ASSERT_TRUE(camera1_.Fetch());
   EXPECT_EQ(camera1_->exposure_100us(), 60u);
+  EXPECT_FALSE(camera1_->kayeton()->has_shutter_us());
+  EXPECT_FALSE(camera1_->kayeton()->has_analog_gain());
   EXPECT_EQ(camera1_->kayeton()->white_balance()->blue(), 166);
+  // There are no more robot settings to check in, only camera 1's.
+  EXPECT_FALSE(std::filesystem::exists(www_file_));
 }
 
 }  // namespace

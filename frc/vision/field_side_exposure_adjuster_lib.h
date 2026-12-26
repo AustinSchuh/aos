@@ -25,8 +25,11 @@ namespace frc::vision {
 // /camera_settings.  They are saved, so they last across restarts and deploys.
 // If none is saved, the exposure is the one for our alliance.  If the alliance
 // isn't known, or for the gain, it's the one in the constants'
-// default_camera_stream_settings.  Sending an empty message forgets the saved
-// ones.
+// default_camera_stream_settings.
+//
+// KAYETON cameras have their own shutter_us and analog_gain, which override the
+// exposure and gain.  The page can set those too.  Sending a message with none
+// of the four set forgets the saved ones.
 //
 // The saved settings are SavedCameraSettings JSON in settings_file.  The
 // Exposure tab (calibration_server) also saves the settings it tunes there,

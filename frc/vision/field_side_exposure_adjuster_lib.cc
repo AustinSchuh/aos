@@ -37,10 +37,42 @@ ExposureAdjuster::ExposureAdjuster(aos::EventLoop *event_loop, Options options)
 
   event_loop->MakeWatcher(
       "/camera_settings", [this](const CameraStreamSettings &settings) {
-        if (!settings.has_exposure_100us() && !settings.has_gain()) {
+        const KayetonIspSettings *kayeton = settings.kayeton();
+        const bool kayetons =
+            kayeton != nullptr &&
+            (kayeton->has_shutter_us() || kayeton->has_analog_gain());
+        if (!settings.has_exposure_100us() && !settings.has_gain() &&
+            !kayetons) {
           // None of them are set, so forget the saved exposure and gain.
           exposure_100us_.reset();
           gain_.reset();
+          if (saved_.has_value()) {
+            const aos::FlatbufferDetachedBuffer<CameraStreamSettings> rest =
+                WithoutAnyExposureOrGain(saved_->message().robot());
+            saved_ = ReplaceRobotSettings(saved_->message(), &rest.message());
+          }
+        }
+        if (kayetons) {
+          // A KAYETON camera's own shutter_us and analog_gain override
+          // exposure_100us and gain.  Save them too, because once they are set,
+          // changing the others does nothing.
+          flatbuffers::FlatBufferBuilder fbb;
+          KayetonIspSettings::Builder own(fbb);
+          if (kayeton->has_shutter_us()) {
+            own.add_shutter_us(kayeton->shutter_us());
+          }
+          if (kayeton->has_analog_gain()) {
+            own.add_analog_gain(kayeton->analog_gain());
+          }
+          const auto own_offset = own.Finish();
+          CameraStreamSettings::Builder robot(fbb);
+          robot.add_kayeton(own_offset);
+          fbb.Finish(robot.Finish());
+          const aos::FlatbufferDetachedBuffer<CameraStreamSettings> over(
+              fbb.Release());
+          saved_ = WithRobotSettings(
+              saved_.has_value() ? &saved_->message() : nullptr,
+              over.message());
         }
         if (settings.has_exposure_100us()) {
           exposure_100us_ = settings.exposure_100us();
