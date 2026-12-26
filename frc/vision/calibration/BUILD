@@ -476,6 +476,30 @@ cc_test(
 )
 
 cc_library(
+    name = "board_exposure",
+    srcs = ["board_exposure.cc"],
+    hdrs = ["board_exposure.h"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":tuning",
+        "//aos/time",
+        "//third_party:opencv",
+    ],
+)
+
+cc_test(
+    name = "board_exposure_test",
+    srcs = ["board_exposure_test.cc"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":board_exposure",
+        ":tuning",
+        "//aos/testing:googletest",
+        "//third_party:opencv",
+    ],
+)
+
+cc_library(
     name = "charuco_rendering",
     testonly = True,
     srcs = ["charuco_rendering.cc"],
