@@ -24,7 +24,7 @@ namespace {
 //   BinBlobPairs           boundary_points        the pair's BlobPairTable slot
 //   ScatterSelectedPoints  selected_blobs         the pair's blob index, and
 //                                                 the angle around the pair
-//   SortAndScan*Blobs      sorted_selected_blobs  the same
+//   The quad fits          the sorted points      the same
 //
 // The steps, and the order the points are in after each:
 //
@@ -44,13 +44,16 @@ namespace {
 //      copies the points of the selected pairs into their ranges.  This is
 //      where each pair's points become contiguous, but they are in no
 //      particular order within the pair.  The other pairs' points are dropped.
-//   6. SortAndScanSmallBlobs and SortAndScanBigBlobs sort each pair's range by
-//      angle into the same range of sorted_selected_blobs.
+//   6. The quad fit kernels in line_fit_filter.cc each take one pair at a time,
+//      and start by sorting its range by angle.
 //
-// That is the points' final state: the selected pairs one after another in blob
-// index order with no gaps, and each pair's points in order around it.  Pair
-// i's are the selected_extents[i].count points from
-// selected_extents[i].starting_offset on.
+// That is the points' final state: each pair's in order around it.  The sorted
+// points of most pairs only exist in the shared memory of the block fitting the
+// pair.  Those of pairs too big for that, or of every pair with
+// keep_intermediates, are in the same range of sorted_selected_blobs.  Pair i's
+// range is the selected_extents[i].count points from
+// selected_extents[i].starting_offset on, and the ranges are in blob index
+// order with no gaps.
 //
 // Steps 1 and 5 claim places with atomics, so the order they leave points in
 // changes from run to run.  Step 6 breaks ties in angle with AngleTieKey(),

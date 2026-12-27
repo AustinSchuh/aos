@@ -3,6 +3,7 @@
 
 #include <array>
 #include <bit>
+#include <cmath>
 
 #include "cuda_runtime.h"
 #include "device_launch_parameters.h"
@@ -73,6 +74,10 @@ constexpr uint64_t kMaxPointW = 361;
 // Covariance() from overflowing.
 static_assert(kMaxPointW * kMaxBlobPoints * kMaxImageDimension <
               (uint64_t{1} << 32));
+// 8 W^2 fits in an int64_t for a whole blob.
+static_assert(8 * (kMaxPointW * kMaxBlobPoints) *
+                  (kMaxPointW * kMaxBlobPoints) <
+              (uint64_t{1} << 63));
 // One point's Mxx, Mxy and Myy fit in the int32_t they are computed in.
 static_assert(kMaxPointW * kMaxImageDimension * kMaxImageDimension <
               (uint64_t{1} << 31));
@@ -96,9 +101,8 @@ struct LineFitPoint {
   uint32_t blob_index;
 };
 
-// DoFitLines copies LineFitPoints into shared memory with 16 byte loads, and
-// its offsets rely on this layout.  Aligning the struct to 16 bytes would pad
-// it to 48 bytes and add 20% to every buffer and read.
+// Aligning the struct to 16 bytes would pad it to 48 bytes and add 20% to
+// every buffer and read.
 static_assert(sizeof(LineFitPoint) == 40);
 static_assert(alignof(LineFitPoint) == 8);
 
@@ -144,6 +148,66 @@ __host__ __device__ inline LineFitCovariance Covariance(
   };
 }
 
+// Fits a line to the points in moments, the way aprilrobotics' fit_line() does.
+// lineparam01, if not null, gets the points' middle, and lineparam23, if not
+// null, the line's unit normal.  err gets the sum of the squared errors, and
+// mse their mean.
+__host__ __device__ inline void FitLine(const LineFitMoments &moments,
+                                        double *lineparam01,
+                                        double *lineparam23, double *err,
+                                        double *mse) {
+  const auto [Cxx, Cxy, Cyy] = Covariance(moments);
+
+  // Pose it as an eigenvalue problem.
+  //
+  // TODO(austin): Are floats good enough?  Hard to tell what the "right answer"
+  // actually is...
+  const float hypot_cached = std::hypotf((Cxx - Cyy), 2 * Cxy);
+  // 8 W^2 is an exact int64_t (see kMaxPointW), so converting it to float
+  // rounds it once.
+  const float eight_w_squared = static_cast<float>(
+      static_cast<int64_t>(moments.W) * static_cast<int64_t>(moments.W) * 8);
+  const float eig_small = (Cxx + Cyy - hypot_cached) / eight_w_squared;
+
+  if (lineparam01) {
+    lineparam01[0] =
+        static_cast<float>(moments.Mx) / static_cast<float>(moments.W * 2);
+    lineparam01[1] =
+        static_cast<float>(moments.My) / static_cast<float>(moments.W * 2);
+  }
+  if (lineparam23) {
+    // These don't match the originals at all, but the math should come out
+    // right.  n{xy}{12} end up being multiplied by 8 W^2, and we compare the
+    // square but use hypot on nx, ny directly.  (and let the W^2 term come out
+    // as common to both the hypot and nxy terms.)
+    const float nx1 = static_cast<float>(Cxx - Cyy) - hypot_cached;
+    const float ny1 = 2 * Cxy;
+    const float M1 = nx1 * nx1 + ny1 * ny1;
+    const float nx2 = 2 * Cxy;
+    const float ny2 = static_cast<float>(Cyy - Cxx) - hypot_cached;
+    const float M2 = nx2 * nx2 + ny2 * ny2;
+
+    float nx, ny;
+    if (M1 > M2) {
+      nx = nx1;
+      ny = ny1;
+    } else {
+      nx = nx2;
+      ny = ny2;
+    }
+
+    float length = std::hypotf(nx, ny);
+    lineparam23[0] = nx / length;
+    lineparam23[1] = ny / length;
+  }
+
+  // sum of squared errors
+  *err = moments.N * eig_small;
+
+  // mean squared error
+  *mse = eig_small;
+}
+
 std::ostream &operator<<(std::ostream &os,
                          const frc::apriltag::LineFitMoments &moments);
 
@@ -171,11 +235,8 @@ struct FitQuad {
   LineFitMoments moments[4];
 };
 
-__host__ __device__ void FitLine(LineFitMoments moments, double *lineparam01,
-                                 double *lineparam23, double *err, double *mse);
-
-// The selected blobs with points, split by which kernel sorts them, each list
-// in blob order.
+// The selected blobs with points, split by which kernel fits their quads, each
+// list in blob order.
 struct BlobWorkList {
   uint32_t num_small_blobs;
   uint32_t num_big_blobs;
@@ -183,50 +244,60 @@ struct BlobWorkList {
   uint16_t big_blobs[IndexPoint::kMaxBlobs];
 };
 
-// Lists the selected blobs with points in work_list, which the sorts read.
-void ListBlobs(const MinMaxExtents *selected_extents, BlobWorkList *work_list,
-               CudaStream *stream);
+// What the blob quad fits read, and where they write.
+struct BlobQuadFitArgs {
+  // ListBlobs() writes it, and the quad fits read it.
+  BlobWorkList *work_list;
+  // The selected blobs' points, each blob's in the range its entry of
+  // selected_extents gives, and the extents, one per blob.
+  const IndexPoint *selected_blobs;
+  const MinMaxExtents *selected_extents;
+  // The decimated image, for each point's weight.
+  const uint8_t *decimated_image;
+  int decimated_width;
+  int decimated_height;
 
-// Sorts each blob on the work list's points by angle around it, breaking ties
-// by position, and prefix sums their line fit points.  Each blob's go in the
-// same range as its selected_blobs.  SortAndScanSmallBlobs() covers the small
-// blobs, with a block for each, and SortAndScanBigBlobs() the few big ones.
-// The two write different blobs, so they can run in parallel.
-void SortAndScanSmallBlobs(const BlobWorkList *work_list,
-                           const IndexPoint *selected_blobs,
-                           const MinMaxExtents *selected_extents,
-                           const uint8_t *decimated_image, int decimated_width,
-                           int decimated_height, IndexPoint *sorted_points,
-                           LineFitPoint *line_fit_points, CudaStream *stream);
-void SortAndScanBigBlobs(const BlobWorkList *work_list,
-                         const IndexPoint *selected_blobs,
-                         const MinMaxExtents *selected_extents,
-                         const uint8_t *decimated_image, int decimated_width,
-                         int decimated_height, IndexPoint *sorted_points,
-                         LineFitPoint *line_fit_points, CudaStream *stream);
+  // Each point's sorted point, line fit point, error, filtered error, and
+  // peak, in selected_blobs' order.  Blobs with too many points to keep in
+  // shared memory use the first four as scratch.  With keep_intermediates,
+  // every blob writes all five, for the debug methods.  Without it, nothing
+  // writes peaks, which may be null.
+  IndexPoint *sorted_points;
+  LineFitPoint *line_fit_points;
+  double *errs;
+  double *filtered_errs;
+  Peak *peaks;
+  bool keep_intermediates;
 
-// Returns the priority of each SortAndScanBigBlobs() launch in graph.
-std::vector<int> BigBlobSortPriorities(const CudaGraph &graph);
+  // No blob has more points than this, which is at most kMaxBlobPoints.
+  uint32_t max_blob_points;
+  // The quad fit's parameters, as in apriltag_quad_thresh.  nmaxima must be
+  // 10, which the kernels are compiled for.
+  int nmaxima;
+  float max_line_fit_mse;
+  double cos_critical_rad;
 
-// Computes the line fit error, filtered error, and peak at every point.  The
-// GPU reads the number of points from num_points_device, so it only has to be
-// written by the time the kernel runs.
-void FitLines(const LineFitPoint *line_fit_points_device,
-              const int *num_points_device,
-              const MinMaxExtents *selected_extents_device, double *errs_device,
-              double *filtered_errs_device, Peak *peaks_device,
-              CudaStream *stream);
+  // Each blob's quad fit, in its own slot, and whether it is valid.
+  FitQuad *fit_quads;
+  bool *fit_quad_valid;
+};
 
-// Fits a quad to each of the first num_blobs blobs in selected_extents_device
-// from its best nmaxima peaks, the way aprilrobotics' fit_quad does.  A blob's
-// quad goes in its own slot of fit_quads_device, and fit_quad_valid_device says
-// which slots hold a valid quad.  No blob has more than max_blob_points points.
-void FitQuads(const Peak *peaks_device,
-              const LineFitPoint *line_fit_points_device,
-              const MinMaxExtents *selected_extents_device, size_t num_blobs,
-              size_t max_blob_points, int nmaxima, float max_line_fit_mse,
-              double cos_critical_rad, FitQuad *fit_quads_device,
-              bool *fit_quad_valid_device, CudaStream *stream);
+// Lists the selected blobs with points in work_list, and marks every other
+// blob's quad fit invalid.  FitSmallBlobQuads() and FitBigBlobQuads() read the
+// list, so this goes first.
+void ListBlobs(const BlobQuadFitArgs &args, CudaStream *stream);
+
+// Fits a quad to each blob on the work list, the way aprilrobotics' fit_quad
+// does: sorts its points by angle around it, fits a line around each point,
+// filters the fits' errors, and fits the quad from the best nmaxima peaks of
+// the filtered errors.  FitSmallBlobQuads() covers the small blobs, with a
+// block for each, and FitBigBlobQuads() the few big ones.  The two write
+// different blobs, so they can run in parallel.
+void FitSmallBlobQuads(const BlobQuadFitArgs &args, CudaStream *stream);
+void FitBigBlobQuads(const BlobQuadFitArgs &args, CudaStream *stream);
+
+// Returns the priority of each FitBigBlobQuads() launch in graph.
+std::vector<int> BigBlobQuadFitPriorities(const CudaGraph &graph);
 
 // Returns a key which orders peaks the way a stable cub radix sort by error
 // does: by error, then by index.  cub compares floats by their bits, with -0.0

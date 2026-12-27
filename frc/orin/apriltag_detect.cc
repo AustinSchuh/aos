@@ -39,59 +39,6 @@ void reconcile_detections(zarray_t *detections, zarray_t *poly0,
 };
 
 namespace frc::apriltag {
-namespace {
-
-void HostFitLine(LineFitMoments moments, double *lineparam01,
-                 double *lineparam23, double *err, double *mse) {
-  const auto [Cxx, Cxy, Cyy] = Covariance(moments);
-
-  // Pose it as an eigenvalue problem.
-  const float hypot_cached = std::hypotf((Cxx - Cyy), 2 * Cxy);
-  const float eight_w_squared = static_cast<float>(
-      static_cast<int64_t>(moments.W) * static_cast<int64_t>(moments.W) * 8.0);
-  const float eig_small = (Cxx + Cyy - hypot_cached) / eight_w_squared;
-
-  if (lineparam01) {
-    lineparam01[0] =
-        static_cast<float>(moments.Mx) / static_cast<float>(moments.W * 2);
-    lineparam01[1] =
-        static_cast<float>(moments.My) / static_cast<float>(moments.W * 2);
-  }
-  if (lineparam23) {
-    // These don't match the originals at all, but the math should come out
-    // right.  n{xy}{12} end up being multiplied by 8 W^2, and we compare the
-    // square but use hypot on nx, ny directly.  (and let the W^2 term come out
-    // as common to both the hypot and nxy terms.)
-    const float nx1 = static_cast<float>(Cxx - Cyy) - hypot_cached;
-    const float ny1 = Cxy * 2;
-    const float M1 = nx1 * nx1 + ny1 * ny1;
-    const float nx2 = Cxy * 2;
-    const float ny2 = static_cast<float>(Cyy - Cxx) - hypot_cached;
-    const float M2 = nx2 * nx2 + ny2 * ny2;
-
-    float nx, ny;
-    if (M1 > M2) {
-      nx = nx1;
-      ny = ny1;
-    } else {
-      nx = nx2;
-      ny = ny2;
-    }
-
-    float length = std::hypotf(nx, ny);
-    lineparam23[0] = nx / length;
-    lineparam23[1] = ny / length;
-  }
-
-  // sum of squared errors
-  *err = moments.N * eig_small;
-
-  // mean squared error
-  *mse = eig_small;
-}
-
-}  // namespace
-
 const std::vector<QuadCorners> &GpuDetector::FitQuads() const {
   return quad_corners_host_;
 }
@@ -128,7 +75,7 @@ void GpuDetector::UpdateFitQuads() {
     for (int i = 0; i < 4; i++) {
       double err;
       double mse;
-      HostFitLine(quad.moments[i], lines[i], lines[i] + 2, &err, &mse);
+      FitLine(quad.moments[i], lines[i], lines[i] + 2, &err, &mse);
       if (print) {
         ABSL_LOG(INFO) << "Blob " << corners.blob_index << " mse -> " << mse
                        << " err " << err << " index " << quad.indices[i] << ", "

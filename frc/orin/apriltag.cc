@@ -18,6 +18,19 @@ ABSL_DECLARE_FLAG(bool, sync);
 namespace frc::apriltag {
 namespace {
 
+// Returns BytesPerPixel(image_format), after checking for the formats it traps
+// on, since a trap on the host doesn't say which format it was.
+apriltag_size_t HostBytesPerPixel(vision::ImageFormat image_format) {
+  ABSL_CHECK(image_format == vision::ImageFormat::MONO8 ||
+             image_format == vision::ImageFormat::MONO16 ||
+             image_format == vision::ImageFormat::YUYV422 ||
+             image_format == vision::ImageFormat::BGR8 ||
+             image_format == vision::ImageFormat::BGRA8)
+      << ": Unknown image format: " << vision::EnumNameImageFormat(image_format)
+      << " (" << static_cast<int>(image_format) << ")";
+  return BytesPerPixel(image_format);
+}
+
 typedef std::chrono::duration<float, std::milli> float_milli;
 
 }  // namespace
@@ -34,7 +47,7 @@ GpuDetector::GpuDetector(size_t width, size_t height,
       use_neon_(absl::GetFlag(FLAGS_use_neon)),
       keep_intermediates_(keep_intermediates),
       gray_image_host_(width * height),
-      color_image_device_(BytesPerPixel(image_format) * width * height),
+      color_image_device_(HostBytesPerPixel(image_format) * width * height),
       gray_image_device_(width * height),
       union_markers_device_(width / 2 * height / 2),
       union_markers_size_device_(width / 2 * height / 2),
@@ -50,7 +63,6 @@ GpuDetector::GpuDetector(size_t width, size_t height,
       line_fit_points_device_(selected_blobs_device_.size()),
       errs_device_(line_fit_points_device_.size()),
       filtered_errs_device_(line_fit_points_device_.size()),
-      filtered_is_local_peak_device_(line_fit_points_device_.size()),
       camera_matrix_(camera_matrix),
       distortion_coefficients_(distortion_coefficients),
       threshold_(use_neon_ ? MakeNeonThreshold(image_format, width, height)
@@ -59,15 +71,28 @@ GpuDetector::GpuDetector(size_t width, size_t height,
       image_format_(image_format) {
   quad_corners_host_.reserve(kMaxBlobs);
 
+  // The image size limits in apriltag.h.
+  ABSL_CHECK(width % 8 == 0 && height % 8 == 0)
+      << ": " << width << "x" << height
+      << " image: width and height must be multiples of 8 for the threshold's "
+         "4x4 tiles of the decimated image";
   ABSL_CHECK(width <= kMaxImageDimension && height <= kMaxImageDimension)
       << ": " << width << "x" << height
       << " image: width and height must be at most " << kMaxImageDimension
       << " for the line fit moments to fit";
+  ABSL_CHECK_LT(width * height, size_t{1} << 22)
+      << ": " << width << "x" << height
+      << " image: width * height must be under 2^22, since boundary points "
+         "hold blob labels, which are decimated pixel indices, in 20 bits";
   ABSL_CHECK_EQ(tag_detector_->quad_decimate, 2);
   ABSL_CHECK(!tag_detector_->qtp.deglitch);
   // The NEON threshold reads one byte per pixel from the host image.
   ABSL_CHECK(!use_neon_ || image_format == vision::ImageFormat::MONO8)
       << ": --use_neon only supports MONO8 images";
+
+  if (keep_intermediates_) {
+    filtered_is_local_peak_device_.emplace(line_fit_points_device_.size());
+  }
 
   const size_t decimated_size = width / 2 * height / 2;
   if (use_neon_) {
@@ -150,10 +175,10 @@ GpuDetector::GpuDetector(size_t width, size_t height,
           EnqueueQuadFitting(/*record_stages=*/false, /*fork_big_blobs=*/true);
         },
         /*use_node_priority=*/true);
-    // The big-blob sort's overlap with the small-blob sort rests on its
-    // priority, and nothing else would notice it going missing.
+    // The big-blob quad fit's overlap with the small-blob quad fits rests on
+    // its priority, and nothing else would notice it going missing.
     const std::vector<int> big_blob_priorities =
-        BigBlobSortPriorities(*frame_graph_);
+        BigBlobQuadFitPriorities(*frame_graph_);
     ABSL_CHECK_EQ(big_blob_priorities.size(), 1u);
     ABSL_CHECK_EQ(big_blob_priorities[0], big_blob_priority_);
   }
@@ -276,8 +301,8 @@ void GpuDetector::Detect(const uint8_t *image, const uint8_t *image_device) {
   } else {
     EnqueueQuadFitting(stage_timing_, /*fork_big_blobs=*/false);
   }
-  // The host reads the quads where FitQuads writes them, so this is Detect()'s
-  // only wait on the GPU.
+  // The host reads the quads where the quad fits write them, so this is
+  // Detect()'s only wait on the GPU.
   after_quad_fit_.Record(&stream_);
   after_quad_fit_.Synchronize();
 
@@ -361,9 +386,6 @@ void GpuDetector::EnqueueQuadFitting(bool record_stages, bool fork_big_blobs) {
     }
   };
 
-  //  Make sure we fit in our mask.
-  ABSL_CHECK_LT(width_ * height_, static_cast<size_t>(1 << 22));
-
   // Unionfind the image, and find the points between blobs.
   LabelImage(ToDecimatedGpuImage(thresholded_image_device_),
              ToGpuImage(union_markers_size_device_),
@@ -380,13 +402,6 @@ void GpuDetector::EnqueueQuadFitting(bool record_stages, bool fork_big_blobs) {
                            : std::span<CudaEvent>());
   MaybeCheckAndSynchronize("LabelImage");
 
-  ABSL_CHECK((width_ % 8) == 0);
-  ABSL_CHECK((height_ % 8) == 0);
-
-  // TODO(austin): Tune for the global shutter camera.
-  // 1280 -> 2 * 128 * 5
-  // 720 -> 2 * 8 * 5 * 9
-
   // Longest april tag will be the full perimeter of the image.  Each point
   // results in 2 neighbor points, 1 straight, and one at 45 degrees.  But, we
   // are in decimated space here, and width_ and height_ are in full image
@@ -394,9 +409,15 @@ void GpuDetector::EnqueueQuadFitting(bool record_stages, bool fork_big_blobs) {
   //
   // Aprilrobotics has a *3 instead of a *2 here since they have duplicated
   // points in their list at this stage.
-  const apriltag_size_t max_april_tag_perimeter = 2 * (width_ + height_);
-  // SortAndScanBigBlobs holds a whole blob in one block.
-  ABSL_CHECK_LE(max_april_tag_perimeter, kMaxBlobPoints);
+  //
+  // FitBigBlobQuads() holds at most kMaxBlobPoints points, so bigger blobs are
+  // rejected as too big as well.  A point is about a pixel of the quad's
+  // perimeter, so that is a quad over 6144 pixels around, like a 1536 pixel
+  // square.  It changes nothing while width_ + height_ <= 3072, and past that
+  // it only drops quads spanning most of the frame: 98% of its perimeter at
+  // 1920x1200, and 79% at 1936x1936, the largest the constructor accepts.
+  const apriltag_size_t max_april_tag_perimeter =
+      std::min<apriltag_size_t>(2 * (width_ + height_), kMaxBlobPoints);
 
   // Sum them up by blob pair.
   BinBlobPairs(blob_pairs_device_.get(), boundary_points_device_.get(),
@@ -431,66 +452,55 @@ void GpuDetector::EnqueueQuadFitting(bool record_stages, bool fork_big_blobs) {
   MaybeCheckAndSynchronize("ScatterSelectedPoints");
   record_stage(after_scatter_, &stream_);
 
-  {
-    // Sort each selected blob's points by angle around the blob, and prefix
-    // sum their line fit points, in a block per blob.  Blobs are contiguous
-    // and in blob order in selected_blobs_device_, so this matches a global
-    // sort by (blob, angle, AngleTieKey()), and the host never needs the
-    // number of selected points.
-    ListBlobs(selected_extents_device_.get(), blob_work_list_device_.get(),
-              &stream_);
-    MaybeCheckAndSynchronize("ListBlobs");
-    auto sort_small_blobs = [&]() {
-      SortAndScanSmallBlobs(
-          blob_work_list_device_.get(), selected_blobs_device_.get(),
-          selected_extents_device_.get(), decimated_image_device_, width_ / 2,
-          height_ / 2, sorted_selected_blobs_device_.get(),
-          line_fit_points_device_.get(), &stream_);
-      MaybeCheckAndSynchronize("SortAndScanSmallBlobs");
-    };
-    auto sort_big_blobs = [&](CudaStream *stream) {
-      SortAndScanBigBlobs(
-          blob_work_list_device_.get(), selected_blobs_device_.get(),
-          selected_extents_device_.get(), decimated_image_device_, width_ / 2,
-          height_ / 2, sorted_selected_blobs_device_.get(),
-          line_fit_points_device_.get(), stream);
-      MaybeCheckAndSynchronize("SortAndScanBigBlobs");
-    };
-    if (fork_big_blobs) {
-      // Each big-blob block needs a whole SM's registers, so after the
-      // small-blob sort, the few of them would leave most SMs idle.  On a
-      // branch of its own, the big-blob sort overlaps the small-blob sort
-      // instead, as long as its blocks are dispatched before the small-blob
-      // blocks fill the SMs.  Its stream's priority sees to that, whatever
-      // order the graph's ready kernels would otherwise go in.  The two sorts
-      // write disjoint blobs, and FitLines, after the join, reads them first.
-      fork_big_blobs_.Record(&stream_);
-      big_blob_stream_.Wait(&fork_big_blobs_);
-      sort_big_blobs(&big_blob_stream_);
-      sort_small_blobs();
-      join_big_blobs_.Record(&big_blob_stream_);
-      stream_.Wait(&join_big_blobs_);
-    } else {
-      sort_small_blobs();
-      record_stage(after_small_blob_sort_, &stream_);
-      sort_big_blobs(&stream_);
-    }
+  // Fit each selected blob's quad, from sorting its points by angle around it
+  // on, in a block per blob.  Blobs are contiguous and in blob order in
+  // selected_blobs_device_, so sorting each blob's points matches a global
+  // sort by (blob, angle, AngleTieKey()), and the host never needs the number
+  // of selected points.
+  const BlobQuadFitArgs blob_quad_fit_args{
+      .work_list = blob_work_list_device_.get(),
+      .selected_blobs = selected_blobs_device_.get(),
+      .selected_extents = selected_extents_device_.get(),
+      .decimated_image = decimated_image_device_,
+      .decimated_width = static_cast<int>(width_ / 2),
+      .decimated_height = static_cast<int>(height_ / 2),
+      .sorted_points = sorted_selected_blobs_device_.get(),
+      .line_fit_points = line_fit_points_device_.get(),
+      .errs = errs_device_.get(),
+      .filtered_errs = filtered_errs_device_.get(),
+      .peaks =
+          keep_intermediates_ ? filtered_is_local_peak_device_->get() : nullptr,
+      .keep_intermediates = keep_intermediates_,
+      .max_blob_points = max_april_tag_perimeter,
+      .nmaxima = tag_detector_->qtp.max_nmaxima,
+      .max_line_fit_mse = tag_detector_->qtp.max_line_fit_mse,
+      .cos_critical_rad = tag_detector_->qtp.cos_critical_rad,
+      .fit_quads = fit_quads_host_.device_ptr(),
+      .fit_quad_valid = fit_quad_valid_host_.device_ptr(),
+  };
+  ListBlobs(blob_quad_fit_args, &stream_);
+  MaybeCheckAndSynchronize("ListBlobs");
+  if (fork_big_blobs) {
+    // Each big-blob block needs a whole SM's registers, so after the
+    // small-blob quad fits, the few of them would leave most SMs idle.  On a
+    // branch of its own, the big-blob quad fit overlaps the small-blob ones
+    // instead, as long as its blocks are dispatched before the small-blob
+    // blocks fill the SMs.  Its stream's priority sees to that, whatever order
+    // the graph's ready kernels would otherwise go in.  The two write disjoint
+    // blobs, and the host reads the quads after the join.
+    fork_big_blobs_.Record(&stream_);
+    big_blob_stream_.Wait(&fork_big_blobs_);
+    FitBigBlobQuads(blob_quad_fit_args, &big_blob_stream_);
+    FitSmallBlobQuads(blob_quad_fit_args, &stream_);
+    join_big_blobs_.Record(&big_blob_stream_);
+    stream_.Wait(&join_big_blobs_);
+  } else {
+    FitSmallBlobQuads(blob_quad_fit_args, &stream_);
+    MaybeCheckAndSynchronize("FitSmallBlobQuads");
+    record_stage(after_small_blob_quads_, &stream_);
+    FitBigBlobQuads(blob_quad_fit_args, &stream_);
+    MaybeCheckAndSynchronize("FitBigBlobQuads");
   }
-  record_stage(after_big_blob_sort_, &stream_);
-
-  FitLines(line_fit_points_device_.get(), num_selected_blobs_device_.get(),
-           selected_extents_device_.get(), errs_device_.get(),
-           filtered_errs_device_.get(), filtered_is_local_peak_device_.get(),
-           &stream_);
-  record_stage(after_line_filter_, &stream_);
-
-  apriltag::FitQuads(
-      filtered_is_local_peak_device_.get(), line_fit_points_device_.get(),
-      selected_extents_device_.get(), kMaxBlobs, max_april_tag_perimeter,
-      tag_detector_->qtp.max_nmaxima, tag_detector_->qtp.max_line_fit_mse,
-      tag_detector_->qtp.cos_critical_rad, fit_quads_host_.device_ptr(),
-      fit_quad_valid_host_.device_ptr(), &stream_);
-  MaybeCheckAndSynchronize("FitQuads");
 }
 
 }  // namespace frc::apriltag
