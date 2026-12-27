@@ -59,6 +59,11 @@
       /* Comp robot */
       "robot_name": "blackbeard",
       "data": {
+        /* 25-09's distortion is adjusted from what was calibrated, by as little
+           as lets the detector undistort the whole image.  Its rational model
+           nearly cancels just past the image, so UnDistort gave up in the right
+           corners.  This moves points 0.2 px on average, and more than 1 px
+           only past 970 px from the principal point, up to 6 px. */
         "calibration": [
           {% include 'frc/vision/constants/calibration_orin1-4646-0_cam-25-07_2025-02-18_13-23-39.json' %},
           {% include 'frc/vision/constants/calibration_orin-4646-2_cam-25-09_2025-03-06_15-37-04.json' %},
