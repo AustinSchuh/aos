@@ -7,6 +7,7 @@
 #include "cuda_runtime.h"
 #include "device_launch_parameters.h"
 #include "frc/orin/cuda.h"
+#include "frc/orin/points.h"
 
 namespace frc::apriltag {
 
@@ -172,6 +173,40 @@ struct FitQuad {
 
 __host__ __device__ void FitLine(LineFitMoments moments, double *lineparam01,
                                  double *lineparam23, double *err, double *mse);
+
+// The selected blobs with points, split by which kernel sorts them, each list
+// in blob order.
+struct BlobWorkList {
+  uint32_t num_small_blobs;
+  uint32_t num_big_blobs;
+  uint16_t small_blobs[IndexPoint::kMaxBlobs];
+  uint16_t big_blobs[IndexPoint::kMaxBlobs];
+};
+
+// Lists the selected blobs with points in work_list, which the sorts read.
+void ListBlobs(const MinMaxExtents *selected_extents, BlobWorkList *work_list,
+               CudaStream *stream);
+
+// Sorts each blob on the work list's points by angle around it, breaking ties
+// by position, and prefix sums their line fit points.  Each blob's go in the
+// same range as its selected_blobs.  SortAndScanSmallBlobs() covers the small
+// blobs, with a block for each, and SortAndScanBigBlobs() the few big ones.
+// The two write different blobs, so they can run in parallel.
+void SortAndScanSmallBlobs(const BlobWorkList *work_list,
+                           const IndexPoint *selected_blobs,
+                           const MinMaxExtents *selected_extents,
+                           const uint8_t *decimated_image, int decimated_width,
+                           int decimated_height, IndexPoint *sorted_points,
+                           LineFitPoint *line_fit_points, CudaStream *stream);
+void SortAndScanBigBlobs(const BlobWorkList *work_list,
+                         const IndexPoint *selected_blobs,
+                         const MinMaxExtents *selected_extents,
+                         const uint8_t *decimated_image, int decimated_width,
+                         int decimated_height, IndexPoint *sorted_points,
+                         LineFitPoint *line_fit_points, CudaStream *stream);
+
+// Returns the priority of each SortAndScanBigBlobs() launch in graph.
+std::vector<int> BigBlobSortPriorities(const CudaGraph &graph);
 
 // Computes the line fit error, filtered error, and peak at every point.  The
 // GPU reads the number of points from num_points_device, so it only has to be

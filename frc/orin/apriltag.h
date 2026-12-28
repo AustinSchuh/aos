@@ -29,15 +29,6 @@ struct QuadCorners {
   uint32_t blob_index;
 };
 
-// The selected blobs with points, split by which kernel sorts them, each list
-// in blob order.
-struct BlobWorkList {
-  uint32_t num_small_blobs;
-  uint32_t num_big_blobs;
-  uint16_t small_blobs[IndexPoint::kMaxBlobs];
-  uint16_t big_blobs[IndexPoint::kMaxBlobs];
-};
-
 struct CameraMatrix {
   double fx;
   double cx;
