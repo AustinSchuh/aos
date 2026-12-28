@@ -122,7 +122,7 @@ A browser can't tell an untrusted certificate from a server that it can't reach.
 
 Starter runs the server like any other AOS application. It isn't realtime, and nothing realtime waits for it. It starts as root to listen on ports 443 and 80. Then it switches to `pi` for good, before it does anything else.
 
-Each feature is an `axum::Router`, so one can move to its own process later. A robot's own features stay out of `/aos`. They go in a program that is built on `robot_server`.
+Each feature is an `axum::Router`, so one can move to its own process later. A robot's own features stay out of `/aos`. They go in a program that is built on `robot_server`, like `frc/vision/server`.
 
 #### Why Rust
 
