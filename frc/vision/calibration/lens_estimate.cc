@@ -136,7 +136,7 @@ struct ViewError {
 Intrinsics IntrinsicsOf(const CameraLens &lens) {
   ABSL_CHECK(lens.distortion_model ==
              calibration::DistortionModel::KANNALA_BRANDT);
-  const cv::Mat_<double> k = lens.camera_matrix, d = lens.dist_coeffs;
+  const cv::Mat_<double> &k = lens.camera_matrix, &d = lens.dist_coeffs;
   Intrinsics intrinsics;
   intrinsics << k(0, 0), k(1, 1), k(0, 2), k(1, 2), d(0), d(1), d(2), d(3);
   return intrinsics;

@@ -53,8 +53,10 @@ cv::Mat CameraDistCoeffs(
 CameraLens CameraLens::FromCalibration(
     const frc::vision::calibration::CameraCalibration *camera_calibration) {
   CameraLens lens;
-  CameraIntrinsics(camera_calibration).convertTo(lens.camera_matrix, CV_64F);
-  CameraDistCoeffs(camera_calibration).convertTo(lens.dist_coeffs, CV_64F);
+  // These point into the calibration.  They're floats, so assigning them makes
+  // a copy.
+  lens.camera_matrix = CameraIntrinsics(camera_calibration);
+  lens.dist_coeffs = CameraDistCoeffs(camera_calibration);
   lens.distortion_model = camera_calibration->distortion_model();
   return lens;
 }
@@ -176,8 +178,7 @@ bool CameraLens::SolvePnP(const std::vector<cv::Point3f> &object,
 
 cv::Mat CameraLens::UndistortImage(const cv::Mat &image) const {
   // From the first pixel's middle, as OpenCV reads images.
-  cv::Mat from_middle;
-  camera_matrix.convertTo(from_middle, CV_64F);
+  cv::Mat from_middle = camera_matrix.clone();
   from_middle.at<double>(0, 2) -= 0.5;
   from_middle.at<double>(1, 2) -= 0.5;
   cv::Mat undistorted;

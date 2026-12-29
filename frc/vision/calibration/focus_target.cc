@@ -91,10 +91,9 @@ class SheetToImage {
       const std::vector<cv::Point2f> &image) {
     const cv::Mat H = cv::findHomography(sheet, lens.Undistort(image));
     if (H.empty()) return std::nullopt;
-    cv::Mat H64, K64;
+    cv::Mat H64;
     H.convertTo(H64, CV_64F);
-    lens.camera_matrix.convertTo(K64, CV_64F);
-    return SheetToImage(lens, cv::Matx33d(K64.ptr<double>()).inv() *
+    return SheetToImage(lens, cv::Matx33d(lens.camera_matrix).inv() *
                                   cv::Matx33d(H64.ptr<double>()));
   }
 

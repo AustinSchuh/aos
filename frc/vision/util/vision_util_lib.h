@@ -36,13 +36,16 @@ cv::Mat CameraDistCoeffs(
 // intrinsics in calibration.fbs.  OpenCV's functions that read an image's
 // pixels have that pixel's middle at (0, 0) instead.
 struct CameraLens {
+  // These are always doubles.  Floats are converted when they're assigned.
+  //
   // 3x3.
-  cv::Mat camera_matrix;
-  cv::Mat dist_coeffs;
+  cv::Mat_<double> camera_matrix;
+  // This can be empty for OpenCV's models, which means no distortion.
+  cv::Mat_<double> dist_coeffs;
   calibration::DistortionModel distortion_model =
       calibration::DistortionModel::OPENCV_RATIONAL;
 
-  // `calibration`'s, as CV_64F.
+  // Returns the lens from `calibration`.
   static CameraLens FromCalibration(
       const frc::vision::calibration::CameraCalibration *calibration);
 

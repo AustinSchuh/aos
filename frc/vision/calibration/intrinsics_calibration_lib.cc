@@ -493,8 +493,8 @@ aos::Status IntrinsicsCalibration::MaybeCalibrate() {
     // the camera matrix and coefficients from camera_mat_ and dist_coeffs_,
     // since a test may have set those.
     CameraLens guess = charuco_extractor_.lens();
-    camera_mat_.convertTo(guess.camera_matrix, CV_64F);
-    dist_coeffs_.convertTo(guess.dist_coeffs, CV_64F);
+    guess.camera_matrix = camera_mat_;
+    guess.dist_coeffs = dist_coeffs_;
     aos::Result<IntrinsicsSolution> solution =
         SolveIntrinsics(charuco_extractor_.board(), captures, image_size_,
                         guess, SolveOptions{.model = model});

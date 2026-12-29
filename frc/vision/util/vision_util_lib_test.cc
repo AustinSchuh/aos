@@ -137,6 +137,19 @@ TEST(PoseUtilsTest, EulerAnglesAndQuaternionConversions) {
   }
 }
 
+// Floats should be converted to doubles, and an empty matrix should stay empty.
+TEST(CameraLensTest, HoldsDoubles) {
+  const cv::Mat floats =
+      (cv::Mat_<float>(3, 3) << 1000, 0, 800, 0, 1010, 650, 0, 0, 1);
+  CameraLens lens{.camera_matrix = floats, .dist_coeffs = cv::Mat()};
+  EXPECT_EQ(lens.camera_matrix.type(), CV_64F);
+  EXPECT_EQ(lens.camera_matrix(1, 1), 1010);
+  EXPECT_TRUE(lens.dist_coeffs.empty());
+  lens.dist_coeffs = cv::Mat((cv::Mat_<float>(1, 5) << -0.25, 0.5, 0, 0, 0));
+  EXPECT_EQ(lens.dist_coeffs.type(), CV_64F);
+  EXPECT_EQ(lens.dist_coeffs(1), 0.5);
+}
+
 // A wide lens, as Kannala-Brandt models it: projecting, undistorting and
 // fitting a pose agree with each other.
 TEST(CameraLensTest, KannalaBrandtRoundTrips) {

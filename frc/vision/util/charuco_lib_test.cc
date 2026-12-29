@@ -63,10 +63,9 @@ cv::Mat Photograph(const cv::Mat &print, const CameraLens &lens,
 aos::FlatbufferDetachedBuffer<calibration::CameraCalibration> Calibration(
     const CameraLens &lens) {
   flatbuffers::FlatBufferBuilder fbb;
-  const std::vector<float> k(lens.camera_matrix.begin<double>(),
-                             lens.camera_matrix.end<double>());
-  const std::vector<float> d(lens.dist_coeffs.begin<double>(),
-                             lens.dist_coeffs.end<double>());
+  const std::vector<float> k(lens.camera_matrix.begin(),
+                             lens.camera_matrix.end());
+  const std::vector<float> d(lens.dist_coeffs.begin(), lens.dist_coeffs.end());
   fbb.Finish(calibration::CreateCameraCalibrationDirect(
       fbb, nullptr, 0, &k, 0, 0, &d, 0, nullptr, 0, 0, 0,
       lens.distortion_model));

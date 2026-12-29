@@ -223,8 +223,8 @@ aos::Result<IntrinsicsSolution> SolveIntrinsics(
   //
   // If the board is flat, OpenCV's calibrateCameraCharuco finds the same
   // answer.
-  const cv::Mat &camera_matrix = guess.camera_matrix;
-  const cv::Mat &dist_coeffs = guess.dist_coeffs;
+  const cv::Mat_<double> &camera_matrix = guess.camera_matrix;
+  const cv::Mat_<double> &dist_coeffs = guess.dist_coeffs;
   const calibration::DistortionModel model = solve_options.model;
   if (captures.size() < 4) {
     return aos::MakeError(absl::StrCat(
@@ -232,15 +232,12 @@ aos::Result<IntrinsicsSolution> SolveIntrinsics(
   }
   const std::vector<cv::Point3f> board_corners = ChessboardCorners(board);
 
-  cv::Mat guess_matrix, guess_dist;
-  camera_matrix.convertTo(guess_matrix, CV_64F);
-  dist_coeffs.convertTo(guess_dist, CV_64F);
   double intrinsics[4] = {0, 0, 0, 0};
-  if (!guess_matrix.empty()) {
-    intrinsics[0] = guess_matrix.at<double>(0, 0);
-    intrinsics[1] = guess_matrix.at<double>(1, 1);
-    intrinsics[2] = guess_matrix.at<double>(0, 2);
-    intrinsics[3] = guess_matrix.at<double>(1, 2);
+  if (!camera_matrix.empty()) {
+    intrinsics[0] = camera_matrix(0, 0);
+    intrinsics[1] = camera_matrix(1, 1);
+    intrinsics[2] = camera_matrix(0, 2);
+    intrinsics[3] = camera_matrix(1, 2);
   }
   if (!(intrinsics[0] > 0 && intrinsics[1] > 0)) {
     // The guess can't be used.  Start from a 60 degree field of view across the
@@ -257,8 +254,8 @@ aos::Result<IntrinsicsSolution> SolveIntrinsics(
   if ((model == calibration::DistortionModel::KANNALA_BRANDT) ==
       (guess.distortion_model ==
        calibration::DistortionModel::KANNALA_BRANDT)) {
-    for (int i = 0; i < std::min<int>(guess_dist.total(), Terms(model)); ++i) {
-      distortion[i] = guess_dist.at<double>(i);
+    for (int i = 0; i < std::min<int>(dist_coeffs.total(), Terms(model)); ++i) {
+      distortion[i] = dist_coeffs(i);
     }
   }
 
@@ -269,7 +266,7 @@ aos::Result<IntrinsicsSolution> SolveIntrinsics(
   start.camera_matrix =
       (cv::Mat_<double>(3, 3) << intrinsics[0], 0, intrinsics[2], 0,
        intrinsics[1], intrinsics[3], 0, 0, 1);
-  const size_t guess_terms = guess_dist.total();
+  const size_t guess_terms = dist_coeffs.total();
   if (!TakesTerms(guess.distortion_model, guess_terms)) {
     // OpenCV doesn't accept this many coefficients.  Leave the distortion out.
     start.dist_coeffs = cv::Mat();
@@ -364,8 +361,8 @@ aos::Result<IntrinsicsSolution> SolveIntrinsics(
   const int terms = model == calibration::DistortionModel::OPENCV_RATIONAL
                         ? 14
                         : Terms(model);
-  cv::Mat out = cv::Mat::zeros(guess_dist.rows > 1 ? terms : 1,
-                               guess_dist.rows > 1 ? 1 : terms, CV_64F);
+  cv::Mat out = cv::Mat::zeros(dist_coeffs.rows > 1 ? terms : 1,
+                               dist_coeffs.rows > 1 ? 1 : terms, CV_64F);
   for (int i = 0; i < std::min(terms, kDistortionTerms); ++i) {
     out.at<double>(i) = distortion[i];
   }

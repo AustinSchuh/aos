@@ -246,8 +246,7 @@ std::optional<cv::Matx33d> FitLocalHomography(const CornersByPlace &corners,
 UndistortedPixels::UndistortedPixels(const CameraLens &lens,
                                      cv::Size image_size)
     : undistorted_(image_size) {
-  // These convert to double if `lens` has floats.
-  const cv::Mat_<double> K = lens.camera_matrix, d = lens.dist_coeffs;
+  const cv::Mat_<double> &K = lens.camera_matrix, &d = lens.dist_coeffs;
   camera_matrix_ = {.fx = K(0, 0), .cx = K(0, 2), .fy = K(1, 1), .cy = K(1, 2)};
   distortion_ = apriltag::GetDistCoeffs(lens.distortion_model, d.ptr<double>(),
                                         d.total());
