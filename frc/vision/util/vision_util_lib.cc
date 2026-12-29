@@ -9,6 +9,7 @@
 
 #include "aos/util/math.h"
 #include "frc/control_loops/quaternion_utils.h"
+#include "frc/orin/distortion.h"
 
 namespace frc::vision {
 
@@ -206,6 +207,65 @@ void CameraLens::DrawAxes(const cv::Vec3d &rvec, const cv::Vec3d &tvec,
   cv::line(*image, ends[0], ends[1], cv::Scalar(0, 0, 255), 3);
   cv::line(*image, ends[0], ends[2], cv::Scalar(0, 255, 0), 3);
   cv::line(*image, ends[0], ends[3], cv::Scalar(255, 0, 0), 3);
+}
+
+namespace {
+
+// These return the lens in the form that distortion.h takes.
+apriltag::CameraMatrix DetectorMatrix(const CameraLens &lens) {
+  const cv::Mat_<double> &k = lens.camera_matrix;
+  return {.fx = k(0, 0), .cx = k(0, 2), .fy = k(1, 1), .cy = k(1, 2)};
+}
+
+apriltag::DistCoeffs DetectorDistortion(const CameraLens &lens) {
+  ABSL_CHECK(!lens.dist_coeffs.empty());
+  return apriltag::GetDistCoeffs(lens.distortion_model,
+                                 lens.dist_coeffs.ptr<double>(),
+                                 lens.dist_coeffs.total());
+}
+
+}  // namespace
+
+std::optional<Eigen::Vector2d> CameraLens::UndistortPixel(
+    const Eigen::Vector2d &pixel) const {
+  Eigen::Vector2d result = pixel;
+  if (!apriltag::UnDistort(&result.x(), &result.y(), DetectorMatrix(*this),
+                           DetectorDistortion(*this))) {
+    return std::nullopt;
+  }
+  return result;
+}
+
+Eigen::Vector2d CameraLens::DistortPixel(
+    const Eigen::Vector2d &undistorted) const {
+  Eigen::Vector2d result = undistorted;
+  apriltag::ReDistort(&result.x(), &result.y(), DetectorMatrix(*this),
+                      DetectorDistortion(*this));
+  return result;
+}
+
+Eigen::Vector2d CameraLens::Direction(
+    const Eigen::Vector2d &undistorted) const {
+  const apriltag::CameraMatrix k = DetectorMatrix(*this);
+  return {(undistorted.x() - k.cx) / k.fx, (undistorted.y() - k.cy) / k.fy};
+}
+
+Eigen::Matrix2d CameraLens::PixelSlope(
+    const Eigen::Vector2d &undistorted) const {
+  const apriltag::CameraMatrix k = DetectorMatrix(*this);
+  const apriltag::DistCoeffs d = DetectorDistortion(*this);
+  // Find the derivative numerically, by moving the undistorted pixel half a
+  // pixel each way.
+  Eigen::Matrix2d slope;
+  for (int axis = 0; axis < 2; ++axis) {
+    Eigen::Vector2d from = undistorted, to = undistorted;
+    from[axis] -= 0.5;
+    to[axis] += 0.5;
+    apriltag::ReDistort(&from.x(), &from.y(), k, d);
+    apriltag::ReDistort(&to.x(), &to.y(), k, d);
+    slope.col(axis) = (to - from) * (axis == 0 ? k.fx : k.fy);
+  }
+  return slope;
 }
 
 std::optional<uint16_t> CameraNumberFromChannel(std::string camera_channel) {

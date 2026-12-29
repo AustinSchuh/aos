@@ -5,6 +5,7 @@
 #include "absl/strings/str_format.h"
 #include "gtest/gtest.h"
 
+#include "aos/realtime.h"
 #include "aos/util/math.h"
 
 namespace numbers = std::numbers;
@@ -237,6 +238,63 @@ TEST(CameraLensTest, OpenCvModelIsOpenCvs) {
   const std::vector<cv::Point2f> projected =
       lens.Project(object, cv::Vec3d(0, 0, 0), cv::Vec3d(0, 0, 1));
   EXPECT_EQ(projected, expected);
+}
+
+// The methods for one pixel should agree with Project(), and not allocate.
+TEST(CameraLensTest, SinglePixels) {
+  aos::RegisterMallocHook();
+  const cv::Mat camera_matrix =
+      (cv::Mat_<double>(3, 3) << 1000, 0, 950, 0, 1010, 610, 0, 0, 1);
+  for (const CameraLens &lens :
+       {CameraLens{
+            .camera_matrix = camera_matrix,
+            .dist_coeffs =
+                (cv::Mat_<double>(4, 1) << -0.12, 0.037, -0.019, 0.0037),
+            .distortion_model = calibration::DistortionModel::KANNALA_BRANDT},
+        CameraLens{.camera_matrix = camera_matrix,
+                   .dist_coeffs =
+                       (cv::Mat_<double>(1, 5) << -0.2, 0.05, 1e-3, -2e-3, 0),
+                   .distortion_model = calibration::DistortionModel::OPENCV},
+        CameraLens{.camera_matrix = camera_matrix,
+                   .dist_coeffs = (cv::Mat_<double>(1, 8) << 0.3, 0.05, 1e-4,
+                                   -2e-4, 0.001, 0.6, 0.1, 0.005),
+                   .distortion_model =
+                       calibration::DistortionModel::OPENCV_RATIONAL}}) {
+    // Returns where the point (x, y, 1) is in the image.
+    const auto project = [&](double x, double y) {
+      const cv::Point2f p =
+          lens.Project({cv::Point3f(x, y, 1)}, cv::Vec3d(), cv::Vec3d())[0];
+      return Eigen::Vector2d(p.x, p.y);
+    };
+    for (const double x : {-0.8, -0.3, 0.0, 0.5}) {
+      for (const double y : {-0.5, 0.0, 0.2}) {
+        SCOPED_TRACE(absl::StrFormat(
+            "%s at %f, %f", EnumNameDistortionModel(lens.distortion_model), x,
+            y));
+        const Eigen::Vector2d pinhole(1000 * x + 950, 1010 * y + 610);
+        const Eigen::Vector2d pixel = project(x, y);
+        std::optional<Eigen::Vector2d> undistorted;
+        Eigen::Vector2d distorted, direction;
+        Eigen::Matrix2d slope;
+        {
+          aos::ScopedRealtime realtime;
+          undistorted = lens.UndistortPixel(pixel);
+          distorted = lens.DistortPixel(pinhole);
+          direction = lens.Direction(pinhole);
+          slope = lens.PixelSlope(pinhole);
+        }
+        ASSERT_TRUE(undistorted.has_value());
+        EXPECT_LT((*undistorted - pinhole).norm(), 5e-3);
+        EXPECT_LT((distorted - pixel).norm(), 1e-3);
+        EXPECT_LT((direction - Eigen::Vector2d(x, y)).norm(), 1e-9);
+        constexpr double kStep = 0.01;
+        Eigen::Matrix2d expected;
+        expected << project(x + kStep, y) - project(x - kStep, y),
+            project(x, y + kStep) - project(x, y - kStep);
+        EXPECT_LT((slope - expected / (2 * kStep)).norm(), 1.0);
+      }
+    }
+  }
 }
 
 }  // namespace frc::vision

@@ -212,6 +212,7 @@ cc_library(
     deps = [
         "//aos/util:math",
         "//frc/control_loops:quaternion_utils",
+        "//frc/orin:distortion",
         "//frc/vision:calibration_fbs",
         "//frc/vision/ceres:pose_graph_3d_lib",
         "//third_party:opencv",
@@ -229,6 +230,7 @@ cc_test(
     visibility = ["//visibility:public"],
     deps = [
         ":vision_util_lib",
+        "//aos:realtime",
         "//aos/testing:googletest",
         "@com_google_absl//absl/log:absl_check",
         "@com_google_absl//absl/log:absl_log",

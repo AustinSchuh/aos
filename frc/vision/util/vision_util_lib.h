@@ -76,6 +76,30 @@ struct CameraLens {
   // green and z blue, as cv::drawFrameAxes does.
   void DrawAxes(const cv::Vec3d &rvec, const cv::Vec3d &tvec, double length,
                 cv::Mat *image) const;
+
+  // The rest of these are for one pixel at a time.  They don't allocate, so
+  // realtime code can use them.  dist_coeffs can't be empty.
+
+  // Returns where `pixel` would be without the lens's distortion.  Returns
+  // nullopt if that can't be found, which can happen far from the middle of the
+  // image.
+  std::optional<Eigen::Vector2d> UndistortPixel(
+      const Eigen::Vector2d &pixel) const;
+
+  // Returns where the undistorted pixel `undistorted` is in the image.  This is
+  // the inverse of UndistortPixel().
+  Eigen::Vector2d DistortPixel(const Eigen::Vector2d &undistorted) const;
+
+  // Returns the direction from the camera to what is seen at the undistorted
+  // pixel `undistorted`, as (x / z, y / z).  This is how far right and down it
+  // is for each meter in front of the camera.  A pixel doesn't say how far away
+  // something is, so this is all that it can tell us.
+  Eigen::Vector2d Direction(const Eigen::Vector2d &undistorted) const;
+
+  // Returns how much the pixel that something is seen at moves, with
+  // distortion, when its Direction() changes.  The columns are for x / z and
+  // y / z.
+  Eigen::Matrix2d PixelSlope(const Eigen::Vector2d &undistorted) const;
 };
 
 // Get the camera number from a camera channel name, e.g., return 2 from
