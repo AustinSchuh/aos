@@ -88,6 +88,7 @@ PinholeView AsPinhole(const CameraLens &lens,
     case calibration::DistortionModel::KANNALA_BRANDT:
       return {.points = lens.Undistort(points), .dist_coeffs = cv::Mat()};
     case calibration::DistortionModel::OPENCV:
+    case calibration::DistortionModel::OPENCV_RATIONAL:
       return {.points = points, .dist_coeffs = lens.dist_coeffs};
   }
   ABSL_LOG(FATAL) << "Unknown distortion model "
@@ -108,6 +109,7 @@ std::vector<cv::Point2f> CameraLens::Undistort(
                                    dist_coeffs, cv::noArray(), camera_matrix);
       return undistorted;
     case calibration::DistortionModel::OPENCV:
+    case calibration::DistortionModel::OPENCV_RATIONAL:
       cv::undistortPoints(points, undistorted, camera_matrix, dist_coeffs,
                           cv::noArray(), camera_matrix);
       return undistorted;
@@ -129,6 +131,7 @@ std::vector<cv::Point2f> CameraLens::Project(
                                  dist_coeffs);
       return projected;
     case calibration::DistortionModel::OPENCV:
+    case calibration::DistortionModel::OPENCV_RATIONAL:
       cv::projectPoints(object, rvec, tvec, camera_matrix, dist_coeffs,
                         projected);
       return projected;
@@ -184,6 +187,7 @@ cv::Mat CameraLens::UndistortImage(const cv::Mat &image) const {
                                   from_middle);
       return undistorted;
     case calibration::DistortionModel::OPENCV:
+    case calibration::DistortionModel::OPENCV_RATIONAL:
       cv::undistort(image, undistorted, from_middle, dist_coeffs);
       return undistorted;
   }

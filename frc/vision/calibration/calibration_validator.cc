@@ -38,11 +38,16 @@ aos::Status CheckCoefficientCount(calibration::DistortionModel model,
       }
       return aos::Ok();
     case calibration::DistortionModel::OPENCV:
-      if (num_coeffs != 5 && num_coeffs != 8 && num_coeffs != 14) {
-        return aos::MakeError(absl::StrCat(
-            "dist_coeffs has ", num_coeffs,
-            " coefficients, but the OpenCV models the detector reads "
-            "have 5, 8 or 14"));
+      if (num_coeffs != 5) {
+        return aos::MakeError(absl::StrCat("dist_coeffs has ", num_coeffs,
+                                           " coefficients, but OPENCV has 5"));
+      }
+      return aos::Ok();
+    case calibration::DistortionModel::OPENCV_RATIONAL:
+      if (num_coeffs != 8 && num_coeffs != 14) {
+        return aos::MakeError(
+            absl::StrCat("dist_coeffs has ", num_coeffs,
+                         " coefficients, but OPENCV_RATIONAL has 8 or 14"));
       }
       return aos::Ok();
   }
@@ -462,6 +467,7 @@ aos::Status ValidateCalibration(
       ScanKannalaBrandt(dist_coeffs, report);
       break;
     case calibration::DistortionModel::OPENCV:
+    case calibration::DistortionModel::OPENCV_RATIONAL:
       ScanRadialModel(dist_coeffs, report);
       break;
   }

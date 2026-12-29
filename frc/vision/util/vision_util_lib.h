@@ -40,7 +40,7 @@ struct CameraLens {
   cv::Mat camera_matrix;
   cv::Mat dist_coeffs;
   calibration::DistortionModel distortion_model =
-      calibration::DistortionModel::OPENCV;
+      calibration::DistortionModel::OPENCV_RATIONAL;
 
   // `calibration`'s, as CV_64F.
   static CameraLens FromCalibration(

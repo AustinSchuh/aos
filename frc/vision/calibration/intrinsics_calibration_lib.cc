@@ -564,10 +564,13 @@ aos::Status IntrinsicsCalibration::MaybeCalibrate() {
     ABSL_CHECK(team_number.has_value()) << ": Invalid hostname " << hostname_
                                         << ", failed to parse team number";
     aos::FlatbufferDetachedBuffer<calibration::CameraCalibration>
-        camera_calibration =
-            BuildCalibration(camera_mat_, dist_coeffs_, realtime_now,
-                             node_name_, camera_channel_, camera_id_,
-                             team_number.value(), reprojection_error_);
+        camera_calibration = BuildCalibration(
+            camera_mat_, dist_coeffs_, realtime_now, node_name_,
+            camera_channel_, camera_id_, team_number.value(),
+            reprojection_error_, std::nullopt,
+            absl::GetFlag(FLAGS_use_rational_model)
+                ? calibration::DistortionModel::OPENCV_RATIONAL
+                : calibration::DistortionModel::OPENCV);
     std::stringstream time_ss;
     time_ss << realtime_now;
 

@@ -67,7 +67,7 @@ class IntrinsicsCalibration {
                    double reprojection_error,
                    std::optional<calibration::BoardSpecT> board = std::nullopt,
                    calibration::DistortionModel distortion_model =
-                       calibration::DistortionModel::OPENCV);
+                       calibration::DistortionModel::OPENCV_RATIONAL);
 
   // Writes calibration to filename if it passes ValidateCalibration at
   // image_size, or --write_invalid_calibration says to write it anyway.

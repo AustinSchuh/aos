@@ -3,6 +3,7 @@
 #include <cmath>
 #include <filesystem>
 #include <map>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -22,16 +23,19 @@ namespace {
 using aos::testing::ArtifactPath;
 using calibration::CameraCalibration;
 
+// Without a `model`, this uses OpenCV's model with that many coefficients.
 aos::FlatbufferDetachedBuffer<CameraCalibration> MakeCalibration(
     const std::vector<float> &intrinsics, const std::vector<float> &dist_coeffs,
-    calibration::DistortionModel model = calibration::DistortionModel::OPENCV) {
+    std::optional<calibration::DistortionModel> model = std::nullopt) {
   flatbuffers::FlatBufferBuilder fbb;
   const auto intrinsics_offset = fbb.CreateVector(intrinsics);
   const auto dist_coeffs_offset = fbb.CreateVector(dist_coeffs);
   CameraCalibration::Builder builder(fbb);
   builder.add_intrinsics(intrinsics_offset);
   builder.add_dist_coeffs(dist_coeffs_offset);
-  builder.add_distortion_model(model);
+  builder.add_distortion_model(model.value_or(
+      dist_coeffs.size() == 5 ? calibration::DistortionModel::OPENCV
+                              : calibration::DistortionModel::OPENCV_RATIONAL));
   fbb.Finish(builder.Finish());
   return aos::FlatbufferDetachedBuffer<CameraCalibration>(fbb.Release());
 }
@@ -450,6 +454,33 @@ TEST(CalibrationValidatorTest, IterationLimit) {
   EXPECT_GT(report.pixels.max_iterations, kMaxUnDistortIterations);
   EXPECT_LE(report.pixels.max_iterations,
             apriltag::kUndistortIterationThreshold);
+}
+
+// Each of OpenCV's models has to have its own number of coefficients.
+TEST(CalibrationValidatorTest, OpenCvCoefficientCounts) {
+  const auto valid = [](calibration::DistortionModel model, size_t count) {
+    CalibrationReport report;
+    return ValidateCalibration(
+               MakeCalibration({1000, 0, 800, 0, 1000, 652, 0, 0, 1},
+                               std::vector<float>(count, 0.0f), model)
+                   .message(),
+               1600, 1304, &report)
+        .has_value();
+  };
+  EXPECT_TRUE(valid(calibration::DistortionModel::OPENCV, 5));
+  EXPECT_FALSE(valid(calibration::DistortionModel::OPENCV, 8));
+  EXPECT_FALSE(valid(calibration::DistortionModel::OPENCV_RATIONAL, 5));
+  EXPECT_TRUE(valid(calibration::DistortionModel::OPENCV_RATIONAL, 8));
+  EXPECT_TRUE(valid(calibration::DistortionModel::OPENCV_RATIONAL, 14));
+}
+
+// Calibrations from before there was a distortion_model don't have one.  They
+// are OpenCV's rational model.
+TEST(CalibrationValidatorTest, RationalWithoutAModel) {
+  const aos::FlatbufferDetachedBuffer<CameraCalibration> calibration =
+      aos::JsonToFlatbuffer<CameraCalibration>(R"({"camera_id": "25-01"})");
+  EXPECT_EQ(calibration.message().distortion_model(),
+            calibration::DistortionModel::OPENCV_RATIONAL);
 }
 
 }  // namespace

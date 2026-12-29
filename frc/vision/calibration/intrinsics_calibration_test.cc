@@ -307,6 +307,7 @@ TEST(IntrinsicCalculationTest, WritesOnlyValidCalibrations) {
   calibration::CameraCalibration::Builder builder(fbb);
   builder.add_intrinsics(intrinsics);
   builder.add_dist_coeffs(dist_coeffs);
+  builder.add_distortion_model(calibration::DistortionModel::OPENCV);
   fbb.Finish(builder.Finish());
   const aos::FlatbufferDetachedBuffer<calibration::CameraCalibration> fallback(
       fbb.Release());

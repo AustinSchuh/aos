@@ -37,7 +37,7 @@ struct DistCoeffs {
   // Are we using 5 or 8 parameter model?  4 for Kannala-Brandt.
   int num_params;
   frc::vision::calibration::DistortionModel model =
-      frc::vision::calibration::DistortionModel::OPENCV;
+      frc::vision::calibration::DistortionModel::OPENCV_RATIONAL;
 };
 
 // Returns calibration's intrinsics in the forms the detector takes.
@@ -77,6 +77,7 @@ inline DistCoeffs GetDistCoeffs(
                         .model = calibration->distortion_model()};
     }
     case frc::vision::calibration::DistortionModel::OPENCV:
+    case frc::vision::calibration::DistortionModel::OPENCV_RATIONAL:
       return DistCoeffs{.k1 = dist_coeffs->Get(0),
                         .k2 = dist_coeffs->Get(1),
                         .p1 = dist_coeffs->Get(2),
@@ -85,7 +86,8 @@ inline DistCoeffs GetDistCoeffs(
                         .k4 = (num_params >= 8 ? dist_coeffs->Get(5) : 0.0),
                         .k5 = (num_params >= 8 ? dist_coeffs->Get(6) : 0.0),
                         .k6 = (num_params >= 8 ? dist_coeffs->Get(7) : 0.0),
-                        .num_params = num_params};
+                        .num_params = num_params,
+                        .model = calibration->distortion_model()};
   }
   ABSL_LOG(FATAL) << "Unknown distortion model "
                   << static_cast<int>(calibration->distortion_model());
@@ -266,6 +268,7 @@ inline bool UnDistort(double *u, double *v, const CameraMatrix &camera_matrix,
       return UnDistortKannalaBrandt(u, v, camera_matrix,
                                     distortion_coefficients, iterations_out);
     case frc::vision::calibration::DistortionModel::OPENCV:
+    case frc::vision::calibration::DistortionModel::OPENCV_RATIONAL:
       return UnDistortOpenCv(u, v, camera_matrix, distortion_coefficients,
                              iterations_out);
   }
@@ -323,6 +326,7 @@ inline void ReDistort(double *x, double *y, const CameraMatrix &camera_matrix,
       ReDistortKannalaBrandt(x, y, camera_matrix, distortion_coefficients);
       return;
     case frc::vision::calibration::DistortionModel::OPENCV:
+    case frc::vision::calibration::DistortionModel::OPENCV_RATIONAL:
       ReDistortOpenCv(x, y, camera_matrix, distortion_coefficients);
       return;
   }

@@ -326,6 +326,7 @@ void UnDistortPixels(double *u, double *v, int count,
       }
       return;
     case frc::vision::calibration::DistortionModel::OPENCV:
+    case frc::vision::calibration::DistortionModel::OPENCV_RATIONAL:
       UnDistortPixelsOpenCv(u, v, count, camera_matrix,
                             distortion_coefficients);
       return;

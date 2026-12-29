@@ -39,6 +39,7 @@
   0.000016,
   -0.005638
  ],
+ "distortion_model": "OPENCV",
  "calibration_timestamp": 1711317267098469979,
  "camera_id": "24-07",
  "camera_number": 1,

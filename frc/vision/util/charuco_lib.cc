@@ -563,6 +563,7 @@ void CharucoExtractor::ProcessImage(
             charuco_ids_with_calibration = charuco_ids;
             break;
           case calibration::DistortionModel::OPENCV:
+          case calibration::DistortionModel::OPENCV_RATIONAL:
             // This call uses a previous intrinsic calibration to get more
             // accurate marker locations, for a better pose estimate
             cv::aruco::interpolateCornersCharuco(
