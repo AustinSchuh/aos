@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <map>
 #include <optional>
 #include <set>
@@ -11,8 +12,10 @@
 
 #include "Eigen/Dense"
 #include "absl/log/absl_check.h"
+#include "absl/log/absl_log.h"
 #include "opencv2/imgproc.hpp"
 
+#include "frc/orin/distortion.h"
 #include "frc/vision/util/charuco_board.h"
 #include "frc/vision/util/print_fit.h"
 
@@ -110,8 +113,9 @@ class LensMap {
   LensMap(const UndistortedPixels &pixels, const Eigen::Matrix3d &to_squares,
           cv::Point2f corner)
       : pixels_(pixels), to_squares_(to_squares), start_(corner.x, corner.y) {
-    const cv::Point2f undistorted = pixels.lens().Undistort({corner})[0];
-    const Eigen::Vector2d u(undistorted.x, undistorted.y);
+    // Don't use CameraLens::Undistort here.  It isn't as accurate for OpenCV's
+    // models, and any difference from `pixels` moves the corner.
+    const Eigen::Vector2d u = pixels.Undistort(start_);
     start_squares_ = Board(u);
     start_slope_ = BoardSlope(u) * pixels.Slope(cv::Point(corner.x, corner.y));
   }
@@ -241,21 +245,146 @@ std::optional<cv::Matx33d> FitLocalHomography(const CornersByPlace &corners,
 
 UndistortedPixels::UndistortedPixels(const CameraLens &lens,
                                      cv::Size image_size)
-    : lens_(lens), undistorted_(image_size) {
-  // Undoing the distortion takes a few steps of Newton's method for each pixel,
-  // which is slow.  Locating corners reads the same pixels again and again: in
-  // each step of a fit, for corners next to each other, and in every image.  So
-  // do it once here, for every pixel in the image, and look it up after that.
-  std::vector<cv::Point2f> row(image_size.width);
-  for (int y = 0; y < image_size.height; ++y) {
-    for (int x = 0; x < image_size.width; ++x) {
-      row[x] = cv::Point2f(x + 0.5f, y + 0.5f);
-    }
-    const std::vector<cv::Point2f> undistorted = lens.Undistort(row);
-    for (int x = 0; x < image_size.width; ++x) {
-      undistorted_(y, x) = cv::Vec2f(undistorted[x].x, undistorted[x].y);
-    }
+    : undistorted_(image_size) {
+  // These convert to double if `lens` has floats.
+  const cv::Mat_<double> K = lens.camera_matrix, d = lens.dist_coeffs;
+  camera_matrix_ = {.fx = K(0, 0), .cx = K(0, 2), .fy = K(1, 1), .cy = K(1, 2)};
+  distortion_ = apriltag::GetDistCoeffs(lens.distortion_model, d.ptr<double>(),
+                                        d.total());
+  InvertRadius(image_size);
+
+  // Locating corners reads the same pixels again and again: in each step of a
+  // fit, for corners next to each other, and in every image.  So undistort
+  // every pixel in the image once here, and look it up after that.
+  const double fx = camera_matrix_.fx, cx = camera_matrix_.cx;
+  const double fy = camera_matrix_.fy, cy = camera_matrix_.cy;
+  const Eigen::ArrayXd across =
+      (Eigen::ArrayXd::LinSpaced(image_size.width, 0.5,
+                                 image_size.width - 0.5) -
+       cx) /
+      fx;
+  Eigen::ArrayXd x, y;
+  for (int row = 0; row < image_size.height; ++row) {
+    x = across;
+    y.setConstant(image_size.width, (row + 0.5 - cy) / fy);
+    Undistort(&x, &y);
+    Eigen::Map<Eigen::Array2Xf> out(undistorted_[row]->val, 2,
+                                    image_size.width);
+    out.row(0) = (x * fx + cx).cast<float>();
+    out.row(1) = (y * fy + cy).cast<float>();
   }
+}
+
+void UndistortedPixels::InvertRadius(cv::Size image_size) {
+  // Returns the distorted radius of a ray at the angle `theta` from the axis.
+  const auto distort = [this](double theta) {
+    switch (distortion_.model) {
+      case calibration::DistortionModel::KANNALA_BRANDT:
+        return apriltag::KannalaBrandtThetaD(distortion_, theta);
+      case calibration::DistortionModel::OPENCV:
+      case calibration::DistortionModel::OPENCV_RATIONAL: {
+        const double r = std::tan(theta);
+        return r * apriltag::RadialModel(distortion_).Factor(r * r);
+      }
+    }
+    ABSL_LOG(FATAL) << "Unknown distortion model "
+                    << static_cast<int>(distortion_.model);
+  };
+
+  // The table is linear in the square of the radius, so that reading it doesn't
+  // take a square root.  Between elements, linear interpolation is off by less
+  // than 1e-5 pixels, unless the lens folds.  The table goes a little past the
+  // farthest corner of the image, because the tangential terms can move a point
+  // outward.
+  constexpr int kSize = 8192;
+  const double fx = camera_matrix_.fx, cx = camera_matrix_.cx;
+  const double fy = camera_matrix_.fy, cy = camera_matrix_.cy;
+  const double farthest =
+      1.05 * std::hypot(std::max(cx, image_size.width - cx) / fx,
+                        std::max(cy, image_size.height - cy) / fy);
+  shrink_per_square_ = (kSize - 1) / (farthest * farthest);
+  constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+  shrink_.setConstant(kSize, kNaN);
+  // Nothing is distorted at the axis.
+  shrink_[0] = 1;
+
+  // Walk outward from the axis in small steps, for as long as the distorted
+  // radius keeps growing.  When it stops growing, that's the fold.  Going past
+  // it could find a second, wrong angle for the same radius.
+  constexpr double kStep = 1e-3;
+  double low = 0, high = 0, reached = 0;
+  for (int i = 1; i < kSize - 1; ++i) {
+    const double radius = std::sqrt(i / shrink_per_square_);
+    while (reached < radius) {
+      const double next = distort(high + kStep);
+      if (!(next > reached) || high + kStep >= M_PI / 2) {
+        // Right before the fold, the table changes too fast to interpolate.
+        // Drop the last few elements, which cover a pixel or two.
+        shrink_.segment(std::max(0, i - 12), std::min(12, i)) = kNaN;
+        return;
+      }
+      low = high;
+      high += kStep;
+      reached = next;
+    }
+    // The angle is between `low` and `high`.  Bisect to find it.  Newton's
+    // method would take fewer steps, but it can jump over the fold.
+    double below = low, above = high;
+    while (above - below > 1e-10) {
+      const double middle = (below + above) / 2;
+      (distort(middle) < radius ? below : above) = middle;
+    }
+    shrink_[i] = radius / std::tan(above);
+  }
+}
+
+void UndistortedPixels::Undistort(Eigen::ArrayXd *x, Eigen::ArrayXd *y) const {
+  // Without the tangential terms, distortion only scales the point by a
+  // function of its radius, and shrink_ has that.  Kannala-Brandt doesn't have
+  // those terms, so it's done in one pass.
+  //
+  // OpenCV's models do.  They are tiny, but where they move the point depends
+  // on the undistorted point.  So each pass uses the last one's answer to
+  // remove them.  For the lenses we have, that makes the error at least 20
+  // times smaller each time, and 4 passes get it below 1e-4 pixels.
+  const bool tangential = distortion_.p1 != 0 || distortion_.p2 != 0;
+  const int passes = tangential ? 4 : 1;
+  const Eigen::ArrayXd distorted_x = *x, distorted_y = *y;
+  Eigen::ArrayXd at(x->size()), shrink(x->size());
+  for (int pass = 0; pass < passes; ++pass) {
+    if (pass > 0) {
+      for (Eigen::Index i = 0; i < x->size(); ++i) {
+        double dx, dy;
+        apriltag::TangentialShift(distortion_, (*x)[i], (*y)[i], &dx, &dy);
+        (*x)[i] = distorted_x[i] - dx;
+        (*y)[i] = distorted_y[i] - dy;
+      }
+    }
+    at = (x->square() + y->square()) * shrink_per_square_;
+    // Looking up the table is the only part of this which isn't vectorized.
+    const double last = shrink_.size() - 2;
+    for (Eigen::Index i = 0; i < x->size(); ++i) {
+      // In this order, std::min returns `last` for NaN.  The table is NaN after
+      // `last`, so the result is NaN again.
+      const double where = std::min(last, at[i]);
+      const int before = static_cast<int>(where);
+      shrink[i] = shrink_[before] +
+                  (where - before) * (shrink_[before + 1] - shrink_[before]);
+    }
+    shrink = shrink.inverse();
+    *x *= shrink;
+    *y *= shrink;
+  }
+}
+
+Eigen::Vector2d UndistortedPixels::Undistort(
+    const Eigen::Vector2d &point) const {
+  const double fx = camera_matrix_.fx, cx = camera_matrix_.cx;
+  const double fy = camera_matrix_.fy, cy = camera_matrix_.cy;
+  Eigen::ArrayXd x = Eigen::ArrayXd::Constant(1, (point.x() - cx) / fx);
+  Eigen::ArrayXd y = Eigen::ArrayXd::Constant(1, (point.y() - cy) / fy);
+  Undistort(&x, &y);
+  return {x[0] * fx + cx, y[0] * fy + cy};
 }
 
 Eigen::Vector2d UndistortedPixels::At(cv::Point pixel) const {
@@ -500,11 +629,13 @@ CharucoCapture CornerMatcher::Refine(const cv::Mat &gray,
   // fit that here, to the corners that we already have.
 
   // Undistort the corners, and index them by their column and row on the board.
-  const std::vector<cv::Point2f> undistorted =
-      pixels.lens().Undistort(capture.corners);
   CornersByPlace known;
   for (size_t k = 0; k < capture.ids.size(); ++k) {
-    known[{capture.ids[k] % nx_, capture.ids[k] / nx_}] = undistorted[k];
+    const cv::Point2f &corner = capture.corners[k];
+    const Eigen::Vector2d undistorted =
+        pixels.Undistort(Eigen::Vector2d(corner.x, corner.y));
+    known[{capture.ids[k] % nx_, capture.ids[k] / nx_}] =
+        cv::Point2f(undistorted.x(), undistorted.y());
   }
   CharucoCapture result;
   for (size_t k = 0; k < capture.ids.size(); ++k) {

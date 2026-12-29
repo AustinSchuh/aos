@@ -124,6 +124,15 @@ class RadialModel {
   const DistCoeffs d_;
 };
 
+// Sets (*dx, *dy) to how far OpenCV's tangential terms move the normalized
+// undistorted point (x, y).
+inline void TangentialShift(const DistCoeffs &d, double x, double y, double *dx,
+                            double *dy) {
+  const double s = x * x + y * y;
+  *dx = 2 * d.p1 * x * y + d.p2 * (s + 2 * x * x);
+  *dy = d.p1 * (s + 2 * y * y) + 2 * d.p2 * x * y;
+}
+
 // UnDistort gives up once it has taken more than this many steps, and stops
 // after a step which moves both normalized coordinates by at most
 // kUndistortConvergenceEpsilon.
@@ -134,8 +143,6 @@ inline constexpr double kUndistortConvergenceEpsilon = 1e-6;
 // normalized point which distorts to (x0, y0).
 inline void UnDistortStep(const DistCoeffs &distortion_coefficients, double x0,
                           double y0, double *x, double *y) {
-  const double p1 = distortion_coefficients.p1;
-  const double p2 = distortion_coefficients.p2;
   const double xP = *x;
   const double yP = *y;
 
@@ -144,8 +151,9 @@ inline void UnDistortStep(const DistCoeffs &distortion_coefficients, double x0,
   double radial_distortion_inv =
       1 / RadialModel(distortion_coefficients).Factor(rSq);
 
-  double tangential_dx = 2 * p1 * xP * yP + p2 * (rSq + 2 * xP * xP);
-  double tangential_dy = p1 * (rSq + 2 * yP * yP) + 2 * p2 * xP * yP;
+  double tangential_dx, tangential_dy;
+  TangentialShift(distortion_coefficients, xP, yP, &tangential_dx,
+                  &tangential_dy);
 
   *x = (x0 - tangential_dx) * radial_distortion_inv;
   *y = (y0 - tangential_dy) * radial_distortion_inv;
@@ -290,9 +298,6 @@ inline bool UnDistort(double *u, double *v, const CameraMatrix &camera_matrix,
 inline void ReDistortOpenCv(double *x, double *y,
                             const CameraMatrix &camera_matrix,
                             const DistCoeffs &distortion_coefficients) {
-  double p1 = distortion_coefficients.p1;
-  double p2 = distortion_coefficients.p2;
-
   double fx = camera_matrix.fx;
   double cx = camera_matrix.cx;
   double fy = camera_matrix.fy;
@@ -304,8 +309,11 @@ inline void ReDistortOpenCv(double *x, double *y,
   double rSq = xP * xP + yP * yP;
 
   double linCoef = RadialModel(distortion_coefficients).Factor(rSq);
-  double xPP = xP * linCoef + 2 * p1 * xP * yP + p2 * (rSq + 2 * xP * xP);
-  double yPP = yP * linCoef + p1 * (rSq + 2 * yP * yP) + 2 * p2 * xP * yP;
+  double tangential_dx, tangential_dy;
+  TangentialShift(distortion_coefficients, xP, yP, &tangential_dx,
+                  &tangential_dy);
+  double xPP = xP * linCoef + tangential_dx;
+  double yPP = yP * linCoef + tangential_dy;
 
   *x = xPP * fx + cx;
   *y = yPP * fy + cy;

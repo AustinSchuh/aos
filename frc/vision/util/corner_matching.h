@@ -12,6 +12,7 @@
 #include "Eigen/Dense"
 #include "opencv2/core.hpp"
 
+#include "frc/orin/distortion.h"
 #include "frc/vision/calibration_generated.h"
 #include "frc/vision/util/charuco_board.h"
 #include "frc/vision/util/vision_util_lib.h"
@@ -53,12 +54,20 @@ std::optional<cv::Matx33d> FitLocalHomography(const CornersByPlace &corners,
 //
 // This takes a while to make, so make one for each lens, and share it between
 // images.
+//
+// Some lens models fold over: past some angle from the optical axis, the image
+// of a point moves back toward the middle.  This only uses angles before the
+// fold, and less than 90 degrees.  Where a pixel doesn't see any of those, the
+// place is NaN.
 class UndistortedPixels {
  public:
   UndistortedPixels(const CameraLens &lens, cv::Size image_size);
 
-  const CameraLens &lens() const { return lens_; }
   cv::Size image_size() const { return undistorted_.size(); }
+
+  // Returns where `point`, a place in the image, would be.  Both are in pixels
+  // from the upper left corner of the image.
+  Eigen::Vector2d Undistort(const Eigen::Vector2d &point) const;
 
   // Returns where the middle of `pixel` would be, in pixels.
   Eigen::Vector2d At(cv::Point pixel) const;
@@ -67,7 +76,19 @@ class UndistortedPixels {
   Eigen::Matrix2d Slope(cv::Point pixel) const;
 
  private:
-  CameraLens lens_;
+  // Fills in shrink_, for an image of this size.
+  void InvertRadius(cv::Size image_size);
+  // Undistorts the points (x[i], y[i]) in place.  They're normalized: (0, 0) is
+  // the optical axis, and 1 is a focal length.
+  void Undistort(Eigen::ArrayXd *x, Eigen::ArrayXd *y) const;
+
+  apriltag::CameraMatrix camera_matrix_;
+  apriltag::DistCoeffs distortion_;
+  // The distorted radius divided by the undistorted one.  Element i is for a
+  // distorted radius of sqrt(i / shrink_per_square_).  It's NaN where no light
+  // lands.
+  Eigen::ArrayXd shrink_;
+  double shrink_per_square_;
   cv::Mat_<cv::Vec2f> undistorted_;
 };
 

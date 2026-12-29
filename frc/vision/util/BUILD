@@ -58,9 +58,11 @@ cc_library(
         ":charuco_board",
         ":print_fit",
         ":vision_util_lib",
+        "//frc/orin:distortion",
         "//frc/vision:calibration_fbs",
         "//third_party:opencv",
         "@com_google_absl//absl/log:absl_check",
+        "@com_google_absl//absl/log:absl_log",
         "@eigen",
     ],
 )

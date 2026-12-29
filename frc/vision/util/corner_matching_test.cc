@@ -4,6 +4,7 @@
 #include <cmath>
 #include <numeric>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include "gtest/gtest.h"
@@ -307,6 +308,7 @@ void CheckEveryPixel(const CameraLens &lens, cv::Size size) {
   double worst = 0, worst_slope = 0, worst_edge_slope = 0;
   // Pixels where an error isn't a number, which std::max would miss.
   int not_numbers = 0;
+  int unlike_the_map = 0;
   for (int y = 0; y < size.height; ++y) {
     // For each pixel, distort its place in the map, and then the places one
     // step along the slope from there: right, left, down and up.
@@ -314,6 +316,10 @@ void CheckEveryPixel(const CameraLens &lens, cv::Size size) {
     for (int x = 0; x < size.width; ++x) {
       const Eigen::Vector2d at = pixels.At({x, y});
       const Eigen::Matrix2d slope = pixels.Slope({x, y});
+      // Undistorting the pixel's middle on its own should match the map.
+      if (!((pixels.Undistort({x + 0.5, y + 0.5}) - at).norm() < 1e-3)) {
+        ++unlike_the_map;
+      }
       for (const Eigen::Vector2d &p : {at, Eigen::Vector2d(at + slope.col(0)),
                                        Eigen::Vector2d(at - slope.col(0)),
                                        Eigen::Vector2d(at + slope.col(1)),
@@ -340,19 +346,109 @@ void CheckEveryPixel(const CameraLens &lens, cv::Size size) {
     }
   }
   EXPECT_EQ(not_numbers, 0);
+  EXPECT_EQ(unlike_the_map, 0);
   EXPECT_LT(worst, 1e-3);
   EXPECT_LT(worst_slope, 1e-3);
   EXPECT_LT(worst_edge_slope, 0.02);
 }
 
 TEST(UndistortedPixelsTest, EveryPixelIsRight) {
+  using calibration::DistortionModel;
   CheckEveryPixel(WideLens(), kWideSize);
-  // This one is from a real camera.
-  CheckEveryPixel(MakeLens(calibration::DistortionModel::OPENCV_RATIONAL,
-                           1975.3914, 845.55774, 714.27136,
+  // The corners are 78 degrees off of the axis.
+  CheckEveryPixel(MakeLens(DistortionModel::KANNALA_BRANDT, 700, 960, 600,
+                           {0.09, 0.01, -0.004, 0.0005}),
+                  kWideSize);
+  CheckEveryPixel(MakeLens(DistortionModel::OPENCV, 1400, 950, 610,
+                           {-0.17, 0.05, 0.0003, -0.0002, -0.008}),
+                  kWideSize);
+  // These are from real cameras.  cv::undistortPoints is off by several pixels
+  // near the edges for the last two.
+  const cv::Size size(1600, 1304);
+  CheckEveryPixel(MakeLens(DistortionModel::OPENCV_RATIONAL, 1975.3914,
+                           845.55774, 714.27136,
                            {4.9640107, 28.203037, 0.0017149766, 0.0028228099,
                             -7.03876, 4.8832226, 27.268967, -6.7799025}),
-                  cv::Size(1600, 1304));
+                  size);
+  CheckEveryPixel(
+      MakeLens(DistortionModel::OPENCV_RATIONAL, 957.05194, 777.78656, 635.345,
+               {-0.4875787, -1.4030111, 0.00050264795, 0.00035454056, 1.2730694,
+                -0.6688318, -1.0017642, 1.0162728}),
+      size);
+  CheckEveryPixel(
+      MakeLens(DistortionModel::OPENCV_RATIONAL, 1022.2208, 771.2888, 673.2005,
+               {1.3086939, -6.2919665, 0.0008388586, -0.0021705164, 4.1051095,
+                1.056216, -5.7163051, 3.7731104}),
+      size);
+}
+
+// Returns where `lens` puts the undistorted pixel `at` in the image.  This is
+// OpenCV's distortion, which has a formula, so it's as accurate as a float.
+Eigen::Vector2d Distort(const CameraLens &lens, const Eigen::Vector2d &at) {
+  const cv::Matx33d K(lens.camera_matrix);
+  const cv::Point2f p =
+      lens.Project({cv::Point3f((at.x() - K(0, 2)) / K(0, 0),
+                                (at.y() - K(1, 2)) / K(1, 1), 1)},
+                   cv::Vec3d(0, 0, 0), cv::Vec3d(0, 0, 0))[0];
+  return {p.x, p.y};
+}
+
+// The optical axis isn't distorted, even though its radius is 0.
+TEST(UndistortedPixelsTest, OpticalAxis) {
+  const Eigen::Vector2d axis(966.5, 570.5);
+  const UndistortedPixels pixels(
+      MakeLens(calibration::DistortionModel::KANNALA_BRANDT, 1110, axis.x(),
+               axis.y(), {-0.1223, 0.0371, -0.0203, 0.0043}),
+      kWideSize);
+  EXPECT_EQ(pixels.At({966, 570}), axis);
+  EXPECT_EQ(pixels.Undistort(axis), axis);
+  EXPECT_LT((pixels.Slope({966, 570}) - Eigen::Matrix2d::Identity()).norm(),
+            1e-3);
+}
+
+// Where a lens folds over, pixels past the fold see nothing.  The rest use the
+// ray nearer to the axis.  The last 2 pixels before the fold may be either.
+TEST(UndistortedPixelsTest, FoldsAreNan) {
+  // These fold inside the image.  The second one's distorted radius grows again
+  // farther out.  So some pixels have a second ray, which is the wrong one.
+  for (const auto &[lens, fold] :
+       {std::pair(MakeLens(calibration::DistortionModel::KANNALA_BRANDT, 1110,
+                           966, 570, {-0.25, -0.05, 0, 0}),
+                  1.0),
+        std::pair(MakeLens(calibration::DistortionModel::KANNALA_BRANDT, 1110,
+                           966, 570, {-0.6, 0.15, 0, 0}),
+                  std::sqrt((1.8 - std::sqrt(1.8 * 1.8 - 3)) / 1.5)),
+        std::pair(MakeLens(calibration::DistortionModel::OPENCV, 1110, 966, 570,
+                           {-0.35, 0, 0, 0, 0}),
+                  std::atan(std::sqrt(1 / 1.05)))}) {
+    SCOPED_TRACE(::testing::Message() << lens.dist_coeffs.t());
+    // The radius of the fold in the image and undistorted, in pixels.
+    const double undistorted_radius = 1110 * std::tan(fold);
+    const Eigen::Vector2d axis(966, 570);
+    const double radius =
+        (Distort(lens, axis + Eigen::Vector2d(undistorted_radius, 0)) - axis)
+            .norm();
+    const UndistortedPixels pixels(lens, kWideSize);
+    int seen = 0, unseen = 0;
+    for (int y = 0; y < kWideSize.height; ++y) {
+      for (int x = 0; x < kWideSize.width; ++x) {
+        const cv::Point pixel(x, y);
+        const Eigen::Vector2d middle(x + 0.5, y + 0.5);
+        const Eigen::Vector2d at = pixels.At(pixel);
+        const double r = (middle - axis).norm();
+        if (r > radius) {
+          EXPECT_TRUE(at.array().isNaN().all()) << pixel;
+          ++unseen;
+        } else if (r < radius - 2) {
+          EXPECT_LT((Distort(lens, at) - middle).norm(), 1e-3) << pixel;
+          EXPECT_LT((at - axis).norm(), undistorted_radius) << pixel;
+          ++seen;
+        }
+      }
+    }
+    EXPECT_GT(seen, 1000);
+    EXPECT_GT(unseen, 1000);
+  }
 }
 
 // FindAll ignores the lens's distortion, so it puts the corners near the edges
@@ -447,12 +543,18 @@ TEST(CornerMatchingTest, RefineDropsEverythingWithoutABoard) {
     capture.ids.push_back(id);
     capture.corners.emplace_back(900 + 30 * (id % 13), 600 + 30 * (id / 13));
   }
-  const CharucoCapture refined =
-      CornerMatcher(DefaultBoard())
-          .Refine(cv::Mat(kWideSize, CV_8U, cv::Scalar(128)), capture,
-                  UndistortedPixels(WideLens(), kWideSize));
-  EXPECT_TRUE(refined.ids.empty());
-  EXPECT_TRUE(refined.corners.empty());
+  // The second lens folds close to the middle of the image, and has no ray for
+  // these corners.
+  for (const CameraLens &lens :
+       {WideLens(), MakeLens(calibration::DistortionModel::KANNALA_BRANDT, 1110,
+                             400, 300, {-2, 0, 0, 0})}) {
+    const CharucoCapture refined =
+        CornerMatcher(DefaultBoard())
+            .Refine(cv::Mat(kWideSize, CV_8U, cv::Scalar(128)), capture,
+                    UndistortedPixels(lens, kWideSize));
+    EXPECT_TRUE(refined.ids.empty());
+    EXPECT_TRUE(refined.corners.empty());
+  }
 }
 
 }  // namespace
