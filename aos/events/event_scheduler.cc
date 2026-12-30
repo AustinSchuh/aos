@@ -191,14 +191,11 @@ void EventSchedulerScheduler::MaybeRunStopped() {
 Result<bool> EventSchedulerScheduler::RunUntil(
     realtime_clock::time_point end_time, EventScheduler *scheduler,
     std::function<std::chrono::nanoseconds()> fn_realtime_offset) {
-  logging::ScopedLogRestorer prev_logger;
-  AOS_RETURN_IF_ERROR(MaybeRunOnStartup());
-
   bool reached_end_time = false;
 
-  const Status result = RunMaybeRealtimeLoop([this, scheduler, end_time,
-                                              fn_realtime_offset,
-                                              &reached_end_time]() -> Status {
+  const Status started = StartRun([this, scheduler, end_time,
+                                   fn_realtime_offset,
+                                   &reached_end_time]() -> Status {
     std::tuple<distributed_clock::time_point, EventScheduler *> oldest_event;
     AOS_ASSIGN_OR_RETURN_ERROR(oldest_event, OldestEvent());
     aos::distributed_clock::time_point oldest_event_time_distributed =
@@ -257,8 +254,9 @@ Result<bool> EventSchedulerScheduler::RunUntil(
 
     return std::get<1>(oldest_event)->CallOldestEvent();
   });
-
-  MaybeRunStopped();
+  AOS_RETURN_IF_ERROR(started);
+  aio_.Run();
+  const Status result = FinishRun();
 
   return result.transform([reached_end_time]() { return reached_end_time; });
 }
@@ -304,11 +302,9 @@ Status EventSchedulerScheduler::Reboot() {
 
 Status EventSchedulerScheduler::RunFor(distributed_clock::duration duration) {
   distributed_clock::time_point end_time = now_ + duration;
-  logging::ScopedLogRestorer prev_logger;
-  AOS_RETURN_IF_ERROR(MaybeRunOnStartup());
 
   // Run all the sub-event-schedulers.
-  const Status result = RunMaybeRealtimeLoop([this, end_time]() -> Status {
+  const Status started = StartRun([this, end_time]() -> Status {
     std::tuple<distributed_clock::time_point, EventScheduler *> oldest_event;
     AOS_ASSIGN_OR_RETURN_ERROR(oldest_event, OldestEvent());
     if (!reboots_.empty() &&
@@ -355,12 +351,12 @@ Status EventSchedulerScheduler::RunFor(distributed_clock::duration duration) {
 
     return std::get<1>(oldest_event)->CallOldestEvent();
   });
+  AOS_RETURN_IF_ERROR(started);
+  aio_.Run();
 
   now_ = end_time;
 
-  MaybeRunStopped();
-
-  return result;
+  return FinishRun();
 }
 
 Status EventSchedulerScheduler::RunOneEvent() {
@@ -399,137 +395,150 @@ Status EventSchedulerScheduler::RunOneEvent() {
 }
 
 Status EventSchedulerScheduler::Run() {
-  logging::ScopedLogRestorer prev_logger;
-  AOS_RETURN_IF_ERROR(MaybeRunOnStartup());
-
   // Run all the sub-event-schedulers.
-  const Status result =
-      RunMaybeRealtimeLoop([this]() -> Status { return RunOneEvent(); });
-
-  MaybeRunStopped();
-  return result;
+  AOS_RETURN_IF_ERROR(StartRun([this]() -> Status { return RunOneEvent(); }));
+  aio_.Run();
+  return FinishRun();
 }
 
-template <typename F>
-Result<void> EventSchedulerScheduler::RunMaybeRealtimeLoop(F loop_body) {
-  Aio::Timer timer(&aio_);
-  ABSL_CHECK_LT(0.0, replay_rate_) << "Replay rate must be positive.";
-  std::tuple<distributed_clock::time_point, EventScheduler *> oldest_event;
-  AOS_ASSIGN_OR_RETURN_ERROR(oldest_event, OldestEvent());
-  distributed_clock::time_point last_distributed_clock =
-      std::get<0>(oldest_event);
-  monotonic_clock::time_point last_monotonic_clock = monotonic_clock::now();
+// Runs the simulation from a timer on aio_.  Each time the timer fires,
+// OnTimer() runs an event, and then schedules the timer for when the next one
+// is due.
+struct EventSchedulerScheduler::RealtimeLoop {
+  RealtimeLoop(EventSchedulerScheduler *self, std::function<Status()> loop_body)
+      : self(self), timer(&self->aio_), loop_body(std::move(loop_body)) {}
 
+  EventSchedulerScheduler *self;
+  Aio::Timer timer;
+  distributed_clock::time_point last_distributed_clock;
+  monotonic_clock::time_point last_monotonic_clock;
   Result<void> result{};
+  std::function<Status()> loop_body;
+  // Whether last_monotonic_clock is when the last event was due.  Nothing
+  // keeps it up to date at an infinite rate.
+  bool paced = true;
 
-  struct Context {
-    EventSchedulerScheduler *self;
-    Aio::Timer *timer;
-    distributed_clock::time_point *last_distributed_clock;
-    monotonic_clock::time_point *last_monotonic_clock;
-    Result<void> *result;
-    std::function<Result<void>()> loop_body;
-    // Whether last_monotonic_clock is when the last event was due.  Nothing
-    // keeps it up to date at an infinite rate.
-    bool paced = true;
-
-    // Timer completions are Ok() by contract (see Aio::Timer::Schedule()),
-    // so CHECK rather than handle.  This timer is not the only thing on
-    // aio_: log_web_proxy_main, in_process_plotter, localizer_replay, and
-    // glib_main_loop_test register their own fds on the same loop via
-    // scheduler_aio().
-    static void OnTimer(Completion completion, void *ctx) {
-      ABSL_CHECK(completion.status.has_value());
-      auto c = static_cast<Context *>(ctx);
-      if (!c->self->is_running_) {
-        c->self->aio_.Quit();
-        return;
-      }
-      // Call loop_body() at least once; if we are in infinite-speed replay,
-      // we don't actually want/need the context switches from the timer, so
-      // just loop.
-      // This is deliberately written to support the user changing replay
-      // rates dynamically.
-      do {
-        *c->result = c->loop_body();
-        if (!c->result->has_value()) {
-          c->self->is_running_ = false;
-        }
-        if (c->self->is_running_) {
-          // Sleep until the *next* event, not the one we just handled --
-          // otherwise every event fires immediately no matter how far apart
-          // they were scheduled.
-          const Result<
-              std::tuple<distributed_clock::time_point, EventScheduler *>>
-              next_oldest_event = c->self->OldestEvent();
-          if (!next_oldest_event.has_value()) {
-            // Propagate the error.
-            *c->result = MakeError(next_oldest_event.error());
-            c->self->is_running_ = false;
-          } else if (distributed_clock::time_point next_event_time =
-                         std::get<0>(next_oldest_event.value());
-                     next_event_time != distributed_clock::max_time) {
-            // Only arm the timer when something will wait on it.  At
-            // infinite rate the do/while below drains every event without
-            // returning to the loop, so a timer would never drive progress,
-            // and Schedule() is not free.
-            //
-            // A rate change inside loop_body() still works: this test and
-            // the while condition below read replay_rate_ at the same point,
-            // so switching off infinity here takes this branch and leaves
-            // with a timer armed.
-            if (c->self->replay_rate_ !=
-                std::numeric_limits<double>::infinity()) {
-              if (!c->paced) {
-                // The rate was infinite until now.  Pace events from here,
-                // rather than rushing to catch up on the time since.
-                *c->last_monotonic_clock = monotonic_clock::now();
-                c->paced = true;
-              }
-              // Schedule the next event.
-              const monotonic_clock::time_point next_trigger =
-                  *c->last_monotonic_clock +
-                  std::chrono::duration_cast<std::chrono::nanoseconds>(
-                      (next_event_time - *c->last_distributed_clock) /
-                      c->self->replay_rate_);
-              c->timer->Schedule(next_trigger, &Context::OnTimer, c);
-              *c->last_monotonic_clock = next_trigger;
-            } else {
-              c->paced = false;
-            }
-            *c->last_distributed_clock = next_event_time;
-          } else {
-            // We're out of events.  loop_body deals with that: it sets
-            // is_running_ to false and does any other bookkeeping it needs.
-            // At an infinite rate the loop below runs it again right away.
-            // Otherwise there is no next event to arm the timer for, so arm
-            // it for now, and the next callback runs it.
-            if (c->self->replay_rate_ !=
-                std::numeric_limits<double>::infinity()) {
-              c->timer->Schedule(monotonic_clock::now(), &Context::OnTimer, c);
-            }
-            continue;
-          }
-        }
-      } while (c->self->replay_rate_ ==
-                   std::numeric_limits<double>::infinity() &&
-               c->self->is_running_);
-
-      if (!c->self->is_running_) {
-        c->self->aio_.Quit();
-      }
+  // Timer completions are Ok() by contract (see Aio::Timer::Schedule()),
+  // so CHECK rather than handle.  This timer is not the only thing on
+  // aio_: log_web_proxy_main, in_process_plotter, localizer_replay, and
+  // glib_main_loop_test register their own fds on the same loop via
+  // scheduler_aio().
+  static void OnTimer(Completion completion, void *ctx) {
+    ABSL_CHECK(completion.status.has_value());
+    auto c = static_cast<RealtimeLoop *>(ctx);
+    if (!c->self->is_running_) {
+      c->self->aio_.Quit();
+      return;
     }
-  };
+    // Call loop_body() at least once; if we are in infinite-speed replay,
+    // we don't actually want/need the context switches from the timer, so
+    // just loop.
+    // This is deliberately written to support the user changing replay
+    // rates dynamically.
+    do {
+      c->result = c->loop_body();
+      if (!c->result.has_value()) {
+        c->self->is_running_ = false;
+      }
+      if (c->self->is_running_) {
+        // Sleep until the *next* event, not the one we just handled --
+        // otherwise every event fires immediately no matter how far apart
+        // they were scheduled.
+        const Result<
+            std::tuple<distributed_clock::time_point, EventScheduler *>>
+            next_oldest_event = c->self->OldestEvent();
+        if (!next_oldest_event.has_value()) {
+          // Propagate the error.
+          c->result = MakeError(next_oldest_event.error());
+          c->self->is_running_ = false;
+        } else if (distributed_clock::time_point next_event_time =
+                       std::get<0>(next_oldest_event.value());
+                   next_event_time != distributed_clock::max_time) {
+          // Only arm the timer when something will wait on it.  At
+          // infinite rate the do/while below drains every event without
+          // returning to the loop, so a timer would never drive progress,
+          // and Schedule() is not free.
+          //
+          // A rate change inside loop_body() still works: this test and
+          // the while condition below read replay_rate_ at the same point,
+          // so switching off infinity here takes this branch and leaves
+          // with a timer armed.
+          if (c->self->replay_rate_ !=
+              std::numeric_limits<double>::infinity()) {
+            if (!c->paced) {
+              // The rate was infinite until now.  Pace events from here,
+              // rather than rushing to catch up on the time since.
+              c->last_monotonic_clock = monotonic_clock::now();
+              c->paced = true;
+            }
+            // Schedule the next event.
+            const monotonic_clock::time_point next_trigger =
+                c->last_monotonic_clock +
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    (next_event_time - c->last_distributed_clock) /
+                    c->self->replay_rate_);
+            c->timer.Schedule(next_trigger, &RealtimeLoop::OnTimer, c);
+            c->last_monotonic_clock = next_trigger;
+          } else {
+            c->paced = false;
+          }
+          c->last_distributed_clock = next_event_time;
+        } else {
+          // We're out of events.  loop_body deals with that: it sets
+          // is_running_ to false and does any other bookkeeping it needs.
+          // At an infinite rate the loop below runs it again right away.
+          // Otherwise there is no next event to arm the timer for, so arm
+          // it for now, and the next callback runs it.
+          if (c->self->replay_rate_ !=
+              std::numeric_limits<double>::infinity()) {
+            c->timer.Schedule(monotonic_clock::now(), &RealtimeLoop::OnTimer,
+                              c);
+          }
+          continue;
+        }
+      }
+    } while (c->self->replay_rate_ == std::numeric_limits<double>::infinity() &&
+             c->self->is_running_);
 
-  Context ctx{this,
-              &timer,
-              &last_distributed_clock,
-              &last_monotonic_clock,
-              &result,
-              std::move(loop_body)};
-  timer.Schedule(last_monotonic_clock, &Context::OnTimer, &ctx);
+    if (!c->self->is_running_) {
+      c->self->aio_.Quit();
+    }
+  }
+};
 
-  aio_.Run();
+EventSchedulerScheduler::EventSchedulerScheduler() = default;
+
+EventSchedulerScheduler::~EventSchedulerScheduler() = default;
+
+Status EventSchedulerScheduler::StartRun(std::function<Status()> loop_body) {
+  ABSL_CHECK(!run_) << ": Already running";
+  log_restorer_.emplace();
+  if (Status status = MaybeRunOnStartup(); !status.has_value()) {
+    log_restorer_.reset();
+    return status;
+  }
+  ABSL_CHECK_LT(0.0, replay_rate_) << "Replay rate must be positive.";
+  run_ = std::make_unique<RealtimeLoop>(this, std::move(loop_body));
+  const Result<std::tuple<distributed_clock::time_point, EventScheduler *>>
+      oldest_event = OldestEvent();
+  if (!oldest_event.has_value()) {
+    // Stop what MaybeRunOnStartup() started.
+    is_running_ = false;
+    run_->result = MakeError(oldest_event.error());
+    return FinishRun();
+  }
+  run_->last_distributed_clock = std::get<0>(oldest_event.value());
+  run_->last_monotonic_clock = monotonic_clock::now();
+  run_->timer.Schedule(run_->last_monotonic_clock, &RealtimeLoop::OnTimer,
+                       run_.get());
+  return Ok();
+}
+
+Status EventSchedulerScheduler::FinishRun() {
+  const Status result = run_->result;
+  run_.reset();
+  MaybeRunStopped();
+  log_restorer_.reset();
   return result;
 }
 

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <map>
 #include <memory>
+#include <optional>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -313,6 +314,9 @@ class EventScheduler {
 // reading failures).
 class EventSchedulerScheduler {
  public:
+  EventSchedulerScheduler();
+  ~EventSchedulerScheduler();
+
   // Adds an event scheduler to the list.
   void AddEventScheduler(EventScheduler *scheduler);
 
@@ -385,11 +389,22 @@ class EventSchedulerScheduler {
   // false if there are no events left.  This is the body of Run()'s loop.
   [[nodiscard]] Status RunOneEvent();
 
-  // Handles running loop_body repeatedly until complete. loop_body should
-  // return the next time at which it wants to be called, and set is_running_ to
-  // false once we should stop.
-  template <typename F>
-  [[nodiscard]] Status RunMaybeRealtimeLoop(F loop_body);
+  // Runs the startup and OnRun handlers, and starts a timer on aio_ that runs
+  // loop_body.  The run ends once loop_body sets is_running_ to false, or
+  // returns an error.  Events are paced to the replay rate.
+  //
+  // Then, drive aio_ until is_running_ is false, and call FinishRun().  If this
+  // returns an error, it has already cleaned up, so don't call FinishRun().
+  [[nodiscard]] Status StartRun(std::function<Status()> loop_body);
+  // Cleans up after a run, and returns its result.
+  [[nodiscard]] Status FinishRun();
+
+  // The state of a run, and the timer that paces it.  Defined in the .cc file.
+  struct RealtimeLoop;
+  // The run in progress, or null if there isn't one.
+  std::unique_ptr<RealtimeLoop> run_;
+  // Restores the log implementation at the end of a run.
+  std::optional<logging::ScopedLogRestorer> log_restorer_;
 
   // True if we are running.
   bool is_running_ = false;
