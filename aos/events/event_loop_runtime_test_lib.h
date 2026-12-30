@@ -10,29 +10,19 @@
 
 namespace aos::events::testing {
 
-struct TestApplication {
-  void before_sending();
-  void after_sending();
-};
+struct TestApplication {};
 
-struct TypedTestApplication {
-  void before_sending();
-  void after_sending();
-};
+struct TypedTestApplication {};
 
 struct PanicApplication {};
 struct PanicOnRunApplication {};
 
 extern "C" {
 TestApplication *make_test_application_raw(aos::EventLoop *event_loop);
-void test_application_before_sending(TestApplication *app);
-void test_application_after_sending(TestApplication *app);
 void test_application_destroy(TestApplication *app);
 
 TypedTestApplication *make_typed_test_application_raw(
     aos::EventLoop *event_loop);
-void typed_test_application_before_sending(TypedTestApplication *app);
-void typed_test_application_after_sending(TypedTestApplication *app);
 void typed_test_application_destroy(TypedTestApplication *app);
 
 PanicApplication *make_panic_application_raw(aos::EventLoop *event_loop);
@@ -44,20 +34,6 @@ void panic_on_run_application_destroy(PanicOnRunApplication *app);
 
 uint32_t completed_test_count();
 uint32_t started_test_count();
-}
-
-inline void TestApplication::before_sending() {
-  test_application_before_sending(this);
-}
-inline void TestApplication::after_sending() {
-  test_application_after_sending(this);
-}
-
-inline void TypedTestApplication::before_sending() {
-  typed_test_application_before_sending(this);
-}
-inline void TypedTestApplication::after_sending() {
-  typed_test_application_after_sending(this);
 }
 
 inline std::unique_ptr<TestApplication, void (*)(TestApplication *)>

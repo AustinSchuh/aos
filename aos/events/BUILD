@@ -719,13 +719,13 @@ rust_library(
         "//aos:configuration_rs",
         "//aos:test_init_rs",
         "//aos/testing:path_rs",
-        "@crate_index//:futures",
     ],
     visibility = ["//visibility:public"],
     deps = [
         ":event_loop_runtime",
         "//aos/testing/ping_pong:ping_rust_fbs",
         "//aos/testing/ping_pong:pong_rust_fbs",
+        "@crate_index//:futures",
     ],
 )
 

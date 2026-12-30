@@ -28,11 +28,9 @@ void MakeAndTestApplication(int value, F constructor) {
     ping_event_loop
         ->AddTimer([&]() {
           if (iteration++ > 0) {
-            test_application->after_sending();
             factory.Exit();
             return;
           }
-          test_application->before_sending();
           ASSERT_FALSE(pong_fetcher.Fetch());
           {
             auto builder = ping_sender.MakeBuilder();
