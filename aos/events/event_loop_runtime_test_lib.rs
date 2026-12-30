@@ -435,10 +435,16 @@ mod tests {
                         let mut watcher: Watcher<ping::Ping> = runtime
                             .make_watcher("/test")
                             .expect("Can't create `Ping` watcher");
+                        let mut fetcher: Fetcher<ping::Ping> = runtime
+                            .make_fetcher("/test")
+                            .expect("Can't create `Ping` fetcher");
+                        assert!(!fetcher.fetch(), "should not have message yet");
                         runtime.on_run().borrow().await;
                         barrier.wait();
                         let ping = watcher.next().await;
                         assert_eq!(ping.message().unwrap().value(), VALUE);
+                        assert!(fetcher.fetch(), "should have message now");
+                        assert_eq!(fetcher.context().message().unwrap().value(), VALUE);
                         count.fetch_add(1, Ordering::Relaxed);
                         exit_handle.exit().await
                     });
