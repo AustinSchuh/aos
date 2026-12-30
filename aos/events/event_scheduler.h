@@ -381,6 +381,10 @@ class EventSchedulerScheduler {
   Result<std::tuple<distributed_clock::time_point, EventScheduler *>>
   OldestEvent();
 
+  // Runs the next event or reboot, whichever is first.  Sets is_running_ to
+  // false if there are no events left.  This is the body of Run()'s loop.
+  [[nodiscard]] Status RunOneEvent();
+
   // Handles running loop_body repeatedly until complete. loop_body should
   // return the next time at which it wants to be called, and set is_running_ to
   // false once we should stop.

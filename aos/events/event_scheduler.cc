@@ -363,45 +363,48 @@ Status EventSchedulerScheduler::RunFor(distributed_clock::duration duration) {
   return result;
 }
 
+Status EventSchedulerScheduler::RunOneEvent() {
+  std::tuple<distributed_clock::time_point, EventScheduler *> oldest_event;
+  AOS_ASSIGN_OR_RETURN_ERROR(oldest_event, OldestEvent());
+  if (!reboots_.empty() &&
+      std::get<0>(reboots_.front()) <= std::get<0>(oldest_event)) {
+    // Reboot is next.
+    ABSL_CHECK_LE(now_,
+                  std::get<0>(reboots_.front()) + std::chrono::nanoseconds(1))
+        << ": Simulated time went backwards by too much.  Please "
+           "investigate.";
+    now_ = std::get<0>(reboots_.front());
+    AOS_RETURN_IF_ERROR(Reboot());
+    reboots_.erase(reboots_.begin());
+    return Ok();
+  }
+  // No events left, bail.
+  if (std::get<0>(oldest_event) == distributed_clock::max_time) {
+    is_running_ = false;
+    return Ok();
+  }
+
+  // We get to pick our tradeoffs here.  Either we assume that there are no
+  // backward step changes in our time function for each node, or we have to
+  // let time go backwards.  We currently only really see this happen when 2
+  // events are scheduled for "now", time changes, and there is a nanosecond
+  // or two of rounding due to integer math.
+  //
+  // //aos/events/logging:logger_test triggers this.
+  ABSL_CHECK_LE(now_, std::get<0>(oldest_event) + std::chrono::nanoseconds(1))
+      << ": Simulated time went backwards by too much.  Please investigate.";
+  now_ = std::get<0>(oldest_event);
+
+  return std::get<1>(oldest_event)->CallOldestEvent();
+}
+
 Status EventSchedulerScheduler::Run() {
   logging::ScopedLogRestorer prev_logger;
   AOS_RETURN_IF_ERROR(MaybeRunOnStartup());
 
   // Run all the sub-event-schedulers.
-  const Status result = RunMaybeRealtimeLoop([this]() -> Status {
-    std::tuple<distributed_clock::time_point, EventScheduler *> oldest_event;
-    AOS_ASSIGN_OR_RETURN_ERROR(oldest_event, OldestEvent());
-    if (!reboots_.empty() &&
-        std::get<0>(reboots_.front()) <= std::get<0>(oldest_event)) {
-      // Reboot is next.
-      ABSL_CHECK_LE(now_,
-                    std::get<0>(reboots_.front()) + std::chrono::nanoseconds(1))
-          << ": Simulated time went backwards by too much.  Please "
-             "investigate.";
-      now_ = std::get<0>(reboots_.front());
-      AOS_RETURN_IF_ERROR(Reboot());
-      reboots_.erase(reboots_.begin());
-      return Ok();
-    }
-    // No events left, bail.
-    if (std::get<0>(oldest_event) == distributed_clock::max_time) {
-      is_running_ = false;
-      return Ok();
-    }
-
-    // We get to pick our tradeoffs here.  Either we assume that there are no
-    // backward step changes in our time function for each node, or we have to
-    // let time go backwards.  We currently only really see this happen when 2
-    // events are scheduled for "now", time changes, and there is a nanosecond
-    // or two of rounding due to integer math.
-    //
-    // //aos/events/logging:logger_test triggers this.
-    ABSL_CHECK_LE(now_, std::get<0>(oldest_event) + std::chrono::nanoseconds(1))
-        << ": Simulated time went backwards by too much.  Please investigate.";
-    now_ = std::get<0>(oldest_event);
-
-    return std::get<1>(oldest_event)->CallOldestEvent();
-  });
+  const Status result =
+      RunMaybeRealtimeLoop([this]() -> Status { return RunOneEvent(); });
 
   MaybeRunStopped();
   return result;
