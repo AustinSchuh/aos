@@ -72,19 +72,19 @@ pub use aos_uuid::UUID;
 
 use aos_events_event_loop_c::{
     aos_configuration_channel_name, aos_configuration_channel_type,
-    aos_configuration_node_has_name, aos_const_raw_sender_error_invalid_redzone,
-    aos_const_raw_sender_error_messages_sent_too_fast, aos_const_raw_sender_error_ok,
-    aos_const_realtime_policy_no_mode, aos_const_realtime_policy_realtime_mode_deny_malloc,
-    aos_const_scheduling_policy_fifo, aos_const_scheduling_policy_other, aos_error_code,
-    aos_error_destroy, aos_event_loop_add_timer, aos_event_loop_configuration,
-    aos_event_loop_get_name, aos_event_loop_is_running, aos_event_loop_make_fetcher,
-    aos_event_loop_make_no_arg_watcher, aos_event_loop_make_sender, aos_event_loop_monotonic_now,
-    aos_event_loop_node, aos_event_loop_on_run, aos_event_loop_realtime_now,
-    aos_event_loop_set_runtime_realtime_priority, aos_exit_handle_destroy, aos_exit_handle_exit,
-    aos_fetcher_context, aos_fetcher_destroy, aos_fetcher_fetch, aos_fetcher_fetch_next,
-    aos_sender_data, aos_sender_destroy, aos_sender_send, aos_sender_size, aos_timer_get_name,
-    aos_timer_handler_disable, aos_timer_handler_is_disabled, aos_timer_handler_schedule,
-    aos_timer_set_name,
+    aos_configuration_node_has_name, aos_configuration_queue_size,
+    aos_const_raw_sender_error_invalid_redzone, aos_const_raw_sender_error_messages_sent_too_fast,
+    aos_const_raw_sender_error_ok, aos_const_realtime_policy_no_mode,
+    aos_const_realtime_policy_realtime_mode_deny_malloc, aos_const_scheduling_policy_fifo,
+    aos_const_scheduling_policy_other, aos_error_code, aos_error_destroy, aos_event_loop_add_timer,
+    aos_event_loop_configuration, aos_event_loop_get_name, aos_event_loop_is_running,
+    aos_event_loop_make_fetcher, aos_event_loop_make_no_arg_watcher, aos_event_loop_make_sender,
+    aos_event_loop_monotonic_now, aos_event_loop_node, aos_event_loop_on_run,
+    aos_event_loop_realtime_now, aos_event_loop_set_runtime_realtime_priority,
+    aos_exit_handle_destroy, aos_exit_handle_exit, aos_fetcher_context, aos_fetcher_destroy,
+    aos_fetcher_fetch, aos_fetcher_fetch_next, aos_sender_data, aos_sender_destroy,
+    aos_sender_send, aos_sender_size, aos_timer_get_name, aos_timer_handler_disable,
+    aos_timer_handler_is_disabled, aos_timer_handler_schedule, aos_timer_set_name,
 };
 pub use aos_events_event_loop_c::{
     aos_context_t, aos_error_t, aos_event_loop_t, aos_exit_handle_t, aos_fetcher_t, aos_sender_t,
@@ -107,10 +107,72 @@ unsafe impl cxx::ExternType for CppEventLoop {
 /// this to tell the Rust compiler that it can't substitute a shorter _or_ longer lifetime.
 pub type InvariantLifetime<'a> = PhantomData<fn(&'a ()) -> &'a ()>;
 
+/// Something that AOS calls a callback for, which is a timer or a watcher's channel.
+///
+/// The callback shares this with the [`Timer`] or [`RawWatcher`].
+struct EventSource {
+    executor_state: *const ExecutorState,
+    /// When AOS called the callback for the oldest event that the future hasn't returned yet.  This
+    /// is from [`ExecutorState::next_order`].
+    ready: Cell<Option<u64>>,
+    /// Whether there is a future that has returned [`Poll::Pending`], and still exists.
+    waiting: Cell<bool>,
+    /// Whether the future didn't get polled the last time that it was its turn.
+    skipped: Cell<bool>,
+}
+
+impl EventSource {
+    fn new(executor_state: &ExecutorState) -> Rc<Self> {
+        let source = Rc::new(Self {
+            executor_state,
+            ready: Cell::new(None),
+            waiting: Cell::new(false),
+            skipped: Cell::new(false),
+        });
+        executor_state.sources.borrow_mut().push(source.clone());
+        source
+    }
+
+    /// Handles a callback from AOS.
+    ///
+    /// # Safety
+    ///
+    /// The executor's state must still be live.
+    unsafe fn on_event(&self, order: u64) {
+        if self.ready.get().is_none() {
+            self.ready.set(Some(order));
+        }
+        // SAFETY: As the caller promises.
+        unsafe { &*self.executor_state }.on_event();
+    }
+
+    /// The future was dropped, or is done.
+    fn stop_waiting(&self) {
+        self.waiting.set(false);
+    }
+}
+
+/// The state shared between a [`RawWatcher`] and the C callback it registers.
+struct WatcherState {
+    source: Rc<EventSource>,
+    /// The queue indices of the first and latest messages that AOS has called the callback for.
+    delivered: Cell<Option<(u32, u32)>>,
+    /// When AOS called the callback for each message that is still in the queue.  A message is at
+    /// its queue index, modulo the size.
+    order: Box<[Cell<u64>]>,
+}
+
 /// The state of an application's task.  Backends make this, and applications don't use it.
 pub struct ExecutorState {
     pub task: RefCell<Option<Pin<Box<dyn Future<Output = Never>>>>>,
     pub is_running: Cell<bool>,
+    sources: RefCell<Vec<Rc<EventSource>>>,
+    /// AOS can call a watcher's callback after the [`RawWatcher`] is dropped, so keep these.
+    watchers: RefCell<Vec<Rc<WatcherState>>>,
+    /// Counts the callbacks from AOS.
+    events: Cell<u64>,
+    /// The only source whose future can finish now.  Null if there isn't one.
+    turn: Cell<*const EventSource>,
     /// Null until there is an [`EventLoopRuntime`].
     event_loop: Cell<*mut aos_event_loop_t>,
     /// Fetchers and senders that were dropped while the event loop was running.  AOS can't destroy
@@ -168,6 +230,10 @@ impl ExecutorState {
         Self {
             task: RefCell::new(None),
             is_running: Cell::new(false),
+            sources: RefCell::new(Vec::new()),
+            watchers: RefCell::new(Vec::new()),
+            events: Cell::new(0),
+            turn: Cell::new(std::ptr::null()),
             event_loop: Cell::new(std::ptr::null_mut()),
             dropped: RefCell::new(Vec::new()),
         }
@@ -185,7 +251,69 @@ impl ExecutorState {
         }
     }
 
-    pub fn poll(&self) {
+    /// Returns the position of a new callback in the order that AOS calls them.
+    fn next_order(&self) -> u64 {
+        self.events.set(self.events.get() + 1);
+        self.events.get()
+    }
+
+    /// Handles an AOS event, which is a message, a timer, or the event loop starting.
+    ///
+    /// This always polls the task before it returns, so the application handles the event inside of
+    /// the AOS callback.
+    ///
+    /// Only one timer or watcher can finish waiting in each poll.  If the task was busy with
+    /// something else during earlier callbacks, there can be more events that it is waiting for.
+    /// They get their turns in the order that AOS called the callbacks.  So, `select!` never has two
+    /// of them to choose from.
+    fn on_event(&self) {
+        let mut next = self.next_source();
+        loop {
+            if let Some(source) = &next {
+                // Polling the future clears this.
+                source.skipped.set(true);
+                self.turn.set(Rc::as_ptr(source));
+            }
+            self.poll();
+            self.turn.set(std::ptr::null());
+            next = self.next_source();
+            if next.is_none() {
+                break;
+            }
+        }
+    }
+
+    /// Returns the source with the oldest event that a future is waiting for.
+    ///
+    /// A task can keep a future without polling it, like the one that `futures::future::select()`
+    /// returns.  That one doesn't hold up the others.
+    // TODO(austin): Use a heap, like aos::EventLoop does for its events.  This checks every source.
+    fn next_source(&self) -> Option<Rc<EventSource>> {
+        self.sources
+            .borrow()
+            .iter()
+            .filter(|source| {
+                source.waiting.get() && !source.skipped.get() && source.ready.get().is_some()
+            })
+            .min_by_key(|source| source.ready.get())
+            .cloned()
+    }
+
+    /// Polls the future for `source`, which has set [`EventSource::ready`].  Returns whether the
+    /// future is done.
+    fn poll_source(&self, source: &EventSource) -> bool {
+        source.skipped.set(false);
+        if source.ready.get().is_some() && std::ptr::eq(self.turn.get(), source) {
+            self.turn.set(std::ptr::null());
+            source.ready.set(None);
+            source.stop_waiting();
+            return true;
+        }
+        source.waiting.set(true);
+        false
+    }
+
+    fn poll(&self) {
         if let Some(ref mut task) = *self.task.borrow_mut() {
             let _ = task
                 .as_mut()
@@ -646,7 +774,7 @@ impl<'event_loop> EventLoopRuntime<'event_loop> {
         unsafe extern "C" fn on_run_trigger(user_data: *mut c_void) {
             let state = unsafe { &*(user_data as *const ExecutorState) };
             state.is_running.set(true);
-            state.poll();
+            state.on_event();
         }
         unsafe {
             aos_event_loop_on_run(self.event_loop, Some(on_run_trigger), self.user_data());
@@ -689,17 +817,35 @@ impl<'event_loop> EventLoopRuntime<'event_loop> {
             let name_ptr = aos_configuration_channel_name(channel);
             let type_ptr = aos_configuration_channel_type(channel);
 
-            unsafe extern "C" fn watcher_trigger(user_data: *mut c_void) {
-                let state = unsafe { &*(user_data as *const ExecutorState) };
-                state.poll();
+            unsafe extern "C" fn watcher_trigger(
+                context: *const aos_context_t,
+                user_data: *mut c_void,
+            ) {
+                // SAFETY: ExecutorState::watchers keeps this, and AOS passes a valid context.
+                let (state, index) =
+                    unsafe { (&*(user_data as *const WatcherState), (*context).queue_index) };
+                // SAFETY: The executor's state outlives the callbacks.
+                let order = unsafe { &*state.source.executor_state }.next_order();
+                state.order[index as usize % state.order.len()].set(order);
+                let first = state.delivered.get().map_or(index, |(first, _)| first);
+                state.delivered.set(Some((first, index)));
+                // SAFETY: The executor's state outlives the callbacks.
+                unsafe { state.source.on_event(order) };
             }
+            let queue_size = aos_configuration_queue_size(self.configuration(), channel);
+            let state = Rc::new(WatcherState {
+                source: EventSource::new(self.state),
+                delivered: Cell::new(None),
+                order: vec![Cell::new(0); queue_size].into(),
+            });
+            self.state.watchers.borrow_mut().push(state.clone());
 
             aos_event_loop_make_no_arg_watcher(
                 self.event_loop,
                 name_ptr,
                 type_ptr,
                 Some(watcher_trigger),
-                self.user_data(),
+                Rc::as_ptr(&state) as *mut c_void,
             );
 
             let fetcher = aos_event_loop_make_fetcher(self.event_loop, name_ptr, type_ptr);
@@ -709,6 +855,9 @@ impl<'event_loop> EventLoopRuntime<'event_loop> {
                     last_context: aos_fetcher_context(fetcher),
                     state: self.state,
                 },
+                state,
+                last: None,
+                fetched: false,
             }
         }
     }
@@ -819,26 +968,22 @@ impl<'event_loop> EventLoopRuntime<'event_loop> {
     /// Returns an unarmed timer.
     pub fn add_timer(&self) -> Timer {
         unsafe extern "C" fn timer_trigger(user_data: *mut c_void) {
-            let state = unsafe { &*(user_data as *const TimerState) };
-            state.expired.set(true);
-            let exec = unsafe { &*state.executor_state };
-            exec.poll();
-        }
-        let timer_state = Box::into_raw(Box::new(TimerState {
-            executor_state: self.state,
-            expired: Cell::new(false),
-        }));
-        unsafe {
-            let handler = aos_event_loop_add_timer(
-                self.event_loop,
-                Some(timer_trigger),
-                timer_state as *mut c_void,
-            );
-            Timer {
-                handler,
-                state: timer_state,
+            // SAFETY: ExecutorState::sources keeps this, and outlives the callbacks.
+            unsafe {
+                let source = &*(user_data as *const EventSource);
+                source.on_event((*source.executor_state).next_order());
             }
         }
+        let source = EventSource::new(self.state);
+        // SAFETY: The event loop is live.
+        let handler = unsafe {
+            aos_event_loop_add_timer(
+                self.event_loop,
+                Some(timer_trigger),
+                Rc::as_ptr(&source) as *mut c_void,
+            )
+        };
+        Timer { handler, source }
     }
 
     /// Returns a timer that goes off every `duration`-long ticks.
@@ -878,15 +1023,6 @@ impl<'event_loop> EventLoopRuntime<'event_loop> {
     }
 }
 
-/// The state shared between a [`Timer`] and the C callback it registers.
-///
-/// This is allocated on the Rust heap and handed to C++ as the callback's `user_data`, so it can't
-/// just be a reference into the [`Timer`].
-struct TimerState {
-    executor_state: *const ExecutorState,
-    expired: Cell<bool>,
-}
-
 /// An event loop primitive that allows sleeping asynchronously.
 ///
 /// # Examples
@@ -914,14 +1050,13 @@ struct TimerState {
 /// ```
 pub struct Timer {
     handler: *mut aos_timer_handler_t,
-    state: *mut TimerState,
+    source: Rc<EventSource>,
 }
 
 impl Drop for Timer {
     fn drop(&mut self) {
         unsafe {
             aos_timer_handler_disable(self.handler);
-            let _ = Box::from_raw(self.state);
         }
     }
 }
@@ -986,26 +1121,25 @@ impl Timer {
     pub fn tick(&mut self) -> TimerTick<'_> {
         TimerTick(self)
     }
-
-    /// Polls the timer, returning `[Poll::Ready]` only once the timer expired.
-    fn poll(&mut self) -> Poll<()> {
-        unsafe {
-            let state = &*self.state;
-            if state.expired.get() {
-                state.expired.set(false);
-                Poll::Ready(())
-            } else {
-                Poll::Pending
-            }
-        }
-    }
 }
 
 impl Future for TimerTick<'_> {
     type Output = ();
 
-    fn poll(mut self: Pin<&mut Self>, _: &mut std::task::Context) -> Poll<()> {
-        self.0.poll()
+    fn poll(self: Pin<&mut Self>, _: &mut std::task::Context) -> Poll<()> {
+        let source = &self.0.source;
+        // SAFETY: The executor's state outlives the timer.
+        if unsafe { &*source.executor_state }.poll_source(source) {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    }
+}
+
+impl Drop for TimerTick<'_> {
+    fn drop(&mut self) {
+        self.0.source.stop_waiting();
     }
 }
 
@@ -1037,11 +1171,39 @@ impl Future for TimerTick<'_> {
 /// function with the if statement.
 pub struct RawWatcher {
     fetcher: RawFetcher,
+    state: Rc<WatcherState>,
+    /// The queue index of the last message that this fetched.
+    last: Option<u32>,
+    /// Whether the fetcher has a message that [`RawWatcher::next()`] hasn't returned.
+    fetched: bool,
 }
 
 impl RawWatcher {
+    /// Fetches the message to return next, if the fetcher doesn't have it already.
+    ///
+    /// Returns when AOS called the callback for it.  Returns `None` if AOS hasn't, even if there is a
+    /// message in the queue.  Other events might come before that message.
+    fn fetch(&mut self) -> Option<u64> {
+        let (first, latest) = self.state.delivered.get()?;
+        while !self.fetched && self.last != Some(latest) && self.fetcher.fetch_next() {
+            let index = self.fetcher.last_context.queue_index;
+            // The fetcher starts with messages from before the event loop ran.  Skip those.
+            if self.last.is_some() || index == first {
+                self.last = Some(index);
+                self.fetched = true;
+            }
+        }
+        let index = self.last.filter(|_| self.fetched)?;
+        Some(self.state.order[index as usize % self.state.order.len()].get())
+    }
+
     /// Returns a Future to await the next value. This can be canceled (ie dropped) at will,
     /// without skipping any messages.
+    ///
+    /// This returns messages that are sent after the event loop starts, in order with the
+    /// application's other watchers and timers.  Only one of them finishes at a time, so
+    /// `now_or_never()` never gets a message from this.  Use a [`RawFetcher`] to check for a message
+    /// without waiting.
     ///
     /// Remember not to call `poll` after it returns `Poll::Ready`, just like any other future. You
     /// will need to call this function again to get the succeeding message.
@@ -1109,11 +1271,24 @@ impl<'a> Future for RawWatcherNext<'a> {
             .0
             .take()
             .expect("May not call poll after it returns Ready");
-        if inner.fetcher.fetch_next() {
+        let ready = inner.fetch();
+        let source = &inner.state.source;
+        source.ready.set(ready);
+        // SAFETY: See RawFetcher::state.
+        if unsafe { &*inner.fetcher.state }.poll_source(source) {
+            inner.fetched = false;
             Poll::Ready(inner.fetcher.context())
         } else {
             self.0.replace(inner);
             Poll::Pending
+        }
+    }
+}
+
+impl Drop for RawWatcherNext<'_> {
+    fn drop(&mut self) {
+        if let Some(watcher) = &self.0 {
+            watcher.state.source.stop_waiting();
         }
     }
 }

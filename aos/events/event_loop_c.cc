@@ -281,8 +281,10 @@ void aos_event_loop_make_no_arg_watcher(aos_event_loop_t *self,
                     << " isn't readable on node " << event_loop->node();
   }
   event_loop->MakeRawNoArgWatcher(
-      channel,
-      [callback, user_data](const aos::Context &) { callback(user_data); });
+      channel, [callback, user_data](const aos::Context &context) {
+        aos_context_t c_context = to_context_t(context);
+        callback(&c_context, user_data);
+      });
 }
 
 aos_timer_handler_t *aos_event_loop_add_timer(aos_event_loop_t *self,
@@ -631,6 +633,13 @@ const char *aos_configuration_channel_name(const aos_channel_t *channel) {
   return reinterpret_cast<const aos::Channel *>(ABSL_DIE_IF_NULL(channel))
       ->name()
       ->c_str();
+}
+
+size_t aos_configuration_queue_size(const aos_configuration_t *config,
+                                    const aos_channel_t *channel) {
+  return aos::configuration::QueueSize(
+      reinterpret_cast<const aos::Configuration *>(ABSL_DIE_IF_NULL(config)),
+      reinterpret_cast<const aos::Channel *>(ABSL_DIE_IF_NULL(channel)));
 }
 
 bool aos_configuration_node_has_name(const aos_node_t *node) {

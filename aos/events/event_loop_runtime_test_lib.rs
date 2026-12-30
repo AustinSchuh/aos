@@ -568,7 +568,7 @@ async fn sleep(runtime: EventLoopRuntime<'_>, timer: &mut Timer, duration: Durat
     timer.tick().await;
 }
 
-fn send(sender: &mut Sender<Ping<'static>>, value: i32) -> Result<(), SendError> {
+fn send_ping(sender: &mut Sender<Ping<'static>>, value: i32) -> Result<(), SendError> {
     let mut builder = sender.make_builder();
     let mut ping = PingBuilder::new(builder.fbb());
     ping.add_value(value);
@@ -588,6 +588,9 @@ macro_rules! event_loop_runtime_tests {
                 panic_immediately,
                 panic_on_run,
                 drops_objects_while_running,
+                events_in_order,
+                events_in_order_while_busy,
+                unpolled_future_does_not_block_others,
             ]
         );
 
@@ -615,7 +618,7 @@ pub fn smoke_test<B: Backend>() {
             let mut sender = runtime
                 .make_sender("/test")
                 .expect("Can't create `Ping` sender");
-            Box::pin(async move { send(&mut sender, VALUE).expect("send should succeed") })
+            Box::pin(async move { send_ping(&mut sender, VALUE).expect("send should succeed") })
         }),
         app(|runtime| {
             let mut watcher: Watcher<Ping> = runtime
@@ -703,8 +706,8 @@ pub fn drops_objects_while_running<B: Backend>() {
         app(|runtime| {
             let mut sender = runtime.make_sender("/test").unwrap();
             Box::pin(async move {
-                send(&mut sender, 1).unwrap();
-                send(&mut sender, 2).unwrap();
+                send_ping(&mut sender, 1).unwrap();
+                send_ping(&mut sender, 2).unwrap();
             })
         }),
         app(|runtime| {
@@ -717,6 +720,115 @@ pub fn drops_objects_while_running<B: Backend>() {
                 drop((watcher, fetcher, sender));
                 // The dropped watcher's channel can still get messages.
                 sleep(runtime, &mut timer, Duration::from_millis(20)).await;
+            })
+        }),
+    ]);
+}
+
+fn send_pong(sender: &mut Sender<Pong<'static>>, value: i32) -> Result<(), SendError> {
+    let mut builder = sender.make_builder();
+    let mut pong = PongBuilder::new(builder.fbb());
+    pong.add_value(value);
+    let pong = pong.finish();
+    builder.send(pong)
+}
+
+const COUNT: i32 = 100;
+
+/// Sends pairs of a ping and a pong.  Which one is first alternates.
+fn send_pairs() -> App {
+    app(|runtime| {
+        let mut pings = runtime.make_sender("/test").unwrap();
+        let mut pongs = runtime.make_sender("/test").unwrap();
+        let mut timer = runtime.add_timer();
+        Box::pin(async move {
+            for value in 0..COUNT {
+                sleep(runtime, &mut timer, Duration::from_millis(1)).await;
+                if value % 2 == 0 {
+                    send_ping(&mut pings, value).unwrap();
+                    send_pong(&mut pongs, value).unwrap();
+                } else {
+                    send_pong(&mut pongs, value).unwrap();
+                    send_ping(&mut pings, value).unwrap();
+                }
+            }
+        })
+    })
+}
+
+fn expected_pairs() -> Vec<(&'static str, i32)> {
+    (0..COUNT)
+        .flat_map(|i| match i % 2 {
+            0 => [("ping", i), ("pong", i)],
+            _ => [("pong", i), ("ping", i)],
+        })
+        .collect()
+}
+
+/// Messages are handled in the order that they were sent, even when both have arrived.
+pub fn events_in_order<B: Backend>() {
+    run::<B>(vec![
+        send_pairs(),
+        app(|runtime| {
+            let mut pings: Watcher<Ping> = runtime.make_watcher("/test").unwrap();
+            let mut pongs: Watcher<Pong> = runtime.make_watcher("/test").unwrap();
+            Box::pin(async move {
+                let mut got = Vec::new();
+                while got.len() < 2 * COUNT as usize {
+                    // This picks the pong if both are ready.
+                    futures::select_biased! {
+                        pong = pongs.next() => got.push(("pong", pong.message().unwrap().value())),
+                        ping = pings.next() => got.push(("ping", ping.message().unwrap().value())),
+                    }
+                }
+                assert_eq!(got, expected_pairs());
+            })
+        }),
+    ]);
+}
+
+/// Messages that arrive while the task waits for something else are also handled in order.
+pub fn events_in_order_while_busy<B: Backend>() {
+    run::<B>(vec![
+        send_pairs(),
+        app(|runtime| {
+            let mut pings: Watcher<Ping> = runtime.make_watcher("/test").unwrap();
+            let mut pongs: Watcher<Pong> = runtime.make_watcher("/test").unwrap();
+            let mut timer = runtime.add_timer();
+            Box::pin(async move {
+                let mut got = Vec::new();
+                while got.len() < 2 * COUNT as usize {
+                    // This picks a random one if both are ready.
+                    futures::select! {
+                        pong = pongs.next() => got.push(("pong", pong.message().unwrap().value())),
+                        ping = pings.next() => got.push(("ping", ping.message().unwrap().value())),
+                    }
+                    if got.len() % 10 == 0 {
+                        sleep(runtime, &mut timer, Duration::from_millis(8)).await;
+                    }
+                }
+                assert_eq!(got, expected_pairs());
+            })
+        }),
+    ]);
+}
+
+/// A task can keep a future that isn't done, and wait for something else first.
+pub fn unpolled_future_does_not_block_others<B: Backend>() {
+    run::<B>(vec![
+        send_pairs(),
+        app(|runtime| {
+            let mut pings: Watcher<Ping> = runtime.make_watcher("/test").unwrap();
+            let mut pongs: Watcher<Pong> = runtime.make_watcher("/test").unwrap();
+            let mut timer = runtime.add_timer();
+            Box::pin(async move {
+                let mut ping = pings.next();
+                assert!(futures::poll!(&mut ping).is_pending());
+                for value in 0..10 {
+                    assert_eq!(pongs.next().await.message().unwrap().value(), value);
+                }
+                sleep(runtime, &mut timer, Duration::from_millis(5)).await;
+                assert_eq!(ping.await.message().unwrap().value(), 0);
             })
         }),
     ]);

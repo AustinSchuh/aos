@@ -87,7 +87,8 @@ typedef struct aos_node_event_loop_factory_t aos_node_event_loop_factory_t;
 // Callback types for various EventLoop APIs.
 typedef void (*aos_watcher_callback_t)(const aos_context_t *context,
                                        const void *message, void *user_data);
-typedef void (*aos_no_arg_watcher_callback_t)(void *user_data);
+typedef void (*aos_no_arg_watcher_callback_t)(const aos_context_t *context,
+                                              void *user_data);
 typedef void (*aos_timer_callback_t)(void *user_data);
 typedef void (*aos_on_run_callback_t)(void *user_data);
 typedef void (*aos_on_startup_callback_t)(void *user_data);
@@ -332,6 +333,9 @@ bool aos_configuration_node_has_name(const aos_node_t *node);
 // Returns the node's name.  Nodes always have one.
 const char *aos_configuration_node_name(const aos_node_t *node);
 const char *aos_configuration_channel_name(const aos_channel_t *channel);
+// Returns the number of messages in the channel's queue.
+size_t aos_configuration_queue_size(const aos_configuration_t *config,
+                                    const aos_channel_t *channel);
 
 // All aos_simulated_event_loop_* functions may move to a different file, once
 // we decide on a path for scalable shared libraries.
