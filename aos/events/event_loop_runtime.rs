@@ -47,11 +47,16 @@ use std::{
     cell::{Cell, RefCell},
     fmt,
     future::Future,
+    io::{PipeReader, PipeWriter, Read, Write},
     marker::PhantomData,
     ops::{Add, Deref, DerefMut},
     os::raw::{c_char, c_void},
     pin::Pin,
     rc::Rc,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
     task::Poll,
     time::Duration,
 };
@@ -1750,13 +1755,117 @@ mod panic_waker {
 
 use panic_waker::panic_waker;
 
-pub struct ExitHandle(*mut aos_exit_handle_t);
+/// Stops an event loop, or a whole simulation, from the thread that it is on.
+///
+/// This works at any time, but doesn't wait for the event loop to stop.  Once the event loop is
+/// gone, it does nothing.  A simulation also ignores it before it runs, but a `ShmEventLoop`
+/// remembers it, and stops as soon as it does run.
+///
+/// To stop an event loop from another thread, use [`ThreadSafeExitHandle`].
+#[derive(Clone)]
+pub struct ExitHandle(Arc<ExitState>);
 
-impl Drop for ExitHandle {
-    fn drop(&mut self) {
-        unsafe {
-            aos_exit_handle_destroy(self.0);
+/// The same as [`ExitHandle`], but any thread can use it.  A signal handler can call
+/// [`ThreadSafeExitHandle::exit_sync()`], but can't drop or close a handle.
+///
+/// Simulations don't have one of these, because they are single threaded on purpose.  Convert this
+/// to an [`ExitHandle`] for code that stays on the event loop's thread, so that it also works in a
+/// simulation.
+#[derive(Clone)]
+pub struct ThreadSafeExitHandle(ExitHandle);
+
+// SAFETY: new()'s caller promises that any thread can exit the event loop.  ExitState keeps the
+// event loop from being destroyed until that finishes.
+unsafe impl Send for ThreadSafeExitHandle {}
+unsafe impl Sync for ThreadSafeExitHandle {}
+
+/// Owns the C++ handle, and counts who is using it.  This is instead of a mutex, because a signal
+/// handler can't wait for one.  Only close() waits.
+struct ExitState {
+    /// This is a pointer, so ExitState can't leave its thread without ThreadSafeExitHandle.
+    handle: *mut aos_exit_handle_t,
+    /// How many calls to exit() are using the handle, plus CLOSED once close() has been called.
+    users: AtomicUsize,
+    /// If close() has to wait, the last user writes a byte here.  This is a pipe because a signal
+    /// handler can write to one.
+    done: (PipeReader, PipeWriter),
+}
+
+impl ExitState {
+    const CLOSED: usize = 1 << (usize::BITS - 1);
+
+    fn exit(&self) {
+        // Once this is closed, users can only go down.
+        let add_user = |users| (users & Self::CLOSED == 0).then_some(users + 1);
+        if self
+            .users
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, add_user)
+            .is_err()
+        {
+            return;
         }
+        // SAFETY: close() doesn't destroy the handle until this call is done.
+        unsafe { aos_exit_handle_exit(self.handle) };
+        if self.users.fetch_sub(1, Ordering::SeqCst) == Self::CLOSED + 1 {
+            // This can't block, because it is the only byte that is ever written.
+            let _ = (&self.done.1).write(&[0]);
+        }
+    }
+
+    fn close(&self) {
+        let users = self.users.fetch_or(Self::CLOSED, Ordering::SeqCst);
+        if users & Self::CLOSED != 0 {
+            return;
+        }
+        if users > 0 {
+            (&self.done.0).read_exact(&mut [0]).unwrap();
+        }
+        // SAFETY: This owns the handle, and nothing is using it, or will use it again.
+        unsafe { aos_exit_handle_destroy(self.handle) };
+    }
+}
+
+impl Drop for ExitState {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+impl From<ThreadSafeExitHandle> for ExitHandle {
+    fn from(handle: ThreadSafeExitHandle) -> Self {
+        handle.0
+    }
+}
+
+impl ThreadSafeExitHandle {
+    /// Takes ownership of an exit handle from the C API.
+    ///
+    /// # Safety
+    ///
+    /// The same as [`ExitHandle::new()`], and any thread must be able to exit with `inner`.
+    pub unsafe fn new(inner: *mut aos_exit_handle_t) -> Self {
+        // SAFETY: The caller makes the same promises.
+        Self(unsafe { ExitHandle::new(inner) })
+    }
+
+    /// See [`ExitHandle::close()`].
+    ///
+    /// # Safety
+    ///
+    /// The same as [`ExitHandle::close()`].
+    pub unsafe fn close(&self) {
+        // SAFETY: The caller makes the same promises.
+        unsafe { self.0.close() };
+    }
+
+    /// See [`ExitHandle::exit_sync()`].
+    pub fn exit_sync(&self) {
+        self.0.exit_sync();
+    }
+
+    /// See [`ExitHandle::exit()`].
+    pub async fn exit(self) -> Never {
+        self.0.exit().await
     }
 }
 
@@ -1765,19 +1874,32 @@ impl ExitHandle {
     ///
     /// # Safety
     ///
-    /// `inner` must be a valid exit handle, which this takes ownership of. It gets destroyed when
-    /// the result is dropped, so nothing else may use or destroy it.
+    /// `inner` must be a valid exit handle, and nothing else may use or destroy it.  Call
+    /// [`ExitHandle::close()`] before destroying the event loop.
     pub unsafe fn new(inner: *mut aos_exit_handle_t) -> Self {
-        Self(inner)
+        Self(Arc::new(ExitState {
+            handle: inner,
+            users: AtomicUsize::new(0),
+            done: std::io::pipe().expect("Failed to make a pipe"),
+        }))
+    }
+
+    /// Makes this handle and its clones do nothing from now on.  This waits for any calls that are
+    /// using the event loop.
+    ///
+    /// # Safety
+    ///
+    /// Only the owner of the event loop may call this, on the event loop's thread, right before
+    /// destroying it.  If something else already called this, it wouldn't wait.
+    pub unsafe fn close(&self) {
+        self.0.close();
     }
 
     /// Exits the EventLoops represented by this handle. You probably want to immediately return
     /// from the context this is called in. Awaiting [`ExitHandle::exit`] instead of using this
     /// function is an easy way to do that.
-    pub fn exit_sync(self) {
-        unsafe {
-            aos_exit_handle_exit(self.0);
-        }
+    pub fn exit_sync(&self) {
+        self.0.exit();
     }
 
     /// Exits the EventLoops represented by this handle, and never returns. Immediately awaiting

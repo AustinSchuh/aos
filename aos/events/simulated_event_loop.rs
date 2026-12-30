@@ -28,11 +28,14 @@ use aos_events_event_loop_c::{
 /// pointers to it, so we can't create Rust mutable references to it.
 pub struct SimulatedEventLoopFactory<'config> {
     factory: *mut aos_simulated_event_loop_factory_t,
+    exit: ExitHandle,
     _marker: PhantomData<&'config Configuration>,
 }
 
 impl Drop for SimulatedEventLoopFactory<'_> {
     fn drop(&mut self) {
+        // SAFETY: This owns the factory, and is about to destroy it.
+        unsafe { self.exit.close() };
         unsafe {
             aos_simulated_event_loop_factory_destroy(self.factory);
         }
@@ -48,6 +51,7 @@ impl<'config> SimulatedEventLoopFactory<'config> {
                 ));
             Self {
                 factory,
+                exit: ExitHandle::new(aos_simulated_event_loop_factory_make_exit_handle(factory)),
                 _marker: PhantomData,
             }
         }
@@ -95,11 +99,7 @@ impl<'config> SimulatedEventLoopFactory<'config> {
     }
 
     pub fn make_exit_handle(&mut self) -> ExitHandle {
-        unsafe {
-            ExitHandle::new(aos_simulated_event_loop_factory_make_exit_handle(
-                self.factory,
-            ))
-        }
+        self.exit.clone()
     }
 
     /// Runs until all the event loops have exited.

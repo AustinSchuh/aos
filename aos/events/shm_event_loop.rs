@@ -2,7 +2,7 @@ pub use aos_configuration::{Configuration, ConfigurationExt};
 use aos_events_event_loop_runtime::check_error;
 pub use aos_events_event_loop_runtime::{
     aos_error_t, aos_event_loop_t, aos_exit_handle_t, CppEventLoop, EventLoopRuntime,
-    ExecutorState, ExitHandle,
+    ExecutorState, ThreadSafeExitHandle,
 };
 
 use aos_configuration_fbs::aos::Configuration as RustConfiguration;
@@ -20,12 +20,15 @@ use aos_events_event_loop_c::{
 pub struct ShmEventLoop<'config> {
     event_loop: *mut aos_event_loop_t,
     state: Option<Rc<ExecutorState>>,
+    exit: ThreadSafeExitHandle,
     _config: PhantomData<&'config Configuration>,
 }
 
 impl Drop for ShmEventLoop<'_> {
     fn drop(&mut self) {
         self.state.take();
+        // SAFETY: This owns the event loop, and is about to destroy it.
+        unsafe { self.exit.close() };
         unsafe {
             aos_event_loop_destroy(self.event_loop);
         }
@@ -42,6 +45,7 @@ impl<'config> ShmEventLoop<'config> {
             Self {
                 event_loop,
                 state: Some(Rc::new(ExecutorState::new())),
+                exit: ThreadSafeExitHandle::new(aos_shm_event_loop_make_exit_handle(event_loop)),
                 _config: PhantomData,
             }
         }
@@ -180,8 +184,8 @@ impl<'config> ShmEventLoop<'config> {
     ///
     /// Awaiting on the exit handle is the only way to actually exit the event loop
     /// task, other than panicking.
-    pub fn make_exit_handle(&mut self) -> ExitHandle {
-        unsafe { ExitHandle::new(aos_shm_event_loop_make_exit_handle(self.event_loop)) }
+    pub fn make_exit_handle(&mut self) -> ThreadSafeExitHandle {
+        self.exit.clone()
     }
 
     /// Runs the spawned task to completion.
