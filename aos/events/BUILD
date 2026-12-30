@@ -700,29 +700,36 @@ rust_library(
     ],
 )
 
+aos_config(
+    name = "event_loop_runtime_test_config",
+    src = "event_loop_runtime_test.json",
+    flatbuffers = [
+        "//aos/testing/ping_pong:ping_fbs",
+        "//aos/testing/ping_pong:pong_fbs",
+    ],
+    deps = [":aos_config"],
+)
+
+# The tests for EventLoopRuntime that every backend runs.
 rust_library(
     name = "event_loop_runtime_test_lib_rs",
     testonly = True,
     srcs = ["event_loop_runtime_test_lib.rs"],
     crate_name = "aos_events_event_loop_runtime_test_lib",
+    data = [":event_loop_runtime_test_config"],
     gen_docs = False,
+    gen_tests = False,
     link_deps = [
         ":event_loop",
-    ],
-    test_data = [
-        "//aos/testing/ping_pong:multinode_pingpong_test_combined_config",
-        "//aos/testing/ping_pong:pingpong_config",
-    ],
-    test_deps = [
-        ":shm_event_loop_rs",
-        ":simulated_event_loop_rs",
-        "//aos:configuration_rs",
-        "//aos:test_init_rs",
-        "//aos/testing:path_rs",
     ],
     visibility = ["//visibility:public"],
     deps = [
         ":event_loop_runtime",
+        "//aos:configuration_rs",
+        "//aos:configuration_rust_fbs",
+        "//aos:flatbuffers_rs",
+        "//aos:test_init_rs",
+        "//aos/testing:path_rs",
         "//aos/testing/ping_pong:ping_rust_fbs",
         "//aos/testing/ping_pong:pong_rust_fbs",
         "@crate_index//:futures",
@@ -1111,6 +1118,7 @@ rust_library(
         "//aos/testing/ping_pong:multinode_pingpong_test_combined_config",
     ],
     test_deps = [
+        ":event_loop_runtime_test_lib_rs",
         "//aos:test_init_rs",
         "//aos/testing:path_rs",
         "//aos/testing/ping_pong:ping_rust_fbs",
@@ -1136,6 +1144,14 @@ rust_library(
     doctest_deps = [
         "//aos/testing/ping_pong:ping_rust_fbs",
         "//aos/testing/ping_pong:pong_rust_fbs",
+    ],
+    test_data = ["//aos/testing/ping_pong:pingpong_config"],
+    test_deps = [
+        ":event_loop_runtime_test_lib_rs",
+        "//aos:test_init_rs",
+        "//aos/testing:path_rs",
+        "//aos/testing/ping_pong:ping_rust_fbs",
+        "@crate_index//:futures",
     ],
     visibility = ["//visibility:public"],
     deps = [

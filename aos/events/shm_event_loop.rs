@@ -232,3 +232,26 @@ impl<'scope, 'env: 'scope, T: 'scope> DerefMut for Scoped<'scope, 'env, T> {
         &mut self.data
     }
 }
+
+/// Runs the tests that every backend has to pass.
+#[cfg(test)]
+mod event_loop_runtime_tests {
+    use super::*;
+    use aos_events_event_loop_runtime_test_lib::{
+        event_loop_runtime_tests, run_on_threads, Backend, Config, Setup,
+    };
+
+    struct Shm;
+
+    impl Backend for Shm {
+        fn run(config: &Config, setups: Vec<Setup>) {
+            run_on_threads(config, setups, |config, setup| {
+                let mut event_loop = ShmEventLoop::new(config);
+                let exit = event_loop.make_exit_handle();
+                event_loop.run_with(|runtime| setup(*runtime, exit));
+            });
+        }
+    }
+
+    event_loop_runtime_tests!(Shm);
+}
