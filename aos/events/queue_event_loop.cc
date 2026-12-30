@@ -459,6 +459,8 @@ class ShmExitHandle : public ExitHandle {
   DISALLOW_COPY_AND_ASSIGN(ShmExitHandle);
 
   void Exit(Status status) override { event_loop_->ExitWithStatus(status); }
+  // ExitWithStatus() locks a mutex, so it isn't async-signal-safe.
+  void Exit() override { event_loop_->Exit(); }
 
  private:
   QueueEventLoop *const event_loop_;

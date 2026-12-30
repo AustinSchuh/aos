@@ -1263,7 +1263,9 @@ class ExitHandle {
   // Overload for a successful exit---equivalent to if we specified a default
   // parameter for Exit(), except that an explicit overload is something the C
   // API in event_loop_c.h can call directly.
-  void Exit() { Exit({}); }
+  //
+  // This is async-signal-safe for a ShmEventLoop.
+  virtual void Exit() { Exit(Status{}); }
 };
 
 }  // namespace aos

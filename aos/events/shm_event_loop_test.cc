@@ -762,6 +762,26 @@ TEST_P(ShmEventLoopTest, SuccessfulExitTest) {
   EXPECT_TRUE(factory()->Run().has_value());
 }
 
+#ifndef _WIN32
+// Tests that a signal handler can use an ExitHandle.
+TEST_P(ShmEventLoopTest, ExitHandleFromSignalHandler) {
+  auto loop1 = factory()->MakePrimary("primary");
+  const std::unique_ptr<ExitHandle> exit_handle = factory()->MakeExitHandle();
+  static ExitHandle *signal_exit_handle;
+  signal_exit_handle = exit_handle.get();
+
+  struct sigaction action{};
+  action.sa_handler = [](int) { signal_exit_handle->Exit(); };
+  struct sigaction previous{};
+  ASSERT_EQ(sigaction(SIGUSR1, &action, &previous), 0);
+
+  loop1->OnRun([]() { ASSERT_EQ(raise(SIGUSR1), 0); });
+
+  EXPECT_TRUE(factory()->Run().has_value());
+  ASSERT_EQ(sigaction(SIGUSR1, &previous, nullptr), 0);
+}
+#endif  // _WIN32
+
 // Test GetWatcherSharedMemory in a few basic scenarios.
 TEST_P(ShmEventLoopDeathTest, GetWatcherSharedMemory) {
   auto generic_loop1 = factory()->MakePrimary("primary");

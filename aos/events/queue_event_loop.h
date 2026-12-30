@@ -99,7 +99,7 @@ class QueueEventLoop : public EventLoop {
   void ExitWithStatus(Status status = {});
 
   // Constructs an exit handle for the EventLoop. The provided ExitHandle uses
-  // ExitWithStatus().
+  // Exit(), or ExitWithStatus() if it is given a status.
   std::unique_ptr<ExitHandle> MakeExitHandle();
 
   aos::monotonic_clock::time_point monotonic_now() const override {

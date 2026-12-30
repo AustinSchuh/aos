@@ -282,6 +282,7 @@ class SimulatedFactoryExitHandle : public ExitHandle {
     --factory_->exit_handle_count_;
   }
 
+  using ExitHandle::Exit;
   void Exit(Status status) override { factory_->Exit(status); }
 
  private:
