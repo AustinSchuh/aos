@@ -22,8 +22,8 @@ use std::{
 use aos_configuration::read_config_from;
 use aos_configuration_fbs::aos::Configuration;
 use aos_events_event_loop_runtime::{
-    CppEventLoop as EventLoop, EventLoopHolder, EventLoopRuntime, EventLoopRuntimeHolder,
-    ExitHandle, Fetcher, SendError, Sender, Timer, Watcher,
+    CallbackDeliveryStrategy, CppEventLoop as EventLoop, EventLoopHolder, EventLoopRuntime,
+    EventLoopRuntimeHolder, ExitHandle, Fetcher, SendError, Sender, Timer, Watcher,
 };
 use aos_flatbuffers::NonSizePrefixedFlatbuffer;
 use futures::{
@@ -426,6 +426,9 @@ macro_rules! event_loop_runtime_tests {
                 panic_on_run,
                 drops_objects_while_running,
                 sends_finished_message,
+                latest_only_skips_to_the_newest,
+                latest_only_survives_falling_behind,
+                latest_only_ignores_old_messages,
             ]
         );
 
@@ -599,6 +602,79 @@ pub fn sends_finished_message<B: Backend>() {
             let mut watcher: Watcher<Ping> = runtime.make_watcher("/test").unwrap();
             Box::pin(async move {
                 assert_eq!(watcher.next().await.message().unwrap().value(), 1868);
+            })
+        }),
+    ]);
+}
+
+fn latest_only(runtime: EventLoopRuntime, channel: &str) -> Watcher<Ping<'static>> {
+    let mut watcher: Watcher<Ping> = runtime.make_watcher(channel).unwrap();
+    watcher.configure_delivery_strategy(CallbackDeliveryStrategy::LatestOnly);
+    watcher
+}
+
+/// LatestOnly returns the newest message, and skips the ones before it.
+pub fn latest_only_skips_to_the_newest<B: Backend>() {
+    run::<B>(vec![
+        app(|runtime| {
+            let mut sender = runtime.make_sender("/test").unwrap();
+            Box::pin(async move {
+                for value in 1..=5 {
+                    send(&mut sender, value).unwrap();
+                }
+            })
+        }),
+        app(|runtime| {
+            let mut watcher = latest_only(runtime, "/test");
+            let mut timer = runtime.add_timer();
+            Box::pin(async move {
+                sleep(runtime, &mut timer, Duration::from_millis(50)).await;
+                assert_eq!(watcher.next().await.message().unwrap().value(), 5);
+                assert!(watcher.next().now_or_never().is_none());
+            })
+        }),
+    ]);
+}
+
+/// LatestOnly doesn't crash if the next message has been overwritten.  /short only stores one
+/// message, and only allows one every 100 ms.
+pub fn latest_only_survives_falling_behind<B: Backend>() {
+    run::<B>(vec![
+        app(|runtime| {
+            let mut sender = runtime.make_sender("/short").unwrap();
+            let mut timer = runtime.add_timer();
+            Box::pin(async move {
+                for value in 1..=5 {
+                    send(&mut sender, value).unwrap();
+                    sleep(runtime, &mut timer, Duration::from_millis(150)).await;
+                }
+            })
+        }),
+        app(|runtime| {
+            let mut watcher = latest_only(runtime, "/short");
+            let mut timer = runtime.add_timer();
+            Box::pin(async move {
+                sleep(runtime, &mut timer, Duration::from_millis(1000)).await;
+                assert_eq!(watcher.next().await.message().unwrap().value(), 5);
+            })
+        }),
+    ]);
+}
+
+/// LatestOnly doesn't return a message from before the watcher was made.
+pub fn latest_only_ignores_old_messages<B: Backend>() {
+    run::<B>(vec![
+        app(|runtime| {
+            let mut sender = runtime.make_sender("/test").unwrap();
+            send(&mut sender, 1).unwrap();
+            Box::pin(pending())
+        }),
+        app(|runtime| {
+            let mut watcher = latest_only(runtime, "/test");
+            let mut timer = runtime.add_timer();
+            Box::pin(async move {
+                sleep(runtime, &mut timer, Duration::from_millis(20)).await;
+                assert!(watcher.next().now_or_never().is_none());
             })
         }),
     ]);

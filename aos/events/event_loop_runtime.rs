@@ -780,6 +780,7 @@ impl<'event_loop> EventLoopRuntime<'event_loop> {
                     last_context: aos_fetcher_context(fetcher),
                     state: self.state,
                 },
+                strategy: CallbackDeliveryStrategy::Crash,
             }
         }
     }
@@ -1113,9 +1114,43 @@ impl Future for TimerTick<'_> {
 /// function with the if statement.
 pub struct RawWatcher {
     fetcher: RawFetcher,
+    strategy: CallbackDeliveryStrategy,
+}
+
+/// Which messages a watcher returns, and what it does if it falls behind.  This is
+/// `aos::CallbackDeliveryStrategy`.
+// TODO(austin): Add UseOldest, and set the strategy in C++, once aos::CallbackDeliveryStrategy lands
+// (https://realtimeroboticsgroup.org/gerrit/c/RealtimeRoboticsGroup/aos/+/1846).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallbackDeliveryStrategy {
+    /// Return every message in order.  Crash if the next one has already been overwritten.  This is
+    /// the default.
+    Crash,
+    /// Return only the newest message, and skip any older ones that haven't been returned.
+    LatestOnly,
 }
 
 impl RawWatcher {
+    /// Sets which messages [`RawWatcher::next()`] returns, and what it does if it falls behind.
+    ///
+    /// Call this before the event loop runs.
+    pub fn configure_delivery_strategy(&mut self, strategy: CallbackDeliveryStrategy) {
+        self.strategy = strategy;
+        if strategy == CallbackDeliveryStrategy::LatestOnly {
+            // The first fetch() can return a message from before the watcher was made.  Do that
+            // now, so that next() only returns newer ones.
+            self.fetcher.fetch();
+        }
+    }
+
+    /// Fetches the message to return next, if there is one.
+    fn fetch(&mut self) -> bool {
+        match self.strategy {
+            CallbackDeliveryStrategy::Crash => self.fetcher.fetch_next(),
+            CallbackDeliveryStrategy::LatestOnly => self.fetcher.fetch(),
+        }
+    }
+
     /// Returns a Future to await the next value. This can be canceled (ie dropped) at will,
     /// without skipping any messages.
     ///
@@ -1185,7 +1220,7 @@ impl<'a> Future for RawWatcherNext<'a> {
             .0
             .take()
             .expect("May not call poll after it returns Ready");
-        if inner.fetcher.fetch_next() {
+        if inner.fetch() {
             Poll::Ready(inner.fetcher.context())
         } else {
             // SAFETY: See RawFetcher::state.
@@ -1219,6 +1254,13 @@ where
     for<'a> T: FollowWith<'a>,
     for<'a> <T as FollowWith<'a>>::Inner: Follow<'a>,
 {
+    /// Sets which messages [`Watcher::next()`] returns, and what it does if it falls behind.
+    ///
+    /// Call this before the event loop runs.
+    pub fn configure_delivery_strategy(&mut self, strategy: CallbackDeliveryStrategy) {
+        self.0.configure_delivery_strategy(strategy);
+    }
+
     /// Returns a Future to await the next value. This can be canceled (ie dropped) at will,
     /// without skipping any messages.
     ///
