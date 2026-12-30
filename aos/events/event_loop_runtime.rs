@@ -106,6 +106,8 @@ pub type InvariantLifetime<'a> = PhantomData<fn(&'a ()) -> &'a ()>;
 pub struct ExecutorState {
     pub task: RefCell<Option<Pin<Box<dyn Future<Output = Never>>>>>,
     pub is_running: Cell<bool>,
+    /// Set if another executor polls the task.  See [`ExecutorState::with_executor()`].
+    executor: Option<Executor>,
     /// Null until there is an [`EventLoopRuntime`].
     event_loop: Cell<*mut aos_event_loop_t>,
     /// Fetchers and senders that were dropped while the event loop was running.  AOS can't destroy
@@ -152,6 +154,14 @@ impl Drop for ExecutorState {
     }
 }
 
+/// How to tell another executor about AOS events.
+struct Executor {
+    /// The tasks that are waiting for something from AOS.
+    waiting: RefCell<Vec<std::task::Waker>>,
+    /// Called after an event wakes tasks.
+    woke: Box<dyn Fn()>,
+}
+
 impl Default for ExecutorState {
     fn default() -> Self {
         Self::new()
@@ -159,13 +169,26 @@ impl Default for ExecutorState {
 }
 
 impl ExecutorState {
+    /// Makes the state for a task that AOS events poll directly.
     pub fn new() -> Self {
         Self {
             task: RefCell::new(None),
             is_running: Cell::new(false),
+            executor: None,
             event_loop: Cell::new(std::ptr::null_mut()),
             dropped: RefCell::new(Vec::new()),
         }
+    }
+
+    /// Makes the state for a task that another executor polls, with [`ExecutorState::poll_with()`].
+    /// AOS events only wake it.  `woke` is called after each event that wakes something.
+    pub fn with_executor(woke: impl Fn() + 'static) -> Self {
+        let mut state = Self::new();
+        state.executor = Some(Executor {
+            waiting: RefCell::new(Vec::new()),
+            woke: Box::new(woke),
+        });
+        state
     }
 
     /// Destroys a fetcher or sender now if it can, or once the event loop stops.
@@ -178,6 +201,42 @@ impl ExecutorState {
                 dropped.destroy();
             }
         }
+    }
+
+    /// Handles an AOS event, which is a message, a timer, or the event loop starting.
+    fn on_event(&self) {
+        let Some(executor) = &self.executor else {
+            self.poll();
+            return;
+        };
+        let waiting = std::mem::take(&mut *executor.waiting.borrow_mut());
+        if !waiting.is_empty() {
+            for waker in waiting {
+                waker.wake();
+            }
+            (executor.woke)();
+        }
+    }
+
+    /// Remembers to wake the task in `cx` at the next AOS event.  AOS futures call this before they
+    /// return [`Poll::Pending`].
+    fn wait(&self, cx: &std::task::Context) {
+        if let Some(executor) = &self.executor {
+            let mut waiting = executor.waiting.borrow_mut();
+            if !waiting.iter().any(|waker| waker.will_wake(cx.waker())) {
+                waiting.push(cx.waker().clone());
+            }
+        }
+    }
+
+    /// Polls the task.  For an executor to call.  This aborts if the task panics, the same as when
+    /// AOS events poll it.
+    pub fn poll_with(&self, cx: &mut std::task::Context) {
+        abort_on_panic(|| {
+            if let Some(ref mut task) = *self.task.borrow_mut() {
+                let _ = task.as_mut().poll(cx);
+            }
+        });
     }
 
     pub fn poll(&self) {
@@ -196,9 +255,19 @@ impl ExecutorState {
 /// [`EventLoopRuntime::spawn`], where there is Rust (and potentially C++) up the stack which is
 /// not prepared for an unwind.
 fn poll_and_catch_panic(state: &ExecutorState) {
-    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        state.poll();
-    }));
+    abort_on_panic(|| {
+        if state.executor.is_some() {
+            // The executor polls it again once it starts, with a real waker.
+            state.poll_with(&mut std::task::Context::from_waker(std::task::Waker::noop()));
+        } else {
+            state.poll();
+        }
+    });
+}
+
+/// Runs `fun`, and aborts if it panics.
+fn abort_on_panic(fun: impl FnOnce()) {
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(fun));
     if res.is_err() {
         eprintln!("Rust panic, aborting");
         std::process::abort();
@@ -304,8 +373,15 @@ impl<T: EventLoopHolder> EventLoopRuntimeHolder<T> {
     where
         F: for<'event_loop> FnOnce(EventLoopRuntime<'event_loop>),
     {
+        Self::with_state(event_loop, Rc::new(ExecutorState::new()), fun)
+    }
+
+    /// The same as [`EventLoopRuntimeHolder::new()`], for a backend that makes its own `state`.
+    pub fn with_state<F>(event_loop: T, state: Rc<ExecutorState>, fun: F) -> Self
+    where
+        F: for<'event_loop> FnOnce(EventLoopRuntime<'event_loop>),
+    {
         let event_loop_ptr = event_loop.as_raw() as *mut aos_event_loop_t;
-        let state = Rc::new(ExecutorState::new());
         // SAFETY: The event loop pointer produced by as_raw must be valid, and both it and `state`
         // get dropped after the runtime (see
         // https://doc.rust-lang.org/reference/destructors.html).
@@ -641,7 +717,7 @@ impl<'event_loop> EventLoopRuntime<'event_loop> {
         unsafe extern "C" fn on_run_trigger(user_data: *mut c_void) {
             let state = unsafe { &*(user_data as *const ExecutorState) };
             state.is_running.set(true);
-            state.poll();
+            state.on_event();
         }
         unsafe {
             aos_event_loop_on_run(self.event_loop, Some(on_run_trigger), self.user_data());
@@ -686,7 +762,7 @@ impl<'event_loop> EventLoopRuntime<'event_loop> {
 
             unsafe extern "C" fn watcher_trigger(user_data: *mut c_void) {
                 let state = unsafe { &*(user_data as *const ExecutorState) };
-                state.poll();
+                state.on_event();
             }
 
             aos_event_loop_make_no_arg_watcher(
@@ -817,7 +893,7 @@ impl<'event_loop> EventLoopRuntime<'event_loop> {
             let state = unsafe { &*(user_data as *const TimerState) };
             state.expired.set(true);
             let exec = unsafe { &*state.executor_state };
-            exec.poll();
+            exec.on_event();
         }
         let timer_state = Box::into_raw(Box::new(TimerState {
             executor_state: self.state,
@@ -999,8 +1075,13 @@ impl Timer {
 impl Future for TimerTick<'_> {
     type Output = ();
 
-    fn poll(mut self: Pin<&mut Self>, _: &mut std::task::Context) -> Poll<()> {
-        self.0.poll()
+    fn poll(mut self: Pin<&mut Self>, cx: &mut std::task::Context) -> Poll<()> {
+        let result = self.0.poll();
+        if result.is_pending() {
+            // SAFETY: The timer's state and the executor's both outlive the timer.
+            unsafe { &*(*self.0.state).executor_state }.wait(cx);
+        }
+        result
     }
 }
 
@@ -1099,7 +1180,7 @@ pub struct RawWatcherNext<'a>(Option<&'a mut RawWatcher>);
 
 impl<'a> Future for RawWatcherNext<'a> {
     type Output = Context<'a>;
-    fn poll(mut self: Pin<&mut Self>, _: &mut std::task::Context) -> Poll<Context<'a>> {
+    fn poll(mut self: Pin<&mut Self>, cx: &mut std::task::Context) -> Poll<Context<'a>> {
         let inner = self
             .0
             .take()
@@ -1107,6 +1188,8 @@ impl<'a> Future for RawWatcherNext<'a> {
         if inner.fetcher.fetch_next() {
             Poll::Ready(inner.fetcher.context())
         } else {
+            // SAFETY: See RawFetcher::state.
+            unsafe { &*inner.fetcher.state }.wait(cx);
             self.0.replace(inner);
             Poll::Pending
         }
@@ -1632,11 +1715,12 @@ pub struct OnRun<'event_loop> {
 impl Future for &'_ OnRun<'_> {
     type Output = ();
 
-    fn poll(self: Pin<&mut Self>, _: &mut std::task::Context) -> Poll<()> {
+    fn poll(self: Pin<&mut Self>, cx: &mut std::task::Context) -> Poll<()> {
         let state = self.state;
         if state.is_running.get() {
             Poll::Ready(())
         } else {
+            state.wait(cx);
             Poll::Pending
         }
     }
