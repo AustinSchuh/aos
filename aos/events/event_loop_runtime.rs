@@ -52,12 +52,12 @@ use std::{
     ops::{Add, Deref, DerefMut},
     os::raw::{c_char, c_void},
     pin::Pin,
-    rc::Rc,
+    rc::{Rc, Weak},
     sync::{
         atomic::{AtomicUsize, Ordering},
         Arc,
     },
-    task::Poll,
+    task::{Poll, Waker},
     time::Duration,
 };
 
@@ -107,6 +107,9 @@ unsafe impl cxx::ExternType for CppEventLoop {
 /// this to tell the Rust compiler that it can't substitute a shorter _or_ longer lifetime.
 pub type InvariantLifetime<'a> = PhantomData<fn(&'a ()) -> &'a ()>;
 
+/// An application's task.
+pub type TaskFuture = Pin<Box<dyn Future<Output = Never>>>;
+
 /// Something that AOS calls a callback for, which is a timer or a watcher's channel.
 ///
 /// The callback shares this with the [`Timer`] or [`RawWatcher`].
@@ -119,6 +122,8 @@ struct EventSource {
     waiting: Cell<bool>,
     /// Whether the future didn't get polled the last time that it was its turn.
     skipped: Cell<bool>,
+    /// Wakes whatever polls the future.
+    waker: RefCell<Option<Waker>>,
 }
 
 impl EventSource {
@@ -128,6 +133,7 @@ impl EventSource {
             ready: Cell::new(None),
             waiting: Cell::new(false),
             skipped: Cell::new(false),
+            waker: RefCell::new(None),
         });
         executor_state.sources.borrow_mut().push(source.clone());
         source
@@ -149,6 +155,7 @@ impl EventSource {
     /// The future was dropped, or is done.
     fn stop_waiting(&self) {
         self.waiting.set(false);
+        self.waker.take();
     }
 }
 
@@ -164,8 +171,10 @@ struct WatcherState {
 
 /// The state of an application's task.  Backends make this, and applications don't use it.
 pub struct ExecutorState {
-    pub task: RefCell<Option<Pin<Box<dyn Future<Output = Never>>>>>,
+    pub task: RefCell<Option<TaskFuture>>,
     pub is_running: Cell<bool>,
+    /// What is waiting for the event loop to start.
+    waiting: RefCell<Vec<Waker>>,
     sources: RefCell<Vec<Rc<EventSource>>>,
     /// AOS can call a watcher's callback after the [`RawWatcher`] is dropped, so keep these.
     watchers: RefCell<Vec<Rc<WatcherState>>>,
@@ -173,6 +182,14 @@ pub struct ExecutorState {
     events: Cell<u64>,
     /// The only source whose future can finish now.  Null if there isn't one.
     turn: Cell<*const EventSource>,
+    /// Whether another executor also polls the task, through an [`ApplicationTask`].
+    handed_over: Cell<bool>,
+    /// Whether [`ExecutorState::hand_over`] has wrapped the task.
+    wrapped: Cell<bool>,
+    /// What wakes the [`ApplicationTask`], once the other executor has polled it.
+    task_waker: RefCell<Option<Waker>>,
+    /// Whether something is polling the task right now.
+    polling: Cell<bool>,
     /// Null until there is an [`EventLoopRuntime`].
     event_loop: Cell<*mut aos_event_loop_t>,
     /// Fetchers and senders that were dropped while the event loop was running.  AOS can't destroy
@@ -210,6 +227,10 @@ impl ExecutorState {
             // SAFETY: The event loop is still live, and has stopped.
             unsafe { dropped.destroy() };
         }
+        // Let the ApplicationTask finish.
+        if let Some(waker) = self.task_waker.take() {
+            waker.wake();
+        }
     }
 }
 
@@ -230,10 +251,15 @@ impl ExecutorState {
         Self {
             task: RefCell::new(None),
             is_running: Cell::new(false),
+            waiting: RefCell::new(Vec::new()),
             sources: RefCell::new(Vec::new()),
             watchers: RefCell::new(Vec::new()),
             events: Cell::new(0),
             turn: Cell::new(std::ptr::null()),
+            handed_over: Cell::new(false),
+            wrapped: Cell::new(false),
+            task_waker: RefCell::new(None),
+            polling: Cell::new(false),
             event_loop: Cell::new(std::ptr::null_mut()),
             dropped: RefCell::new(Vec::new()),
         }
@@ -260,21 +286,47 @@ impl ExecutorState {
     /// Handles an AOS event, which is a message, a timer, or the event loop starting.
     ///
     /// This always polls the task before it returns, so the application handles the event inside of
-    /// the AOS callback.
+    /// the AOS callback, unless it is busy with something else.
+    fn on_event(&self) {
+        match self.task_waker.borrow().clone() {
+            Some(waker) => self.poll_events(&mut std::task::Context::from_waker(&waker)),
+            None => self.poll_events(&mut std::task::Context::from_waker(Waker::noop())),
+        }
+    }
+
+    /// Polls the task, until it isn't waiting for any more events that AOS has called the callbacks
+    /// for.
     ///
     /// Only one timer or watcher can finish waiting in each poll.  If the task was busy with
     /// something else during earlier callbacks, there can be more events that it is waiting for.
     /// They get their turns in the order that AOS called the callbacks.  So, `select!` never has two
     /// of them to choose from.
-    fn on_event(&self) {
+    fn poll_events(&self, cx: &mut std::task::Context) {
+        let task_waker = cx.waker().clone();
+        let wake = |waker: &Waker| {
+            // Things like FuturesUnordered only poll the futures that were woken.  The task itself
+            // is about to be polled, so it doesn't have to be.
+            if !task_waker.will_wake(waker) {
+                waker.wake_by_ref();
+            }
+        };
+        if self.is_running.get() {
+            self.waiting
+                .borrow_mut()
+                .drain(..)
+                .for_each(|waker| wake(&waker));
+        }
         let mut next = self.next_source();
         loop {
             if let Some(source) = &next {
                 // Polling the future clears this.
                 source.skipped.set(true);
                 self.turn.set(Rc::as_ptr(source));
+                if let Some(waker) = &*source.waker.borrow() {
+                    wake(waker);
+                }
             }
-            self.poll();
+            self.poll_with(cx);
             self.turn.set(std::ptr::null());
             next = self.next_source();
             if next.is_none() {
@@ -301,7 +353,13 @@ impl ExecutorState {
 
     /// Polls the future for `source`, which has set [`EventSource::ready`].  Returns whether the
     /// future is done.
-    fn poll_source(&self, source: &EventSource) -> bool {
+    ///
+    /// # Panics
+    ///
+    /// Panics if this isn't polled as part of the application's task.  AOS callbacks can't poll
+    /// anything else.
+    fn poll_source(&self, source: &EventSource, cx: &std::task::Context) -> bool {
+        self.check_polling();
         source.skipped.set(false);
         if source.ready.get().is_some() && std::ptr::eq(self.turn.get(), source) {
             self.turn.set(std::ptr::null());
@@ -310,14 +368,84 @@ impl ExecutorState {
             return true;
         }
         source.waiting.set(true);
+        let mut waker = source.waker.borrow_mut();
+        if !waker
+            .as_ref()
+            .is_some_and(|waker| waker.will_wake(cx.waker()))
+        {
+            *waker = Some(cx.waker().clone());
+        }
         false
     }
 
+    fn check_polling(&self) {
+        assert!(
+            self.polling.get(),
+            "Only the application's own tasks can wait for AOS"
+        );
+    }
+
+    /// Lets another executor, like tokio, also poll the task until the result is dropped.  This is
+    /// for backends, before the event loop runs.
+    ///
+    /// AOS events still poll the task inside of their callbacks.  The other executor polls it when
+    /// something else wakes it, like a socket.  That is outside of any AOS callback, like a C++
+    /// `Aio::OnReadable()` callback.  The task can get messages there too, if AOS called their
+    /// callbacks while it was busy.
+    ///
+    /// The first time, this replaces the task with `wrap(task)`.  The wrapper can hold what the
+    /// executor needs for as long as the task exists, and add more for AOS callbacks to poll.
+    ///
+    /// Returns `None` if another executor already has the task.
+    pub fn hand_over(
+        self: &Rc<Self>,
+        wrap: impl FnOnce(TaskFuture) -> TaskFuture,
+    ) -> Option<ApplicationTask> {
+        if self.handed_over.replace(true) {
+            return None;
+        }
+        if !self.wrapped.replace(true) {
+            let task = self.task.take();
+            self.task.replace(task.map(wrap));
+        }
+        Some(ApplicationTask(Rc::downgrade(self)))
+    }
+
+    /// Polls the task once, before there are any events.
     fn poll(&self) {
+        self.poll_with(&mut std::task::Context::from_waker(Waker::noop()));
+    }
+
+    fn poll_with(&self, cx: &mut std::task::Context) {
         if let Some(ref mut task) = *self.task.borrow_mut() {
-            let _ = task
-                .as_mut()
-                .poll(&mut std::task::Context::from_waker(&panic_waker()));
+            self.polling.set(true);
+            let _ = task.as_mut().poll(cx);
+            self.polling.set(false);
+        }
+    }
+}
+
+/// An application's task, for another executor to poll.  It finishes once the application is
+/// destroyed.
+pub struct ApplicationTask(Weak<ExecutorState>);
+
+impl Future for ApplicationTask {
+    type Output = ();
+    fn poll(self: Pin<&mut Self>, cx: &mut std::task::Context) -> Poll<()> {
+        let Some(state) = self.0.upgrade() else {
+            return Poll::Ready(());
+        };
+        state.task_waker.replace(Some(cx.waker().clone()));
+        abort_on_panic(|| state.poll_events(cx));
+        Poll::Pending
+    }
+}
+
+impl Drop for ApplicationTask {
+    fn drop(&mut self) {
+        if let Some(state) = self.0.upgrade() {
+            state.handed_over.set(false);
+            state.task_waker.take();
         }
     }
 }
@@ -329,9 +457,12 @@ impl ExecutorState {
 /// [`EventLoopRuntime::spawn`], where there is Rust (and potentially C++) up the stack which is
 /// not prepared for an unwind.
 fn poll_and_catch_panic(state: &ExecutorState) {
-    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        state.poll();
-    }));
+    abort_on_panic(|| state.poll());
+}
+
+/// Runs `fun`, and aborts if it panics.
+fn abort_on_panic(fun: impl FnOnce()) {
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(fun));
     if res.is_err() {
         eprintln!("Rust panic, aborting");
         std::process::abort();
@@ -753,6 +884,14 @@ impl<'event_loop> EventLoopRuntime<'event_loop> {
     /// }});
     /// # }
     /// ```
+    ///
+    /// Each AOS event polls `task` inside of its callback.  Some backends also let `task` wait for
+    /// other things, like a socket.  When one of those is ready, `task` continues outside of any
+    /// AOS callback, like a C++ `Aio::OnReadable()` callback.  It can still fetch, send and set
+    /// timers there.
+    ///
+    /// Watchers and timers finish waiting once AOS has called the callback for the event.  If `task`
+    /// was busy during the callback, it gets the event the next time that it waits for it.
     pub fn spawn(&self, task: impl Future<Output = Never> + 'event_loop) {
         let pin_task: Pin<Box<dyn Future<Output = Never> + 'event_loop>> = Box::pin(task);
         let static_task: Pin<Box<dyn Future<Output = Never> + 'static>> =
@@ -1126,10 +1265,10 @@ impl Timer {
 impl Future for TimerTick<'_> {
     type Output = ();
 
-    fn poll(self: Pin<&mut Self>, _: &mut std::task::Context) -> Poll<()> {
+    fn poll(self: Pin<&mut Self>, cx: &mut std::task::Context) -> Poll<()> {
         let source = &self.0.source;
         // SAFETY: The executor's state outlives the timer.
-        if unsafe { &*source.executor_state }.poll_source(source) {
+        if unsafe { &*source.executor_state }.poll_source(source, cx) {
             Poll::Ready(())
         } else {
             Poll::Pending
@@ -1266,7 +1405,7 @@ pub struct RawWatcherNext<'a>(Option<&'a mut RawWatcher>);
 
 impl<'a> Future for RawWatcherNext<'a> {
     type Output = Context<'a>;
-    fn poll(mut self: Pin<&mut Self>, _: &mut std::task::Context) -> Poll<Context<'a>> {
+    fn poll(mut self: Pin<&mut Self>, cx: &mut std::task::Context) -> Poll<Context<'a>> {
         let inner = self
             .0
             .take()
@@ -1275,7 +1414,7 @@ impl<'a> Future for RawWatcherNext<'a> {
         let source = &inner.state.source;
         source.ready.set(ready);
         // SAFETY: See RawFetcher::state.
-        if unsafe { &*inner.fetcher.state }.poll_source(source) {
+        if unsafe { &*inner.fetcher.state }.poll_source(source, cx) {
             inner.fetched = false;
             Poll::Ready(inner.fetcher.context())
         } else {
@@ -1812,13 +1951,17 @@ pub struct OnRun<'event_loop> {
 impl Future for &'_ OnRun<'_> {
     type Output = ();
 
-    fn poll(self: Pin<&mut Self>, _: &mut std::task::Context) -> Poll<()> {
+    fn poll(self: Pin<&mut Self>, cx: &mut std::task::Context) -> Poll<()> {
         let state = self.state;
+        state.check_polling();
         if state.is_running.get() {
-            Poll::Ready(())
-        } else {
-            Poll::Pending
+            return Poll::Ready(());
         }
+        // poll() uses a waker that does nothing.  Realtime applications can't allocate memory for it.
+        if !cx.waker().will_wake(Waker::noop()) {
+            state.waiting.borrow_mut().push(cx.waker().clone());
+        }
+        Poll::Pending
     }
 }
 
@@ -1902,33 +2045,6 @@ impl fmt::Debug for RealtimeInstant {
         self.duration_since_epoch().fmt(f)
     }
 }
-
-mod panic_waker {
-    use std::task::{RawWaker, RawWakerVTable, Waker};
-
-    unsafe fn clone_panic_waker(_data: *const ()) -> RawWaker {
-        raw_panic_waker()
-    }
-
-    unsafe fn noop(_data: *const ()) {}
-
-    unsafe fn wake_panic(_data: *const ()) {
-        panic!("Nothing should wake EventLoopRuntime's waker");
-    }
-
-    const PANIC_WAKER_VTABLE: RawWakerVTable =
-        RawWakerVTable::new(clone_panic_waker, wake_panic, wake_panic, noop);
-
-    fn raw_panic_waker() -> RawWaker {
-        RawWaker::new(std::ptr::null(), &PANIC_WAKER_VTABLE)
-    }
-
-    pub fn panic_waker() -> Waker {
-        unsafe { Waker::from_raw(raw_panic_waker()) }
-    }
-}
-
-use panic_waker::panic_waker;
 
 /// Stops an event loop, or a whole simulation, from the thread that it is on.
 ///
