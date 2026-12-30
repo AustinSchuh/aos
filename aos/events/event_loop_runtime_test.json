@@ -1,0 +1,17 @@
+{
+  "channels": [
+    {
+      "name": "/test",
+      "type": "aos.examples.Ping",
+      "frequency": 4500
+    },
+    {
+      "name": "/test",
+      "type": "aos.examples.Pong",
+      "frequency": 4500
+    }
+  ],
+  "imports": [
+    "aos.json"
+  ]
+}

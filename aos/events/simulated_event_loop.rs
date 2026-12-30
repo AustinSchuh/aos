@@ -242,3 +242,30 @@ mod tests {
         }
     }
 }
+
+/// Runs the tests that every backend has to pass.
+#[cfg(test)]
+mod event_loop_runtime_tests {
+    use super::*;
+    use aos_events_event_loop_runtime_test_lib::{
+        event_loop_runtime_tests, Backend, Config, Setup,
+    };
+
+    struct Simulated;
+
+    impl Backend for Simulated {
+        fn run(config: &Config, setups: Vec<Setup>) {
+            let mut factory = SimulatedEventLoopFactory::new(config);
+            let mut runtimes = Vec::new();
+            for (i, setup) in setups.into_iter().enumerate() {
+                let exit = factory.make_exit_handle();
+                runtimes.push(
+                    factory.make_runtime(&format!("app{i}"), "", |runtime| setup(runtime, exit)),
+                );
+            }
+            factory.run();
+        }
+    }
+
+    event_loop_runtime_tests!(Simulated);
+}

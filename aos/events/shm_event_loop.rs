@@ -236,3 +236,57 @@ impl<'scope, 'env: 'scope, T: 'scope> DerefMut for Scoped<'scope, 'env, T> {
         &mut self.data
     }
 }
+
+/// Runs the tests that every backend has to pass.
+#[cfg(test)]
+mod event_loop_runtime_tests {
+    use super::*;
+    use aos_configuration::read_config_from;
+    use aos_events_event_loop_runtime_test_lib::{
+        empty_shared_memory, event_loop_runtime_tests, run_on_threads, Backend, Config, Setup,
+    };
+    use aos_testing_path::artifact_path;
+    use std::{
+        path::Path,
+        sync::atomic::{AtomicBool, Ordering},
+    };
+
+    struct Shm;
+
+    impl Backend for Shm {
+        fn run(config: &Config, setups: Vec<Setup>) {
+            run_on_threads(config, setups, |config, setup| {
+                let mut event_loop = ShmEventLoop::new(config);
+                let exit = event_loop.make_exit_handle();
+                event_loop.run_with(|runtime| setup(*runtime, exit));
+            });
+        }
+    }
+
+    event_loop_runtime_tests!(Shm);
+
+    /// Another thread can exit at any time, even while the event loop is being destroyed.
+    #[test]
+    fn exit_while_destroying() {
+        aos_test_init::test_init();
+        let _lock = empty_shared_memory();
+        let config = read_config_from(&artifact_path(Path::new(
+            "aos/testing/ping_pong/pingpong_config.json",
+        )))
+        .unwrap();
+        for _ in 0..100 {
+            let mut event_loop = ShmEventLoop::new(&config);
+            let exit = event_loop.make_exit_handle();
+            let destroyed = AtomicBool::new(false);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    while !destroyed.load(Ordering::SeqCst) {
+                        exit.exit_sync();
+                    }
+                });
+                event_loop.run_with(|_| ());
+                destroyed.store(true, Ordering::SeqCst);
+            });
+        }
+    }
+}

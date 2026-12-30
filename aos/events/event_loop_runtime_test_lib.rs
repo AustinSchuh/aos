@@ -1,13 +1,36 @@
-//! These test helpers live in their own crate because they are the Rust half of a C++ test:
-//! event_loop_runtime_test.cc links against the `extern "C"` symbols below, so they have to be a
-//! testonly library C++ can depend on rather than `#[cfg(test)]` code inside the runtime crate.
+//! Tests for the [`EventLoopRuntime`] API which every backend runs.
+//!
+//! A backend implements [`Backend`] in its own tests, and lists the tests with
+//! [`event_loop_runtime_tests!`].
+//!
+//! These test helpers live in their own crate because event_loop_runtime_test.cc also uses them, on
+//! an event loop that C++ owns.  It links against the `extern "C"` symbols below, so they have to be
+//! a testonly library C++ can depend on rather than `#[cfg(test)]` code inside the runtime crate.
 
-use std::{borrow::Borrow, cell::RefCell};
-
-use aos_events_event_loop_runtime::{
-    CppEventLoop as EventLoop, EventLoopHolder, EventLoopRuntimeHolder, Fetcher, RawFetcher,
+use std::{
+    borrow::Borrow,
+    cell::RefCell,
+    path::Path,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Condvar, Mutex, MutexGuard,
+    },
+    time::Duration,
 };
-use ping_rust_fbs::aos::examples::{root_as_ping, Ping};
+
+use aos_configuration::read_config_from;
+use aos_configuration_fbs::aos::Configuration;
+use aos_events_event_loop_runtime::{
+    CppEventLoop as EventLoop, EventLoopHolder, EventLoopRuntime, EventLoopRuntimeHolder,
+    ExitHandle, Fetcher, RawFetcher, SendError, Sender, ThreadSafeExitHandle, Timer, Watcher,
+};
+use aos_flatbuffers::NonSizePrefixedFlatbuffer;
+use futures::{
+    future::{pending, LocalBoxFuture},
+    never::Never,
+    FutureExt,
+};
+use ping_rust_fbs::aos::examples::{root_as_ping, Ping, PingBuilder};
 use pong_rust_fbs::aos::examples::{Pong, PongBuilder};
 
 /// Represents a holder of the event loop that is managed in C++.
@@ -267,6 +290,10 @@ impl Drop for TypedTestApplication {
     }
 }
 
+async fn panic_application() -> Never {
+    panic!("Test Rust panic");
+}
+
 pub struct PanicApplication {
     _runtime: EventLoopRuntimeHolder<CppEventLoopHolder>,
 }
@@ -274,13 +301,16 @@ pub struct PanicApplication {
 impl PanicApplication {
     fn new(event_loop: CppEventLoopHolder) -> Self {
         let runtime = EventLoopRuntimeHolder::new(event_loop, |runtime| {
-            runtime.spawn(async move {
-                panic!("Test Rust panic");
-            });
+            runtime.spawn(panic_application());
         });
 
         Self { _runtime: runtime }
     }
+}
+
+async fn panic_on_run_application(runtime: EventLoopRuntime<'_>) -> Never {
+    runtime.on_run().borrow().await;
+    panic!("Test Rust panic");
 }
 
 pub struct PanicOnRunApplication {
@@ -290,11 +320,7 @@ pub struct PanicOnRunApplication {
 impl PanicOnRunApplication {
     fn new(event_loop: CppEventLoopHolder) -> Self {
         let runtime = EventLoopRuntimeHolder::new(event_loop, |runtime| {
-            let on_run = runtime.on_run();
-            runtime.spawn(async move {
-                on_run.borrow().await;
-                panic!("Test Rust panic");
-            });
+            runtime.spawn(panic_on_run_application(runtime));
         });
 
         Self { _runtime: runtime }
@@ -393,105 +419,321 @@ pub extern "C" fn started_test_count() -> u32 {
     started_test_count_internal()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::path::Path;
+pub type Config = NonSizePrefixedFlatbuffer<Configuration<'static>, Vec<u8>>;
 
-    use aos_configuration::read_config_from;
-    use aos_events_event_loop_runtime::{Sender, Watcher};
-    use aos_events_shm_event_loop::ShmEventLoop;
-    use aos_events_simulated_event_loop::SimulatedEventLoopFactory;
-    use aos_test_init::test_init;
-    use aos_testing_path::artifact_path;
-    use futures::future::pending;
-    use ping_rust_fbs::aos::examples as ping;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Barrier;
+/// Sets up an application on an event loop.  The [`ExitHandle`] stops that event loop.
+pub type Setup = Box<dyn for<'a> FnOnce(EventLoopRuntime<'a>, ExitHandle) + Send>;
 
-    /// Tests basic functionality with 2 threads operating their own event loops.
-    #[test]
-    fn smoke_test() {
-        test_init();
+/// The same as [`Setup`], for backends that use [`run_on_threads()`].
+pub type ThreadSafeSetup =
+    Box<dyn for<'a> FnOnce(EventLoopRuntime<'a>, ThreadSafeExitHandle) + Send>;
 
-        let config = read_config_from(&artifact_path(Path::new(
-            "aos/testing/ping_pong/pingpong_config.json",
-        )))
-        .unwrap();
+/// Something that runs [`EventLoopRuntime`] applications.  Each one runs the tests that
+/// [`event_loop_runtime_tests!`] lists.
+pub trait Backend {
+    /// Makes an event loop for each of `setups`, and runs all of them until the last one exits.
+    /// Then this stops the others.
+    ///
+    /// Each one is set up in order, before any of the event loops runs its task.  The last one runs
+    /// on the calling thread.
+    fn run(config: &Config, setups: Vec<Setup>);
+}
 
-        const VALUE: i32 = 3132;
-        let barrier = Barrier::new(2);
-        let count = AtomicUsize::new(0);
-
-        std::thread::scope(|s| {
-            let config = &config;
-            let barrier = &barrier;
-            let count = &count;
-            s.spawn(move || {
-                let mut event_loop = ShmEventLoop::new(config);
-                let exit_handle = event_loop.make_exit_handle();
-                event_loop.run_with(|runtime| {
-                    runtime.spawn(async move {
-                        let mut watcher: Watcher<ping::Ping> = runtime
-                            .make_watcher("/test")
-                            .expect("Can't create `Ping` watcher");
-                        let mut fetcher: Fetcher<ping::Ping> = runtime
-                            .make_fetcher("/test")
-                            .expect("Can't create `Ping` fetcher");
-                        assert!(!fetcher.fetch(), "should not have message yet");
-                        runtime.on_run().borrow().await;
-                        barrier.wait();
-                        let ping = watcher.next().await;
-                        assert_eq!(ping.message().unwrap().value(), VALUE);
-                        assert!(fetcher.fetch(), "should have message now");
-                        assert_eq!(fetcher.context().message().unwrap().value(), VALUE);
-                        count.fetch_add(1, Ordering::Relaxed);
-                        exit_handle.exit().await
-                    });
-                });
+/// Runs each of `setups` on its own thread, with its own event loop.  They send messages to each
+/// other through shared memory, like separate processes do.  Only one test at a time can do this,
+/// so this waits for the others.  This implements [`Backend::run()`] for real event loops.
+///
+/// `run_one` makes one event loop, and runs the application on it until it exits.
+pub fn run_on_threads(
+    config: &Config,
+    mut setups: Vec<Setup>,
+    run_one: impl Fn(&Config, ThreadSafeSetup) + Sync,
+) {
+    let _lock = empty_shared_memory();
+    let last = setups.pop().expect("There has to be an application");
+    let exit_handles = Arc::new(Mutex::new(Vec::new()));
+    std::thread::scope(|scope| {
+        for setup in setups {
+            let exit_handles = exit_handles.clone();
+            let setup: ThreadSafeSetup = Box::new(move |runtime, exit_handle| {
+                exit_handles.lock().unwrap().push(exit_handle.clone());
+                setup(runtime, exit_handle.into())
             });
-            s.spawn(move || {
-                let mut event_loop = ShmEventLoop::new(config);
-                let exit_handle = event_loop.make_exit_handle();
-                event_loop.run_with(|runtime| {
-                    runtime.spawn(async move {
-                        let mut sender: Sender<ping::Ping> = runtime
-                            .make_sender("/test")
-                            .expect("Can't create `Ping` sender");
-                        runtime.on_run().borrow().await;
-                        // Give the waiting thread a chance to start.
-                        barrier.wait();
-                        let mut sender = sender.make_builder();
-                        let mut ping = ping::PingBuilder::new(sender.fbb());
-                        ping.add_value(VALUE);
-                        let ping = ping.finish();
-                        sender.send(ping).expect("send should succeed");
-                        count.fetch_add(1, Ordering::Relaxed);
-                        exit_handle.exit().await
-                    });
-                });
-            });
-        });
+            scope.spawn(|| run_one(config, setup));
+        }
+        run_one(
+            config,
+            Box::new(|runtime, exit_handle| last(runtime, exit_handle.into())),
+        );
+        for exit_handle in exit_handles.lock().unwrap().iter() {
+            exit_handle.exit_sync();
+        }
+    });
+}
 
-        assert_eq!(count.into_inner(), 2, "Not all event loops ran.");
+/// Deletes the messages of earlier tests from shared memory.  The tests in a process run in
+/// parallel, but share the queues, so this also keeps the others out until the result is dropped.
+pub fn empty_shared_memory() -> MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    // It doesn't matter if another test failed while it had the lock.
+    let lock = LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    // test_init() puts the queues here.  Without it, they would be the robot's own.
+    let base = std::env::var("TEST_TMPDIR").expect("Run this with bazel, which sets TEST_TMPDIR");
+    let _ = std::fs::remove_dir_all(Path::new(&base).join("aos"));
+    lock
+}
+
+fn test_config() -> Config {
+    read_config_from(&aos_testing_path::artifact_path(Path::new(
+        "aos/events/event_loop_runtime_test_config.json",
+    )))
+    .unwrap()
+}
+
+/// An application in a test.  It makes its AOS objects, and returns its task.  The task starts once
+/// the event loop runs.
+type App = Box<dyn for<'a> FnOnce(EventLoopRuntime<'a>) -> LocalBoxFuture<'a, ()> + Send>;
+
+fn app(
+    fun: impl for<'a> FnOnce(EventLoopRuntime<'a>) -> LocalBoxFuture<'a, ()> + Send + 'static,
+) -> App {
+    Box::new(fun)
+}
+
+/// Counts the steps that the applications have finished, so that they can wait for each other.
+#[derive(Default)]
+struct Progress {
+    steps: Mutex<usize>,
+    changed: Condvar,
+}
+
+impl Progress {
+    fn finish_step(&self) {
+        *self.steps.lock().unwrap() += 1;
+        self.changed.notify_all();
     }
 
-    // Spawning twice used to overwrite the first task, dropping that future and
-    // everything it had registered without a word.  The contract is one task
-    // per runtime, so the second spawn has to be loud about it.
-    #[test]
-    #[should_panic(expected = "Only one task may be spawned per EventLoopRuntime")]
-    fn double_spawn_panics() {
-        test_init();
-        let config = read_config_from(&artifact_path(Path::new(
-            "aos/testing/ping_pong/multinode_pingpong_test_combined_config.json",
-        )))
-        .unwrap();
-        let mut event_loop_factory = SimulatedEventLoopFactory::new(&config);
-
-        let _runtime = event_loop_factory.make_runtime("runtime", "pi1", |runtime| {
-            runtime.spawn(async move { pending().await });
-            runtime.spawn(async move { pending().await });
-        });
+    /// Blocks the thread until `count` steps are finished.
+    fn wait_for(&self, count: usize) {
+        let steps = self.steps.lock().unwrap();
+        drop(self.changed.wait_while(steps, |steps| *steps < count));
     }
+}
+
+/// Runs `apps`, each on its own event loop, until the task of the last one finishes.  They are set
+/// up in order.  Then the tasks start, and the last one starts after the others.
+fn run<B: Backend>(apps: Vec<App>) {
+    aos_test_init::test_init();
+    let config = test_config();
+    let count = apps.len();
+    // Setting up each application is a step, and then so is starting each task except the last one.
+    //
+    // A simulation runs everything on one thread, but in the same order, so it never has to wait.
+    let progress = Arc::new(Progress::default());
+    let finished = Arc::new(AtomicBool::new(false));
+    let setups = apps
+        .into_iter()
+        .enumerate()
+        .map(|(i, app)| {
+            let (progress, finished) = (progress.clone(), finished.clone());
+            let setup: Setup = Box::new(move |runtime, exit_handle| {
+                progress.wait_for(i);
+                let last = i + 1 == count;
+                let task = app(runtime);
+                progress.finish_step();
+
+                runtime.spawn(async move {
+                    (&runtime.on_run()).await;
+                    // Don't send anything until everyone has made their watchers.
+                    progress.wait_for(count);
+                    if last {
+                        progress.wait_for(count + count - 1);
+                        task.await;
+                        finished.store(true, Ordering::SeqCst);
+                        exit_handle.exit().await
+                    } else {
+                        // Keep running after the task finishes.  The backend stops this one.
+                        let mut task = task.then(|()| pending::<Never>()).boxed_local();
+                        assert!(futures::poll!(&mut task).is_pending());
+                        progress.finish_step();
+                        task.await
+                    }
+                });
+            });
+            setup
+        })
+        .collect();
+    B::run(&config, setups);
+    assert!(finished.load(Ordering::SeqCst), "The task didn't finish");
+}
+
+async fn sleep(runtime: EventLoopRuntime<'_>, timer: &mut Timer, duration: Duration) {
+    timer.setup(runtime.monotonic_now() + duration, None);
+    timer.tick().await;
+}
+
+fn send(sender: &mut Sender<Ping<'static>>, value: i32) -> Result<(), SendError> {
+    let mut builder = sender.make_builder();
+    let mut ping = PingBuilder::new(builder.fbb());
+    ping.add_value(value);
+    let ping = ping.finish();
+    builder.send(ping)
+}
+
+/// Lists the tests for a [`Backend`].
+#[macro_export]
+macro_rules! event_loop_runtime_tests {
+    ($backend:ty) => {
+        $crate::event_loop_runtime_tests!(
+            $backend,
+            [
+                smoke_test,
+                exit_handle_outlives_event_loop,
+                panic_immediately,
+                panic_on_run,
+                drops_objects_while_running,
+            ]
+        );
+
+        #[test]
+        #[should_panic(expected = "Only one task may be spawned per EventLoopRuntime")]
+        fn double_spawn_panics() {
+            $crate::double_spawn_panics::<$backend>();
+        }
+    };
+    ($backend:ty, [$($name:ident,)*]) => {
+        $(
+            #[test]
+            fn $name() {
+                $crate::$name::<$backend>();
+            }
+        )*
+    };
+}
+
+/// Tests basic functionality with 2 event loops.
+pub fn smoke_test<B: Backend>() {
+    const VALUE: i32 = 3132;
+    run::<B>(vec![
+        app(|runtime| {
+            let mut sender = runtime
+                .make_sender("/test")
+                .expect("Can't create `Ping` sender");
+            Box::pin(async move { send(&mut sender, VALUE).expect("send should succeed") })
+        }),
+        app(|runtime| {
+            let mut watcher: Watcher<Ping> = runtime
+                .make_watcher("/test")
+                .expect("Can't create `Ping` watcher");
+            let mut fetcher: Fetcher<Ping> = runtime
+                .make_fetcher("/test")
+                .expect("Can't create `Ping` fetcher");
+            assert!(!fetcher.fetch(), "should not have message yet");
+            Box::pin(async move {
+                assert_eq!(watcher.next().await.message().unwrap().value(), VALUE);
+                assert!(fetcher.fetch(), "should have message now");
+                assert_eq!(fetcher.context().message().unwrap().value(), VALUE);
+            })
+        }),
+    ]);
+}
+
+/// An [`ExitHandle`] does nothing once its event loop is gone.
+pub fn exit_handle_outlives_event_loop<B: Backend>() {
+    aos_test_init::test_init();
+    thread_local!(static KEPT: RefCell<Option<ExitHandle>> = const { RefCell::new(None) });
+    B::run(
+        &test_config(),
+        vec![Box::new(|runtime, exit_handle| {
+            KEPT.set(Some(exit_handle.clone()));
+            runtime.spawn(async move {
+                runtime.on_run().borrow().await;
+                exit_handle.exit().await
+            });
+        })],
+    );
+    KEPT.take().unwrap().exit_sync();
+}
+
+/// Checks that `setup` kills the process with "Test Rust panic".  This runs the current test again
+/// in another process, and runs `setup` there.
+fn expect_death<B: Backend>(setup: Setup) {
+    const IN_CHILD: &str = "AOS_EVENT_LOOP_RUNTIME_DEATH_TEST";
+    if std::env::var_os(IN_CHILD).is_some() {
+        aos_test_init::test_init();
+        B::run(&test_config(), vec![setup]);
+        return;
+    }
+    // The test's thread has the test's name.
+    let thread = std::thread::current();
+    let name = thread.name().unwrap();
+    // The other process empties its shared memory, so don't let it use the same folder as the tests
+    // that are running here.
+    let tmpdir = Path::new(&std::env::var("TEST_TMPDIR").expect("Run this with bazel"))
+        .join(name.replace("::", "_"));
+    std::fs::create_dir_all(&tmpdir).unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([name, "--exact", "--nocapture"])
+        .env("TEST_TMPDIR", &tmpdir)
+        .env(IN_CHILD, "1")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "It didn't die: {stderr}");
+    assert!(stderr.contains("Test Rust panic"), "{stderr}");
+    // Unwinding through C++ isn't allowed, so it has to abort instead.
+    assert!(
+        stderr.contains("Rust panic, aborting") || stderr.contains("cannot unwind"),
+        "{stderr}"
+    );
+}
+
+pub fn panic_immediately<B: Backend>() {
+    expect_death::<B>(Box::new(|runtime, _exit_handle| {
+        runtime.spawn(panic_application())
+    }));
+}
+
+pub fn panic_on_run<B: Backend>() {
+    expect_death::<B>(Box::new(|runtime, _exit_handle| {
+        runtime.spawn(panic_on_run_application(runtime))
+    }));
+}
+
+/// A task can drop its fetchers, senders and watchers while the event loop runs.  A canceled future
+/// does this to everything that it owns.
+pub fn drops_objects_while_running<B: Backend>() {
+    run::<B>(vec![
+        app(|runtime| {
+            let mut sender = runtime.make_sender("/test").unwrap();
+            Box::pin(async move {
+                send(&mut sender, 1).unwrap();
+                send(&mut sender, 2).unwrap();
+            })
+        }),
+        app(|runtime| {
+            let mut watcher: Watcher<Ping> = runtime.make_watcher("/test").unwrap();
+            let fetcher: Fetcher<Ping> = runtime.make_fetcher("/test").unwrap();
+            let sender: Sender<Pong> = runtime.make_sender("/test").unwrap();
+            let mut timer = runtime.add_timer();
+            Box::pin(async move {
+                watcher.next().await;
+                drop((watcher, fetcher, sender));
+                // The dropped watcher's channel can still get messages.
+                sleep(runtime, &mut timer, Duration::from_millis(20)).await;
+            })
+        }),
+    ]);
+}
+
+/// The contract is one task per runtime, so the second spawn has to be loud about it.
+pub fn double_spawn_panics<B: Backend>() {
+    aos_test_init::test_init();
+    B::run(
+        &test_config(),
+        vec![Box::new(|runtime, _exit_handle| {
+            runtime.spawn(pending());
+            runtime.spawn(pending());
+        })],
+    );
 }
