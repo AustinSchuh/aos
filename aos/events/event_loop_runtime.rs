@@ -102,12 +102,84 @@ unsafe impl cxx::ExternType for CppEventLoop {
 /// this to tell the Rust compiler that it can't substitute a shorter _or_ longer lifetime.
 pub type InvariantLifetime<'a> = PhantomData<fn(&'a ()) -> &'a ()>;
 
+/// The state of an application's task.  Backends make this, and applications don't use it.
 pub struct ExecutorState {
     pub task: RefCell<Option<Pin<Box<dyn Future<Output = Never>>>>>,
     pub is_running: Cell<bool>,
+    /// Null until there is an [`EventLoopRuntime`].
+    event_loop: Cell<*mut aos_event_loop_t>,
+    /// Fetchers and senders that were dropped while the event loop was running.  AOS can't destroy
+    /// them until it stops.
+    dropped: RefCell<Vec<Dropped>>,
+}
+
+enum Dropped {
+    Fetcher(*mut aos_fetcher_t),
+    Sender(*mut aos_sender_t),
+}
+
+impl Dropped {
+    /// # Safety
+    ///
+    /// The event loop must not be running, or destroyed yet.
+    unsafe fn destroy(self) {
+        // SAFETY: As the caller promises.
+        unsafe {
+            match self {
+                Dropped::Fetcher(fetcher) => aos_fetcher_destroy(fetcher),
+                Dropped::Sender(sender) => aos_sender_destroy(sender),
+            }
+        }
+    }
 }
 
 impl ExecutorState {
+    /// Destroys the task, and everything it made.  For a backend to call once the event loop has
+    /// stopped, if the event loop could be destroyed before this is.
+    pub fn finish(&self) {
+        // The task's fetchers and senders use this when they are dropped, so do that first.
+        self.task.borrow_mut().take();
+        for dropped in self.dropped.take() {
+            // SAFETY: The event loop is still live, and has stopped.
+            unsafe { dropped.destroy() };
+        }
+    }
+}
+
+impl Drop for ExecutorState {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
+
+impl Default for ExecutorState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ExecutorState {
+    pub fn new() -> Self {
+        Self {
+            task: RefCell::new(None),
+            is_running: Cell::new(false),
+            event_loop: Cell::new(std::ptr::null_mut()),
+            dropped: RefCell::new(Vec::new()),
+        }
+    }
+
+    /// Destroys a fetcher or sender now if it can, or once the event loop stops.
+    fn destroy(&self, dropped: Dropped) {
+        // SAFETY: The event loop outlives its fetchers and senders.
+        unsafe {
+            if aos_event_loop_is_running(self.event_loop.get()) {
+                self.dropped.borrow_mut().push(dropped);
+            } else {
+                dropped.destroy();
+            }
+        }
+    }
+
     pub fn poll(&self) {
         if let Some(ref mut task) = *self.task.borrow_mut() {
             let _ = task
@@ -233,10 +305,7 @@ impl<T: EventLoopHolder> EventLoopRuntimeHolder<T> {
         F: for<'event_loop> FnOnce(EventLoopRuntime<'event_loop>),
     {
         let event_loop_ptr = event_loop.as_raw() as *mut aos_event_loop_t;
-        let state = Rc::new(ExecutorState {
-            task: RefCell::new(None),
-            is_running: Cell::new(false),
-        });
+        let state = Rc::new(ExecutorState::new());
         // SAFETY: The event loop pointer produced by as_raw must be valid, and both it and `state`
         // get dropped after the runtime (see
         // https://doc.rust-lang.org/reference/destructors.html).
@@ -341,6 +410,7 @@ impl<'event_loop> EventLoopRuntime<'event_loop> {
         event_loop: *mut aos_event_loop_t,
         state: &'event_loop ExecutorState,
     ) -> Self {
+        state.event_loop.set(event_loop);
         Self {
             event_loop,
             state,
@@ -632,6 +702,7 @@ impl<'event_loop> EventLoopRuntime<'event_loop> {
                 fetcher: RawFetcher {
                     fetcher,
                     last_context: aos_fetcher_context(fetcher),
+                    state: self.state,
                 },
             }
         }
@@ -666,11 +737,10 @@ impl<'event_loop> EventLoopRuntime<'event_loop> {
         unsafe {
             let name_ptr = aos_configuration_channel_name(channel);
             let type_ptr = aos_configuration_channel_type(channel);
-            RawSender(aos_event_loop_make_sender(
-                self.event_loop,
-                name_ptr,
-                type_ptr,
-            ))
+            RawSender(
+                aos_event_loop_make_sender(self.event_loop, name_ptr, type_ptr),
+                self.state,
+            )
         }
     }
 
@@ -705,6 +775,7 @@ impl<'event_loop> EventLoopRuntime<'event_loop> {
             RawFetcher {
                 fetcher,
                 last_context: aos_fetcher_context(fetcher),
+                state: self.state,
             }
         }
     }
@@ -1231,13 +1302,14 @@ pub struct RawFetcher {
     // would let both happen at once behind &self and leave the returned
     // Context pointing at a message that has since been replaced.
     last_context: aos_context_t,
+    /// This outlives the fetcher.  The task that owns the fetcher is part of it.
+    state: *const ExecutorState,
 }
 
 impl Drop for RawFetcher {
     fn drop(&mut self) {
-        unsafe {
-            aos_fetcher_destroy(self.fetcher);
-        }
+        // SAFETY: See RawFetcher::state.
+        unsafe { &*self.state }.destroy(Dropped::Fetcher(self.fetcher));
     }
 }
 
@@ -1301,13 +1373,12 @@ where
 /// for actually creating messages to send. You probably want a [`Sender`] instead.
 ///
 /// Use [`EventLoopRuntime::make_raw_sender`] to create one of these.
-pub struct RawSender(*mut aos_sender_t);
+pub struct RawSender(*mut aos_sender_t, *const ExecutorState);
 
 impl Drop for RawSender {
     fn drop(&mut self) {
-        unsafe {
-            aos_sender_destroy(self.0);
-        }
+        // SAFETY: The same as for RawFetcher.
+        unsafe { &*self.1 }.destroy(Dropped::Sender(self.0));
     }
 }
 

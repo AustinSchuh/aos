@@ -8,7 +8,6 @@ pub use aos_events_event_loop_runtime::{
 use aos_configuration_fbs::aos::Configuration as RustConfiguration;
 use aos_flatbuffers::{transmute_table_to, Flatbuffer};
 use core::marker::PhantomData;
-use std::cell::{Cell, RefCell};
 use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
 
@@ -42,10 +41,7 @@ impl<'config> ShmEventLoop<'config> {
             ));
             Self {
                 event_loop,
-                state: Some(Rc::new(ExecutorState {
-                    task: RefCell::new(None),
-                    is_running: Cell::new(false),
-                })),
+                state: Some(Rc::new(ExecutorState::new())),
                 _config: PhantomData,
             }
         }
