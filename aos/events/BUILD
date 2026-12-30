@@ -709,6 +709,18 @@ rust_library(
     link_deps = [
         ":event_loop",
     ],
+    test_data = [
+        "//aos/testing/ping_pong:multinode_pingpong_test_combined_config",
+        "//aos/testing/ping_pong:pingpong_config",
+    ],
+    test_deps = [
+        ":shm_event_loop_rs",
+        ":simulated_event_loop_rs",
+        "//aos:configuration_rs",
+        "//aos:test_init_rs",
+        "//aos/testing:path_rs",
+        "@crate_index//:futures",
+    ],
     visibility = ["//visibility:public"],
     deps = [
         ":event_loop_runtime",
@@ -1124,13 +1136,6 @@ rust_library(
     doctest_deps = [
         "//aos/testing/ping_pong:ping_rust_fbs",
         "//aos/testing/ping_pong:pong_rust_fbs",
-    ],
-    test_data = ["//aos/testing/ping_pong:pingpong_config"],
-    test_deps = [
-        "//aos:test_init_rs",
-        "//aos/testing:path_rs",
-        "//aos/testing/ping_pong:ping_rust_fbs",
-        "@crate_index//:futures",
     ],
     visibility = ["//visibility:public"],
     deps = [

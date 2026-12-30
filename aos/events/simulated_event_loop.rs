@@ -241,23 +241,4 @@ mod tests {
             });
         }
     }
-
-    // Spawning twice used to overwrite the first task, dropping that future and
-    // everything it had registered without a word.  The contract is one task
-    // per runtime, so the second spawn has to be loud about it.
-    #[test]
-    #[should_panic(expected = "Only one task may be spawned per EventLoopRuntime")]
-    fn double_spawn_panics() {
-        test_init();
-        let config = read_config_from(&artifact_path(Path::new(
-            "aos/testing/ping_pong/multinode_pingpong_test_combined_config.json",
-        )))
-        .unwrap();
-        let mut event_loop_factory = SimulatedEventLoopFactory::new(&config);
-
-        let _runtime = event_loop_factory.make_runtime("runtime", "pi1", |runtime| {
-            runtime.spawn(async move { pending().await });
-            runtime.spawn(async move { pending().await });
-        });
-    }
 }
