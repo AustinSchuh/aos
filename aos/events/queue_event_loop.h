@@ -382,7 +382,8 @@ class QueueEventLoop : public EventLoop {
   std::optional<Status> exit_status_{};
   // Used by the Exit() call to provide an async-safe way of indicating that
   // Exit() was called.
-  // Will be set once Exit() or ExitWithStatus() has been called.
+  // Will be set once Exit() or ExitWithStatus() has been called, until
+  // Shutdown() returns the status.
   // Note: std::atomic<> is not necessarily guaranteed to be lock-free, although
   // std::atomic_flag is, and so is safe to use in Exit().
   std::atomic_flag observed_exit_ = ATOMIC_FLAG_INIT;

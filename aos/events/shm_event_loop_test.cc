@@ -782,6 +782,51 @@ TEST_P(ShmEventLoopTest, ExitHandleFromSignalHandler) {
 }
 #endif  // _WIN32
 
+// Tests that each Run() returns the status that it was stopped with.
+TEST_P(ShmEventLoopTest, RunAgainReturnsNewStatus) {
+  auto loop1 = factory()->MakePrimary("primary");
+  auto exit_handle = factory()->MakeExitHandle();
+  int runs = 0;
+  loop1->OnRun([&]() {
+    if (++runs == 2) {
+      exit_handle->Exit();
+    } else {
+      exit_handle->Exit(MakeError("Hello, World!"));
+    }
+  });
+
+  EXPECT_FALSE(factory()->Run().has_value());
+  EXPECT_TRUE(factory()->Run().has_value());
+  EXPECT_FALSE(factory()->Run().has_value());
+}
+
+// Tests that Run() returns an error when two threads exit with one at the same
+// time.  The thread that is second must not stop the event loop before the
+// first one's error is stored.
+//
+// That window is only a few instructions long, so this is unlikely to catch it.
+// To really test it, add a sleep to ExitWithStatus(), right before it stores
+// the status.
+TEST_P(ShmEventLoopTest, ExitWithStatusFromTwoThreads) {
+  for (int i = 0; i < 100; ++i) {
+    auto loop1 = factory()->MakePrimary("primary");
+    auto exit_handle = factory()->MakeExitHandle();
+    std::atomic<bool> running = false;
+    const auto exit_with_error = [&]() {
+      while (!running) {
+      }
+      exit_handle->Exit(MakeError("Hello, World!"));
+    };
+    std::thread thread1(exit_with_error);
+    std::thread thread2(exit_with_error);
+    loop1->OnRun([&running]() { running = true; });
+
+    EXPECT_FALSE(factory()->Run().has_value());
+    thread1.join();
+    thread2.join();
+  }
+}
+
 // Test GetWatcherSharedMemory in a few basic scenarios.
 TEST_P(ShmEventLoopDeathTest, GetWatcherSharedMemory) {
   auto generic_loop1 = factory()->MakePrimary("primary");

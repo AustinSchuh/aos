@@ -1222,6 +1222,8 @@ Status QueueEventLoop::Shutdown() {
   std::optional<Status> exit_status;
   // Clear the stored exit_status_ and extract it to be returned.
   exit_status_.swap(exit_status);
+  // Let the next run store a status again.
+  observed_exit_.clear();
   return exit_status.value_or(Status{});
 }
 
@@ -1244,14 +1246,20 @@ void QueueEventLoop::Exit() {
 }
 
 void QueueEventLoop::ExitWithStatus(Status status) {
-  // Only set the exit status if no other Exit*() call got here first.
-  if (!observed_exit_.test_and_set()) {
+  {
+    // Lock this before setting observed_exit_.  Otherwise, another thread's
+    // exit could stop the event loop, and Shutdown() could return, before the
+    // status is stored.
     std::unique_lock<aos::stl_mutex> locker(exit_status_mutex_);
-    exit_status_ = std::move(status);
-  } else {
-    ABSL_VLOG(1) << "Exit status is already set; not setting it again.";
+    // Only set the exit status if no other Exit*() call got here first.
+    if (!observed_exit_.test_and_set()) {
+      exit_status_ = std::move(status);
+    } else {
+      ABSL_VLOG(1) << "Exit status is already set; not setting it again.";
+    }
   }
-  Exit();
+  // Not Exit(), because Shutdown() may have cleared observed_exit_ by now.
+  aio_->Quit();
 }
 
 std::unique_ptr<ExitHandle> QueueEventLoop::MakeExitHandle() {
