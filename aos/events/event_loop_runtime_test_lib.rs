@@ -28,7 +28,6 @@ use aos_flatbuffers::NonSizePrefixedFlatbuffer;
 use futures::{
     future::{pending, LocalBoxFuture},
     never::Never,
-    FutureExt,
 };
 use ping_rust_fbs::aos::examples::{root_as_ping, Ping, PingBuilder};
 use pong_rust_fbs::aos::examples::{Pong, PongBuilder};
@@ -431,10 +430,10 @@ pub type ThreadSafeSetup =
 /// Something that runs [`EventLoopRuntime`] applications.  Each one runs the tests that
 /// [`event_loop_runtime_tests!`] lists.
 pub trait Backend {
-    /// Makes an event loop for each of `setups`, and runs all of them until the last one exits.
+    /// Makes an event loop for each of `setups`, and runs all of them until the first one exits.
     /// Then this stops the others.
     ///
-    /// Each one is set up in order, before any of the event loops runs its task.  The last one runs
+    /// Each one is set up in order, before any of the event loops runs its task.  The first one runs
     /// on the calling thread.
     fn run(config: &Config, setups: Vec<Setup>);
 }
@@ -450,7 +449,7 @@ pub fn run_on_threads(
     run_one: impl Fn(&Config, ThreadSafeSetup) + Sync,
 ) {
     let _lock = empty_shared_memory();
-    let last = setups.pop().expect("There has to be an application");
+    let first = setups.remove(0);
     let exit_handles = Arc::new(Mutex::new(Vec::new()));
     std::thread::scope(|scope| {
         for setup in setups {
@@ -463,7 +462,7 @@ pub fn run_on_threads(
         }
         run_one(
             config,
-            Box::new(|runtime, exit_handle| last(runtime, exit_handle.into())),
+            Box::new(|runtime, exit_handle| first(runtime, exit_handle.into())),
         );
         for exit_handle in exit_handles.lock().unwrap().iter() {
             exit_handle.exit_sync();
@@ -520,44 +519,41 @@ impl Progress {
     }
 }
 
-/// Runs `apps`, each on its own event loop, until the task of the last one finishes.  They are set
-/// up in order.  Then the tasks start, and the last one starts after the others.
+/// Runs `apps`, each on its own event loop, until the task of the last one finishes.
+///
+/// The last one is set up and started first, and then the others in reverse order.  That way, it is
+/// running before they send anything.  An event loop can skip messages from before it runs.
 fn run<B: Backend>(apps: Vec<App>) {
     aos_test_init::test_init();
     let config = test_config();
     let count = apps.len();
-    // Setting up each application is a step, and then so is starting each task except the last one.
+    // Setting up each application is a step, and then so is starting each event loop.
     //
     // A simulation runs everything on one thread, but in the same order, so it never has to wait.
     let progress = Arc::new(Progress::default());
     let finished = Arc::new(AtomicBool::new(false));
     let setups = apps
         .into_iter()
+        .rev()
         .enumerate()
         .map(|(i, app)| {
             let (progress, finished) = (progress.clone(), finished.clone());
             let setup: Setup = Box::new(move |runtime, exit_handle| {
                 progress.wait_for(i);
-                let last = i + 1 == count;
                 let task = app(runtime);
                 progress.finish_step();
 
                 runtime.spawn(async move {
                     (&runtime.on_run()).await;
-                    // Don't send anything until everyone has made their watchers.
-                    progress.wait_for(count);
-                    if last {
-                        progress.wait_for(count + count - 1);
-                        task.await;
+                    progress.wait_for(count + i);
+                    progress.finish_step();
+                    task.await;
+                    if i == 0 {
                         finished.store(true, Ordering::SeqCst);
                         exit_handle.exit().await
-                    } else {
-                        // Keep running after the task finishes.  The backend stops this one.
-                        let mut task = task.then(|()| pending::<Never>()).boxed_local();
-                        assert!(futures::poll!(&mut task).is_pending());
-                        progress.finish_step();
-                        task.await
                     }
+                    // Keep running.  The backend stops this one.
+                    pending().await
                 });
             });
             setup

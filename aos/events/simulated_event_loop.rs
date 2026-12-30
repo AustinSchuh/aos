@@ -215,6 +215,8 @@ mod tests {
                         .unwrap();
                     let mut sender = runtime2.make_raw_sender(channel);
                     runtime2.spawn(async move {
+                        // An event loop can skip messages that were sent before it starts.
+                        (&runtime2.on_run()).await;
                         GLOBAL_STATE.with(|g| {
                             let g = &mut *g.borrow_mut();
                             g.startup_count = g.startup_count + 1;
