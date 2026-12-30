@@ -77,9 +77,9 @@ use aos_events_event_loop_c::{
     aos_event_loop_node, aos_event_loop_on_run, aos_event_loop_realtime_now,
     aos_event_loop_set_runtime_realtime_priority, aos_exit_handle_destroy, aos_exit_handle_exit,
     aos_fetcher_context, aos_fetcher_destroy, aos_fetcher_fetch, aos_fetcher_fetch_next,
-    aos_sender_data, aos_sender_destroy, aos_sender_send, aos_sender_size, aos_timer_get_name,
-    aos_timer_handler_disable, aos_timer_handler_is_disabled, aos_timer_handler_schedule,
-    aos_timer_set_name,
+    aos_sender_data, aos_sender_destroy, aos_sender_send, aos_sender_send_copy, aos_sender_size,
+    aos_timer_get_name, aos_timer_handler_disable, aos_timer_handler_is_disabled,
+    aos_timer_handler_schedule, aos_timer_set_name,
 };
 pub use aos_events_event_loop_c::{
     aos_context_t, aos_error_t, aos_event_loop_t, aos_exit_handle_t, aos_fetcher_t, aos_sender_t,
@@ -1466,6 +1466,21 @@ impl Drop for RawSender {
 }
 
 impl RawSender {
+    /// Sends a message that was already built.  This is for messages whose type isn't known at
+    /// compile time.  This copies `message`.  Use [`RawSender::make_builder`] otherwise.
+    ///
+    /// This crashes if `message` is bigger than the channel's `max_size`.
+    ///
+    /// # Safety
+    ///
+    /// `message` must be a valid flatbuffer of the channel's type.
+    pub unsafe fn send_message(&mut self, message: &[u8]) -> Result<(), SendError> {
+        // SAFETY: The sender is live, and `message` is valid for its length.
+        check_send(unsafe {
+            aos_sender_send_copy(self.0, message.as_ptr() as *const c_void, message.len())
+        })
+    }
+
     /// Returns an object which can be used to build a message.
     ///
     /// # Examples
@@ -1541,18 +1556,22 @@ impl<'sender> RawBuilder<'sender> {
     pub unsafe fn send<T>(mut self, root: flatbuffers::WIPOffset<T>) -> Result<(), SendError> {
         self.fbb.finish_minimal(root);
         let data = self.fbb.finished_data();
+        // SAFETY: The message is at the end of the sender's buffer.
+        check_send(unsafe { aos_sender_send(self.raw_sender.0, data.len()) })
+    }
+}
 
-        unsafe {
-            let res = aos_sender_send(self.raw_sender.0, data.len());
-            if res == aos_const_raw_sender_error_ok() {
-                Ok(())
-            } else if res == aos_const_raw_sender_error_messages_sent_too_fast() {
-                Err(SendError::MessagesSentTooFast)
-            } else if res == aos_const_raw_sender_error_invalid_redzone() {
-                Err(SendError::InvalidRedzone)
-            } else {
-                panic!("Unknown sender error: {}", res);
-            }
+/// Converts one of the `aos_const_raw_sender_error_*` values.
+fn check_send(res: std::os::raw::c_int) -> Result<(), SendError> {
+    unsafe {
+        if res == aos_const_raw_sender_error_ok() {
+            Ok(())
+        } else if res == aos_const_raw_sender_error_messages_sent_too_fast() {
+            Err(SendError::MessagesSentTooFast)
+        } else if res == aos_const_raw_sender_error_invalid_redzone() {
+            Err(SendError::InvalidRedzone)
+        } else {
+            panic!("Unknown sender error: {}", res);
         }
     }
 }

@@ -734,6 +734,7 @@ rust_library(
         "//aos/testing:path_rs",
         "//aos/testing/ping_pong:ping_rust_fbs",
         "//aos/testing/ping_pong:pong_rust_fbs",
+        "@aos_flatbuffers//rust:flatbuffers",
         "@crate_index//:futures",
     ],
 )

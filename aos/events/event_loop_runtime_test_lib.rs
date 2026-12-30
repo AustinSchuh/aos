@@ -425,6 +425,7 @@ macro_rules! event_loop_runtime_tests {
                 panic_immediately,
                 panic_on_run,
                 drops_objects_while_running,
+                sends_finished_message,
             ]
         );
 
@@ -573,6 +574,31 @@ pub fn drops_objects_while_running<B: Backend>() {
                 drop((watcher, fetcher, sender));
                 // The dropped watcher's channel can still get messages.
                 sleep(runtime, &mut timer, Duration::from_millis(20)).await;
+            })
+        }),
+    ]);
+}
+
+/// A message can be built separately from sending it.
+pub fn sends_finished_message<B: Backend>() {
+    run::<B>(vec![
+        app(|runtime| {
+            let channel = runtime.get_channel::<Ping>("/test").unwrap();
+            let mut sender = runtime.make_raw_sender(channel);
+            Box::pin(async move {
+                let mut fbb = flatbuffers::FlatBufferBuilder::new();
+                let mut ping = PingBuilder::new(&mut fbb);
+                ping.add_value(1868);
+                let ping = ping.finish();
+                fbb.finish_minimal(ping);
+                // SAFETY: This is the channel's type.
+                unsafe { sender.send_message(fbb.finished_data()) }.unwrap();
+            })
+        }),
+        app(|runtime| {
+            let mut watcher: Watcher<Ping> = runtime.make_watcher("/test").unwrap();
+            Box::pin(async move {
+                assert_eq!(watcher.next().await.message().unwrap().value(), 1868);
             })
         }),
     ]);
