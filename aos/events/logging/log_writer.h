@@ -221,6 +221,13 @@ class Logger {
     });
   }
 
+  // Calls `visit` with each channel being logged, and how many messages were
+  // sent on it, and logged, since logging started.  The message which was
+  // already there when logging started, which is logged too, isn't counted.
+  // Still there after StopLogging().
+  void VisitLoggedMessageCounts(
+      const std::function<void(const Channel *, uint64_t)> &visit) const;
+
   // Returns the current log event UUID.  This is randomly assigned when the log
   // starts or restarts.
   const UUID &log_event_uuid() const { return log_event_uuid_; }
@@ -233,6 +240,9 @@ class Logger {
   struct FetcherStruct {
     std::unique_ptr<RawFetcher> fetcher;
     bool written = false;
+
+    // Messages fetched since logging started.
+    uint64_t message_count = 0;
 
     // Index of the channel in the logged configuration (not necessarily the
     // event loop configuration).

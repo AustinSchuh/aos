@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Robot logs</title>
+    <link rel="stylesheet" href="logs.css" />
+  </head>
+  <body>
+    <!--
+  The robot's logs.  The same page runs on the robot (robot_server, and the vision page's
+  Logs tab) and on a laptop (logs_server); /logs/info says which, and the page shows what
+  makes sense there.  See frc/logs/README.md.
+-->
+    <header>
+      <h1 id="title">Robot logs</h1>
+      <span id="status" class="status">
+        <span class="dot"></span>
+        <span id="status-text">Loading&hellip;</span>
+      </span>
+      <span id="free" class="muted"></span>
+      <a id="missing" class="tag bad" href="#expected-section" hidden></a>
+      <a id="live" class="button" hidden>Live in Foxglove</a>
+    </header>
+
+    <p id="error" class="error" hidden></p>
+
+    <section id="ready-section" class="ready" hidden>
+      <h2 id="ready-heading"></h2>
+      <div id="ready-checks"></div>
+    </section>
+
+    <section id="expected-section" hidden>
+      <div class="section-head">
+        <h2 id="expected-heading">Expected logs</h2>
+        <span>
+          <button type="button" id="show-dismissed" hidden></button>
+          <span id="expected-count" class="muted"></span>
+        </span>
+      </div>
+      <p class="muted">
+        The robot should have a whole log for each time it was enabled.
+      </p>
+      <div id="expected"></div>
+    </section>
+
+    <section id="problems-section" hidden>
+      <div class="section-head">
+        <h2>Problems</h2>
+      </div>
+      <div id="problems"></div>
+    </section>
+
+    <div id="filters" hidden>
+      <input
+        type="search"
+        id="search"
+        aria-label="Search the logs"
+        placeholder="Search: a match, a tag, a date…"
+      />
+      <select id="event-filter" aria-label="Event"></select>
+    </div>
+
+    <section id="robot-section" hidden>
+      <div class="section-head">
+        <h2>On the robot</h2>
+        <button type="button" id="pull-selected" disabled>
+          Download selected
+        </button>
+      </div>
+      <p class="muted">
+        Tick the logs to bring to this laptop. Each one is converted for
+        Foxglove once it's here, and stays here with the robot off.
+      </p>
+      <table>
+        <thead>
+          <tr>
+            <th></th>
+            <th>Match</th>
+            <th>Battery</th>
+            <th>Size</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody id="robot-logs"></tbody>
+      </table>
+    </section>
+
+    <section>
+      <div class="section-head">
+        <h2 id="local-heading">Logs</h2>
+      </div>
+      <p id="no-logs" class="muted" hidden>No logs yet.</p>
+      <p id="no-matches" class="muted" hidden>None of these logs match.</p>
+      <div id="logs"></div>
+    </section>
+
+    <section id="compare-section" hidden>
+      <div class="section-head">
+        <h2>Compare matches</h2>
+        <span id="compare-unread" class="muted"></span>
+      </div>
+      <p class="muted">
+        Oldest first, to see what's getting worse. The battery scale runs from 5
+        V to 13 V.
+      </p>
+      <div class="wide">
+        <table id="compare">
+          <thead>
+            <tr id="compare-head"></tr>
+          </thead>
+          <tbody id="compare-rows"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <aside id="comments" aria-labelledby="comments-title" hidden>
+      <div class="section-head">
+        <h2 id="comments-title"></h2>
+        <button type="button" id="comments-close" aria-label="Close comments">
+          ✕
+        </button>
+      </div>
+      <p id="comments-file" class="log-file muted"></p>
+      <label>
+        Your name
+        <input type="text" id="comment-author" maxlength="60" />
+      </label>
+      <p id="comments-error" class="error" role="alert"></p>
+      <div id="comment-new" class="thread"></div>
+      <div id="comment-threads"></div>
+    </aside>
+
+    <div id="tip" role="tooltip" hidden></div>
+
+    <div id="activity" hidden>
+      <div id="ready-cards" role="status"></div>
+      <div id="active-jobs"></div>
+    </div>
+
+    <dialog id="tags-dialog" aria-labelledby="tags-title">
+      <form method="dialog" id="tags-form">
+        <h2 id="tags-title"></h2>
+        <div id="tag-choices"></div>
+        <label for="tag-new">New tag</label>
+        <div class="tag-row">
+          <input
+            type="text"
+            id="tag-new"
+            maxlength="30"
+            placeholder="intake, driver error…"
+          />
+          <button type="button" id="tag-add">Add</button>
+        </div>
+        <p id="tags-error" class="error"></p>
+        <menu>
+          <button value="cancel" formnovalidate>Cancel</button>
+          <button class="primary" value="save">Save</button>
+        </menu>
+      </form>
+    </dialog>
+
+    <script src="activity.js"></script>
+    <script src="comments.js"></script>
+    <script src="matches.js"></script>
+    <script src="logs.js"></script>
+  </body>
+</html>

@@ -4,6 +4,13 @@ load("//tools/rust:defs.bzl", "flatbuffer_rust_library", "rust_binary", "rust_li
 
 package(default_visibility = ["//visibility:public"])
 
+# A certificate for localhost, for //frc/logs/sim.
+exports_files([
+    "testdata/ca.crt",
+    "testdata/server-a-chain.crt",
+    "testdata/server-a.key",
+])
+
 # The robot's HTTPS server.  See lib.rs and
 # documentation/adr/0007-robot-web-server-tls-mcp-logs.md.
 rust_library(
@@ -12,6 +19,9 @@ rust_library(
         "api.rs",
         "condition.rs",
         "lib.rs",
+        "log_comments.rs",
+        "log_report.rs",
+        "logs.rs",
         "mcp.rs",
     ],
     crate_name = "robot_server",
@@ -84,6 +94,23 @@ rust_binary(
     crate_name = "robot_server_main",
     rustc_flags = ["-Cstrip=symbols"],
     deps = _BINARY_DEPS,
+)
+
+# The robot's logs on a laptop: the log page and /logs, over the logs it has
+# downloaded from a robot.  See frc/logs/README.md.
+rust_binary(
+    name = "logs_server",
+    srcs = ["logs_server_main.rs"],
+    data = [
+        "//frc/logs:log_manager",
+        "//frc/logs:www",
+    ],
+    deps = [
+        ":robot_server_lib",
+        "@crate_index//:clap",
+        "@crate_index//:log",
+        "@crate_index//:tokio",
+    ],
 )
 
 # Replays a log with robot_server and web_proxy running, to use the robot's

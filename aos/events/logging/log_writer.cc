@@ -326,6 +326,7 @@ void Logger::StartLogging(std::unique_ptr<LogNamer> log_namer,
     const bool got_new = f.fetcher->Fetch();
     const auto end = event_loop_->monotonic_now();
     RecordFetchResult(start, end, got_new, &f);
+    f.message_count = 0;
 
     // If there is a message, we want to write it.
     f.written = f.fetcher->context().data == nullptr;
@@ -845,6 +846,15 @@ void Logger::WriteContent(DataWriter *contents_writer, const FetcherStruct &f) {
   }
 }
 
+void Logger::VisitLoggedMessageCounts(
+    const std::function<void(const Channel *, uint64_t)> &visit) const {
+  for (const FetcherStruct &f : fetchers_) {
+    if (f.wants_writer) {
+      visit(f.event_loop_channel, f.message_count);
+    }
+  }
+}
+
 void Logger::WriteFetchedRecord(FetcherStruct &f) {
   WriteData(f.writer, f);
   WriteTimestamps(f.timestamp_writer, f);
@@ -889,6 +899,7 @@ Status Logger::LogUntil(monotonic_clock::time_point t) {
           break;
         }
         f.written = false;
+        ++f.message_count;
       }
 
       // TODO(james): Write tests to exercise this logic.

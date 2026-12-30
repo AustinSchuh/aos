@@ -11,14 +11,49 @@ cc_binary(
     target_compatible_with = ["@platforms//os:linux"],
     visibility = ["//visibility:public"],
     deps = [
+        ":image_logger_lib",
         "//aos:configuration",
         "//aos:init",
         "//aos/events:shm_event_loop",
-        "//aos/events/logging:log_writer",
         "//aos/logging:log_namer",
+        "//frc/vision:vision_fbs",
+        "@com_google_absl//absl/flags:flag",
+        "@com_google_absl//absl/flags:usage",
+        "@com_google_absl//absl/log:absl_check",
+        "@com_google_absl//absl/log:absl_log",
+    ],
+)
+
+# What image_logger does, to test and simulate it.
+cc_library(
+    name = "image_logger_lib",
+    srcs = ["image_logger_lib.cc"],
+    hdrs = ["image_logger_lib.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//aos/events:event_loop",
+        "//aos/events/logging:log_writer",
         "//aos/util:filesystem_fbs",
         "//frc/input:joystick_state_fbs",
-        "//frc/vision:vision_fbs",
+        "//frc/logs:log_ledger",
+        "@com_google_absl//absl/log:absl_check",
+        "@com_google_absl//absl/log:absl_log",
+        "@com_google_absl//absl/strings",
+    ],
+)
+
+cc_test(
+    name = "image_logger_test",
+    srcs = ["image_logger_test.cc"],
+    data = ["//frc/vision:aos_config"],
+    deps = [
+        ":image_logger_lib",
+        "//aos:configuration",
+        "//aos/events:simulated_event_loop",
+        "//aos/testing:googletest",
+        "//aos/testing:tmpdir",
+        "@com_github_nlohmann_json//:json",
+        "@com_google_absl//absl/strings",
     ],
 )
 
