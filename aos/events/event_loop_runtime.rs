@@ -1033,6 +1033,7 @@ impl<'event_loop> EventLoopRuntime<'event_loop> {
                     last_context: aos_fetcher_context(fetcher),
                     state: self.state,
                 },
+                strategy: CallbackDeliveryStrategy::Crash,
                 state,
                 last: None,
                 fetched: false,
@@ -1349,6 +1350,7 @@ impl Drop for TimerTick<'_> {
 /// function with the if statement.
 pub struct RawWatcher {
     fetcher: RawFetcher,
+    strategy: CallbackDeliveryStrategy,
     state: Rc<WatcherState>,
     /// The queue index of the last message that this fetched.
     last: Option<u32>,
@@ -1356,23 +1358,63 @@ pub struct RawWatcher {
     fetched: bool,
 }
 
+/// Which messages a watcher returns, and what it does if it falls behind.  This is
+/// `aos::CallbackDeliveryStrategy`.
+// TODO(austin): Add UseOldest, and set the strategy in C++, once aos::CallbackDeliveryStrategy lands
+// (https://realtimeroboticsgroup.org/gerrit/c/RealtimeRoboticsGroup/aos/+/1846).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallbackDeliveryStrategy {
+    /// Return every message in order.  Crash if the next one has already been overwritten.  This is
+    /// the default.
+    Crash,
+    /// Return only the newest message, and skip any older ones that haven't been returned.
+    LatestOnly,
+}
+
 impl RawWatcher {
+    /// Sets which messages [`RawWatcher::next()`] returns, and what it does if it falls behind.
+    ///
+    /// Call this before the event loop runs.
+    pub fn configure_delivery_strategy(&mut self, strategy: CallbackDeliveryStrategy) {
+        self.strategy = strategy;
+        if strategy == CallbackDeliveryStrategy::LatestOnly {
+            // The first fetch() can return a message from before the watcher was made.  Do that
+            // now, so that next() only returns newer ones.
+            self.fetcher.fetch();
+        }
+    }
+
     /// Fetches the message to return next, if the fetcher doesn't have it already.
     ///
     /// Returns when AOS called the callback for it.  Returns `None` if AOS hasn't, even if there is a
     /// message in the queue.  Other events might come before that message.
     fn fetch(&mut self) -> Option<u64> {
         let (first, latest) = self.state.delivered.get()?;
-        while !self.fetched && self.last != Some(latest) && self.fetcher.fetch_next() {
-            let index = self.fetcher.last_context.queue_index;
-            // The fetcher starts with messages from before the event loop ran.  Skip those.
-            if self.last.is_some() || index == first {
-                self.last = Some(index);
-                self.fetched = true;
+        // Queue indices wrap around.
+        let is_older = |index: u32| (index.wrapping_sub(latest) as i32) < 0;
+        match self.strategy {
+            CallbackDeliveryStrategy::Crash => {
+                while !self.fetched && self.last != Some(latest) && self.fetcher.fetch_next() {
+                    let index = self.fetcher.last_context.queue_index;
+                    // The fetcher starts with messages from before the event loop ran.  Skip those.
+                    if self.last.is_some() || index == first {
+                        self.last = Some(index);
+                        self.fetched = true;
+                    }
+                }
+            }
+            CallbackDeliveryStrategy::LatestOnly => {
+                // This can get a message that AOS hasn't called the callback for yet.  Then, keep it
+                // until AOS does.
+                if self.last.is_none_or(is_older) && self.fetcher.fetch() {
+                    self.last = Some(self.fetcher.last_context.queue_index);
+                    self.fetched = true;
+                }
             }
         }
         let index = self.last.filter(|_| self.fetched)?;
-        Some(self.state.order[index as usize % self.state.order.len()].get())
+        (index == latest || is_older(index))
+            .then(|| self.state.order[index as usize % self.state.order.len()].get())
     }
 
     /// Returns a Future to await the next value. This can be canceled (ie dropped) at will,
@@ -1494,6 +1536,13 @@ where
     for<'a> T: FollowWith<'a>,
     for<'a> <T as FollowWith<'a>>::Inner: Follow<'a>,
 {
+    /// Sets which messages [`Watcher::next()`] returns, and what it does if it falls behind.
+    ///
+    /// Call this before the event loop runs.
+    pub fn configure_delivery_strategy(&mut self, strategy: CallbackDeliveryStrategy) {
+        self.0.configure_delivery_strategy(strategy);
+    }
+
     /// Returns a Future to await the next value. This can be canceled (ie dropped) at will,
     /// without skipping any messages.
     ///
